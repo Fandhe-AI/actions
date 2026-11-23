@@ -1,54 +1,71 @@
-# PR の時点で、`latest` へ載せられない変更を止める（契約は docs/latest-tag.md）。
+# 組織の ruleset が必須にする manifest の検証（位置づけと運用は docs/manifest-validation.md）。
 #
-# base の検証器で PR の内容を検査し（検証器の変更で自分の検査を外せないように）、続けて
-# PR 自身の検証器でも検査する（壊れた検証器が main に入り `latest` が止まるのを防ぐ）。
-# どちらも読み取り権限だけで動き、資格情報を checkout に残さない。
-name: Validate manifests
+# ruleset は本ファイルを commit SHA で固定する。検証器は固定した commit（github.workflow_sha）から
+# 取り、PR の版は使わない。PR のマージ結果はデータとして読むだけで実行しない。
+# 外部の action とトークンは使わない（public の repo を匿名で取得する）。
+#
+# 組織の ruleset の必須 workflow は trigger に pull_request を要するが、ruleset から呼ぶ実行は
+# branches の絞りに関係なく動く。普通の pull_request では動かさないよう、一致しない名前に絞る。
+name: validate-manifests
 
 on:
   pull_request:
     branches:
-      - main
+      - required-workflow-only-never-matches
 
 permissions: {}
-
-concurrency:
-  group: validate-manifests-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 jobs:
   validate:
     name: validate manifests
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Checkout the merge result
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          path: candidate
-          persist-credentials: false
-
-      - name: Checkout the base
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: baseline
-          persist-credentials: false
-
-      - name: Validate with the base validator
-        shell: bash
+      - name: Fetch the pinned validator
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -euo pipefail
-          if [ -f baseline/scripts/validate-repo.sh ]; then
-            bash baseline/scripts/validate-repo.sh "${GITHUB_WORKSPACE}/candidate" "${GITHUB_WORKSPACE}/baseline"
-          else
-            echo "::notice::base に検証器が無いので、PR の検証器だけで検査する（導入時のみ）"
-          fi
+          set -uo pipefail
+          fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
+          [[ "${WORKFLOW_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          case "${WORKFLOW_REF}" in
+            "${REPOSITORY}/.github/workflows/validate-manifests.yml@"*) ;;
+            *) fail ;;
+          esac
+          dir="${WORKSPACE}/trusted"
+          git -c core.hooksPath=/dev/null init -q "${dir}" || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${REPOSITORY}.git" "${WORKFLOW_SHA}" || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD || fail
+          [ "$(git -C "${dir}" rev-parse HEAD)" = "${WORKFLOW_SHA}" ] || fail
+          echo "validator: ${WORKFLOW_SHA}"
 
-      - name: Validate with the validator in this PR
-        shell: bash
+      - name: Fetch the merge result
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          MERGE_SHA: ${{ github.sha }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -euo pipefail
-          bash candidate/scripts/validate-repo.sh "${GITHUB_WORKSPACE}/candidate" "${GITHUB_WORKSPACE}/baseline"
+          set -uo pipefail
+          fail() { echo "::error::検証対象を取得できない"; exit 2; }
+          [[ "${MERGE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          dir="${WORKSPACE}/target"
+          git -c core.hooksPath=/dev/null init -q "${dir}" || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${REPOSITORY}.git" "${MERGE_SHA}" || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD || fail
+          [ "$(git -C "${dir}" rev-parse HEAD)" = "${MERGE_SHA}" ] || fail
+          echo "target: ${MERGE_SHA}"
+
+      - name: Validate with the pinned validator
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: bash "${WORKSPACE}/trusted/scripts/validate-repo.sh" "${WORKSPACE}/target"

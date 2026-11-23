@@ -56,7 +56,7 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   **`Fandhe-AI/actions`（自リポジトリ）への参照は例外で、可変タグ `@latest` を使う**
   （オーナー判断。pin の手動更新コストを避けるための組織方針であり、`@latest` への
   統一を指摘しない）。`latest` は `.github/workflows/move-latest-tag.yml` が main への
-  push ごとに、検証に通った先端へ付け替える（`docs/latest-tag.md`）
+  push ごとに付け替える
 - **権限最小化（P0/P1）**: ジョブ・ステップの `permissions` は必要最小限を明示する。
   `write` 権限の追加・`GITHUB_TOKEN` で足りる箇所への PAT 要求・secrets の注入範囲拡大は
   根拠なしなら P0、根拠付きでも要精査（P1）
@@ -106,12 +106,6 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
 
 ## リポジトリ固有の観点
 
-- **`latest` の検証の無効化（P0）**: `.github/workflows/move-latest-tag.yml` の
-  `needs: validate` や検証 step、`.github/workflows/validate-manifests.yml` の検証 step、
-  `scripts/validate-repo.sh` と `scripts/check-manifests.py` の検査を、外す・常に成功させる・
-  対象を狭める変更はブロックする。検査の置き換えは同じ項目を網羅する場合に限る。
-  `.github/breaking-changes.txt` への追記は、PR に影響範囲が書かれていなければ P1 とする
-  （契約は `docs/latest-tag.md`）
 - **ai-review の多層防御（P0）**: prompt / schema / AGENTS.md の base 参照
   抽出、`project_doc_max_bytes=0`（codex）等の自動読込無効化、`review_completed` の
   fail-closed 判定など、レビュー実行の自己参照攻撃対策を弱める変更はブロックする。

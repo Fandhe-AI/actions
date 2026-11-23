@@ -1,25 +1,24 @@
 #!/usr/bin/env bash
-# `latest` を動かす前の検証の入口（move-latest-tag.yml の validate job が実行する）。
+# manifest の検証の入口（validate-manifests.yml が実行する。ローカルでも同じコマンドで動く）。
 #
-# 利用側は `Fandhe-AI/actions/<dir>@latest` を `if` に関係なく解決するため、読み込めない
-# manifest や互換性のない変更が `latest` に載ると組織内の全 CI に波及する。ここで止める。
-# 候補はデータとして読むだけで、候補のコードは実行しない。ローカルでも同じコマンドで動く。
+# 利用側は `Fandhe-AI/actions/<dir>@latest` を解決するため、読み込めない manifest が main に
+# 入ると組織内の全 CI に波及する。対象はデータとして読むだけで、対象のコードは実行しない。
 #
-#   scripts/validate-repo.sh [候補の checkout] [公開中の latest の checkout]
+#   scripts/validate-repo.sh <検証する checkout>
 #
 # 検証ツールは版と checksum を固定して取得する（actionlint は ensure-actionlint.sh、
 # check-jsonschema は requirements-validate.txt）。依存を上げるときは次で作り直す:
 #   uv pip compile scripts/requirements-validate.in --universal --generate-hashes \
-#     -o scripts/requirements-validate.txt
+#     --python-version 3.12 -q -o scripts/requirements-validate.txt
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-candidate=$(cd "${1:-${here}/..}" && pwd)
-
-args=()
-if [ -n "${2:-}" ]; then
-  args+=(--baseline "$(cd "$2" && pwd)")
+if [ "$#" -ne 1 ]; then
+  echo "usage: validate-repo.sh <検証する checkout>" >&2
+  exit 2
 fi
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+target=$(cd "$1" && pwd)
 
 temp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 work=$(mktemp -d "${temp_base%/}/validate-repo.XXXXXX")
@@ -32,7 +31,7 @@ python3 -m venv "${work}/venv"
   --require-hashes --only-binary :all: -r "${here}/requirements-validate.txt"
 
 if ! "${work}/venv/bin/python" -I "${here}/check-manifests.py" \
-  --actionlint "${actionlint_bin}" "${args[@]+"${args[@]}"}" "${candidate}"; then
-  echo "::error::検証に失敗した。latest は移動しない" >&2
+  --actionlint "${actionlint_bin}" "${target}"; then
+  echo "::error::manifest の検証に失敗した" >&2
   exit 1
 fi

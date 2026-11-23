@@ -50,7 +50,7 @@ workflow からは検証できないため、runner 構築・org 設定の側で
   使う（public リポジトリの既定値が最初から `ubuntu-latest` になるため、
   **明示指定は不要**）
 - 資格情報（home-dir 用の Actions variable、または secret `API_KEY`）を設定する
-- `uses:` は `@latest` で参照する（`latest` は検証に通った main の先端へ自動追従する）
+- `uses:` は `@latest` で参照する（`latest` は main へ自動追従する）
 
 ## 2. public リポジトリ向け wrapper
 
