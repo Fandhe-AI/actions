@@ -23,6 +23,18 @@ name: GitHub Pages deploy (reusable)
 #   すべて担う。Pages 固有の action・permissions・environment 定義とその SHA 固定運用を
 #   共通側へ集約し、呼び出し側には汎用 upload 1 ステップだけを残す（設計比較は
 #   pages-deploy/README.md 参照）
+# - 2 ジョブ構成（prepare → deploy）: download / 検証 / Pages artifact へのアップロードを
+#   prepare ジョブ、actions/deploy-pages のみを deploy ジョブに分ける。理由は 2 つ。
+#   (1) 同一ジョブで upload 直後に deploy-pages が成果物一覧を読むと、完了直後の一覧に
+#       成果物が含まれず失敗することがある（上流 actions/deploy-pages#451）。ジョブ境界を
+#       挟んで読み出しまでの間隔を空ける（軽減策であり、上流の根本修正ではない）
+#   (2) 失敗ジョブの再実行は同じ run の成果物を残したまま走るため、固定名 github-pages だと
+#       同名成果物が増えて "Multiple artifacts named" で必ず失敗する
+# - Pages artifact 名は attempt ごとに一意（github-pages-<run_attempt>）にし、prepare の
+#   job output で deploy へ渡す。deploy だけを再実行すると元の attempt の成果物を再利用し、
+#   全ジョブ再実行では別名の成果物を作る。成果物の保持期間は upload-pages-artifact の
+#   retention-days 既定（1 日）で、これを過ぎた deploy の再実行は成果物が消えており復旧できない。
+#   その場合は新しい run を起こす（workflow_dispatch または push）
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
 #   `uses:` ジョブにも同じ 2 権限の付与が必要（README のセットアップ例参照）
@@ -54,30 +66,36 @@ on:
         required: false
         default: pages-dist
       runner-label:
-        description: deploy ジョブを実行する runner ラベル（fandhe 系リポジトリは self-hosted 前提）
+        description: prepare / deploy 両ジョブを実行する runner ラベル（fandhe 系リポジトリは self-hosted 前提）
         type: string
         required: false
         default: self-hosted
       timeout-minutes:
-        description: deploy ジョブの timeout（分）
+        description: prepare / deploy 各ジョブの timeout（分）
         type: number
         required: false
         default: 10
 
 jobs:
-  deploy:
-    name: Deploy to GitHub Pages
+  prepare:
+    name: Prepare Pages artifact
     runs-on: ${{ inputs.runner-label }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # Pages デプロイに必要な最小権限のみをジョブレベルで定義する
-    # （checkout 不要のため contents: read も持たない）
-    permissions:
-      pages: write # Pages デプロイ作成に必要
-      id-token: write # OIDC によるデプロイ元検証に必要
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    # download / upload は Actions ランタイムの認証で動くため GITHUB_TOKEN の権限は不要。
+    # checkout もしないため全権限を落とす
+    permissions: {}
+    outputs:
+      # deploy ジョブが deploy-pages の artifact_name へ渡す Pages artifact 名
+      artifact-name: ${{ steps.pages-artifact.outputs.name }}
     steps:
+      # attempt ごとに一意な Pages artifact 名を決める。run_attempt は数値のみで
+      # 注入の余地はないが、他と揃えて env 経由で渡す
+      - name: Resolve Pages artifact name
+        id: pages-artifact
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: echo "name=github-pages-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
+
       # 呼び出し側 build ジョブがアップロードした dist（汎用 artifact）を取得する。
       # 展開先は self-hosted runner の永続 workspace を汚さないよう $RUNNER_TEMP 配下
       # （ジョブ終了時に破棄され、stale 生成物の混入も避けられる）
@@ -117,7 +135,7 @@ jobs:
           fi
           echo "公開ルートを確認: ${site_root}"
 
-      # 汎用 artifact を Pages 専用形式（単一 tar の artifact 名 github-pages）へ変換する。
+      # 汎用 artifact を Pages 専用形式（単一 tar、artifact 名 github-pages-<run_attempt>）へ変換する。
       # 要: runner に tar がインストール済み（upload-pages-artifact が内部で使用。
       #     Linux self-hosted プールでは通常常設）
       # 直前ステップで dist-dir 検査済みのため、ここでのパス合成は安全
@@ -128,9 +146,29 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: ${{ steps.pages-artifact.outputs.name }}
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
 
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: prepare
+    runs-on: ${{ inputs.runner-label }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Pages デプロイに必要な最小権限のみをジョブレベルで定義する
+    # （checkout 不要のため contents: read も持たない）
+    permissions:
+      pages: write # Pages デプロイ作成に必要
+      id-token: write # OIDC によるデプロイ元検証に必要
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # prepare が作った attempt 固有名の成果物を指定する（既定の github-pages ではない）。
+      # deploy のみの再実行では needs.prepare.outputs が元の attempt の値のまま残るため、
+      # 同名成果物の重複が起きず、保持期間内なら復旧できる
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
+        with:
+          artifact_name: ${{ needs.prepare.outputs.artifact-name }}

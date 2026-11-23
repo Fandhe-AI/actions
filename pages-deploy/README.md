@@ -7,7 +7,10 @@ GitHub Pages への deploy を共通化する reusable workflow。呼び出し�
 - build ジョブは**呼び出し側に残す**設計: サイト生成は言語・SSG（Rust 製 SSG / Next.js 等）に
   依存しリポジトリごとに異なるため共通化しない。共通化するのは Pages 固有の deploy 部分のみ
 - `permissions`（`pages: write` / `id-token: write`）・`environment: github-pages` は
-  共通側でジョブレベル最小定義する
+  共通側の `deploy` ジョブでジョブレベル最小定義する（`prepare` ジョブは `permissions: {}`）
+- 共通側は 2 ジョブ構成（`prepare`: download → 検証 → Pages artifact 化、`deploy`: `deploy-pages` のみ）。
+  Pages artifact 名は attempt ごとに一意（`github-pages-<run_attempt>`）で、再実行の挙動は
+  「注意事項」の「再実行と成果物の保持期間」を参照
 - 使用する外部 action はすべてコミット SHA 固定
 - 空サイト・パス不正を黙って公開しない fail-closed 検証を内蔵する
 
@@ -105,8 +108,8 @@ jobs:
 |---|---|---|---|
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
 | `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
-| `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
-| `timeout-minutes` | - | `10` | deploy ジョブの timeout（分） |
+| `runner-label` | - | `self-hosted` | `prepare` / `deploy` 両ジョブを実行する runner ラベル |
+| `timeout-minutes` | - | `10` | `prepare` / `deploy` 各ジョブの timeout（分） |
 
 ## 参照バージョン（`@latest`）
 
@@ -127,6 +130,21 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
 
 ## 注意事項
 
+- **再実行と成果物の保持期間**: 本 workflow は `prepare`（Pages artifact を作成）と `deploy`
+  （`deploy-pages` のみ）の 2 ジョブに分かれ、Pages artifact 名は `github-pages-<run_attempt>` で
+  attempt ごとに異なる。`prepare` の job output で `deploy` へ名前を渡すため、失敗ジョブの再実行
+  （Re-run failed jobs）で `deploy` だけが走る場合は元の attempt の成果物を再利用し、全ジョブ再実行
+  （Re-run all jobs）では別名の成果物を作る。いずれも同名成果物の重複（`Multiple artifacts named`）
+  は起きない。Pages artifact の保持期間は `upload-pages-artifact` の既定の **1 日**で、これを
+  過ぎると成果物が消えるため `deploy` の再実行では復旧できない。その場合は新しい run を起こす
+  （`workflow_dispatch` や push）。なお呼び出し側 build ジョブが上げる汎用 artifact（`pages-dist`）は
+  本 workflow の管轄外で、呼び出し側が全ジョブ再実行したときの同名衝突は呼び出し側の設定による
+- **2 ジョブ化の理由**: 同一ジョブで upload 直後に `deploy-pages` が成果物一覧を読むと、完了直後の
+  一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。ジョブを分けて読み出しまでの
+  間隔を空ける軽減策であり、上流の根本修正ではない
+- **ジョブ名の変化**: 呼び出し側から見たジョブ名は `<呼び出しジョブ id> / Prepare Pages artifact` と
+  `<呼び出しジョブ id> / Deploy to GitHub Pages` の 2 つになる（従来は後者のみ）。呼び出し側で
+  これらを必須ステータスチェックに指定している場合は `Prepare Pages artifact` の追加を検討する
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
