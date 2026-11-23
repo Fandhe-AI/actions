@@ -134,6 +134,10 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   attempt ごとに別名にすることで再実行でも重複しない。入力の `artifact-name` を接頭辞にするため
   入力の成果物名とは必ず異なり、`artifact-name` の契約は変わらない。前提として、同じ
   `artifact-name` で Pages artifact を作る呼び出しは同一 attempt に 1 つだけとする
+- **成果物名の命名契約**: `<artifact-name>-pages-<数字>` の形の名前は本 workflow が Pages artifact 用に
+  使う名前空間である。呼び出し側は、同じ run の別ジョブでこの形の名前の成果物を作らないこと
+  （作ると `upload-pages-artifact` または `deploy-pages` が同名衝突で失敗する）。既存の利用者は、
+  自分の workflow が作る成果物名がこの形に一致しないことを確認すること
 - **初回に成果物が見つからない一時的な失敗**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
   一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。本 workflow はこれを
   防げない。失敗ジョブの再実行（Re-run failed jobs）は別名の成果物を作り直すため、復旧できる見込み
