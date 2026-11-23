@@ -30,11 +30,18 @@
 - 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは action manifest で拒否するが、すべての端は再現しない（`%YAML` ディレクティブなど）。template のマージキーは検査しない。存在しない日付の形の値（`2026-02-30`）は解析できず失敗するので、引用符で囲む。
 - `a/` と `A/` のように大文字小文字だけが違うディレクトリ。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない。
 - Git LFS の実体。`git archive` は LFS の pointer のまま比較するので、action の同梱物に LFS を使わない。
-- actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）。誤検知で止まるので、使うときは先に検証器を更新する。
-- スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）は緩めない。該当するときは文字列で書く。
-- actionlint が未対応の新しい構文（`concurrency.queue` など）。誤検知で止まるので、使うときは先に検証器を更新する。
-- 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
+- composite 以外の action の `main` / `image` の参照先と、空の `steps`。
+- `.YML` のような大文字の拡張子の workflow と、`Jobs:` と書いた template。
+- 検証後に `main` が進んだときの組み合わせ（同時にマージされた PR を含む）。各 PR の検証時点のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
+
+## 既知の誤検知
+
+次の入力は正しくても PR が止まる。
+
+- actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）と未対応の新しい構文（`concurrency.queue` など）。使うときは先に検証器を更新する。
+- スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）。該当するときは文字列で書く。
+- upstream の skill に入口の名前のファイルが入ったとき。skill 側で改名してから取り込む。
 
 ## 初回の有効化
 
@@ -46,7 +53,7 @@
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
    - PR 側で `on:` を書き換えて同じ名前の check を緑にしても、ruleset の判定が通らない。
-   - PR の base を付け替えても、検証なしでマージできない。
+   - 別の base で開き、ruleset の実行が一度もない head を `main` へ付け替えても BLOCKED のままになる。マージできるなら有効化を中止する。
 
    どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
 

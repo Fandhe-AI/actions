@@ -49,7 +49,7 @@ jobs:
           esac
           dir="${WORKSPACE}/trusted"
           git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
             "${SERVER_URL}/${REPOSITORY}.git" "${WORKFLOW_SHA}" > /dev/null 2>&1 || fail
           git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
           [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${WORKFLOW_SHA}" ] || fail
@@ -73,7 +73,7 @@ jobs:
           dir="${WORKSPACE}/target"
           # git の出力は PR のパス名を含みうるので、ログへ流さない
           git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
             "${SERVER_URL}/${REPOSITORY}.git" "${MERGE_SHA}" > /dev/null 2>&1 || fail
           git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
           [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${MERGE_SHA}" ] || fail
