@@ -9,6 +9,7 @@
 4. composite の step id の形式と重複（GitHub は大文字小文字を区別しない）
 5. action の同梱物の内容が配布物（tarball）で変わらないこと（export-ignore / eol など）
 6. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
+7. 検査から外れる経路が無いこと（symlink、運用ディレクトリや workflow ディレクトリの action.yml）
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
 `::stop-commands::` の内側へ出し、外側には固定の文言だけを出す。
@@ -30,8 +31,10 @@ from ruamel.yaml import YAML
 from ruamel.yaml.events import AliasEvent
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-# リポジトリ直下の運用ディレクトリ（skill の資料など）は action の入口ではない
-ROOT_SKIP_DIRS = {".git", ".agents", ".claude", ".codex"}
+# リポジトリ直下の運用ディレクトリ（skill の資料など）は検査しない。ここに入口を置けないことは
+# check_tree が保証する
+OPERATIONAL_DIRS = {".agents", ".claude", ".codex"}
+ROOT_SKIP_DIRS = {".git"} | OPERATIONAL_DIRS
 MANIFEST_NAMES = ("action.yml", "action.yaml")
 WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
@@ -46,7 +49,7 @@ ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - u
 # 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。版を上げるときに見直す。
 ACTIONLINT_IGNORE = r'^property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
 # tarball の中身を checkout と変える属性（text は単独では LF の内容を変えないので含めない）
-ARCHIVE_ATTRS = ("export-ignore", "export-subst", "eol", "working-tree-encoding", "ident", "filter")
+ARCHIVE_ATTRS = ("export-ignore", "export-subst", "eol", "crlf", "working-tree-encoding", "ident", "filter")
 
 errors = []
 
@@ -58,6 +61,30 @@ def err(path, msg):
 
 def _raise(exc):
     raise exc
+
+
+def check_tree(root):
+    """検査から外れたまま利用側に解決される経路を拒否する。
+
+    symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す（.claude/skills など）。
+    """
+    real_root = os.path.realpath(root)
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
+        reldir = os.path.normpath(os.path.relpath(dirpath, root))
+        if reldir == ".":
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+        operational = reldir.split(os.sep)[0] in OPERATIONAL_DIRS
+        for name in dirnames + filenames:
+            full = os.path.join(dirpath, name)
+            rel = os.path.normpath(os.path.join(reldir, name))
+            if os.path.islink(full):
+                real = os.path.realpath(full)
+                if not operational:
+                    err(rel, "シンボリックリンクは使えない")
+                elif real != real_root and not real.startswith(real_root + os.sep):
+                    err(rel, "シンボリックリンクがリポジトリの外を指している")
+            if name in MANIFEST_NAMES and (operational or reldir == WORKFLOW_DIR):
+                err(rel, "ここに action manifest は置けない")
 
 
 def find_manifests(root):
@@ -75,7 +102,7 @@ def find_manifests(root):
         for name in sorted(filenames):
             rel = os.path.normpath(os.path.join(reldir, name))
             parts = rel.split(os.sep)
-            if name in MANIFEST_NAMES and reldir != WORKFLOW_DIR:
+            if name in MANIFEST_NAMES:
                 actions.append(rel)
             elif (
                 len(parts) == 3
@@ -84,26 +111,17 @@ def find_manifests(root):
                 and name.endswith((".yml", ".yaml"))
             ):
                 templates.append(rel)
-    workflow_dir = os.path.join(root, WORKFLOW_DIR)
-    for path in (os.path.dirname(workflow_dir), workflow_dir):
-        if os.path.islink(path):
-            err(os.path.relpath(path, root), "シンボリックリンクになっている")
-            return actions, [], templates
     workflows = sorted(
         os.path.join(WORKFLOW_DIR, name)
-        for name in os.listdir(workflow_dir)
+        for name in os.listdir(os.path.join(root, WORKFLOW_DIR))
         if name.endswith((".yml", ".yaml"))
     )
     return actions, workflows, templates
 
 
 def load(root, rel):
-    full = os.path.join(root, rel)
-    if os.path.islink(full):
-        err(rel, "manifest がシンボリックリンクになっている")
-        return None
     try:
-        with open(full, encoding="utf-8") as f:
+        with open(os.path.join(root, rel), encoding="utf-8") as f:
             return YAML(typ="safe", pure=True).load(f)
     except Exception as e:  # ruamel は不正なタグの値で ValueError なども出す
         err(rel, f"YAML として解析できない: {e}")
@@ -118,7 +136,7 @@ def _key_problems(node, seen):
         keys = set()
         for key, value in node.value:
             if isinstance(key, ScalarNode):
-                if key.value == "<<":
+                if key.value == "<<" or key.tag == "tag:yaml.org,2002:merge":
                     yield "マージキー `<<` は使えない"
                 if key.value.lower() in keys:
                     yield f"キー {key.value!r} が大文字小文字を無視すると重複している"
@@ -167,6 +185,7 @@ def check_archive_attrs(root, manifests):
         input=b"".join(os.fsencode(p) + b"\0" for p in sorted(paths)),
         capture_output=True,
         env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        timeout=TOOL_TIMEOUT_SECONDS,
         check=False,
     )
     if proc.returncode != 0:
@@ -177,7 +196,8 @@ def check_archive_attrs(root, manifests):
         err("gitattributes", "配布物の属性の出力を解釈できない")
         return
     for path, attr, value in zip(fields[0::3], fields[1::3], fields[2::3]):
-        if value not in (b"unspecified", b"unset"):
+        # eol=lf は LF の内容を変えない
+        if value not in (b"unspecified", b"unset") and (attr, value) != (b"eol", b"lf"):
             err(os.fsdecode(path), f"manifest の配布に影響する属性 {attr.decode()} が付いている")
 
 
@@ -258,8 +278,8 @@ def check_refs(root, docs):
             real = os.path.realpath(os.path.join(root, target))
             if real != real_root and not real.startswith(real_root + os.sep):
                 err(rel, f"参照先がリポジトリの外: {use}")
-            elif ".." in raw.split("/"):
-                err(rel, f"参照先のパスに .. は使えない: {use}")
+            elif raw != target:
+                err(rel, f"参照先のパスが正規形でない（.. や // など）: {use}")
             elif kind == "workflow":
                 if not target.startswith(WORKFLOW_DIR + os.sep) or target not in docs:
                     err(rel, f"参照先が無い: {use}")
@@ -282,6 +302,9 @@ def run_tool(argv, cwd):
 
 
 def validate(root, actionlint):
+    check_tree(root)
+    if errors:  # symlink のリンク先を外部ツールに読ませない
+        return
     actions, workflows, template_candidates = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
@@ -289,29 +312,26 @@ def validate(root, actionlint):
     # templates/ の workflow 以外の YAML（設定の雛形など）は検査しない
     templates = []
     for rel in template_candidates:
-        doc = load(root, rel)
-        if doc is None or (isinstance(doc, dict) and "jobs" in doc):
+        doc = load(root, rel)  # YAML として読めないものは load がエラーにする
+        if isinstance(doc, dict) and "jobs" in doc:
             docs[rel] = doc
             templates.append(rel)
     print(f"manifest: action {len(actions)} / workflow {len(workflows)} / template {len(templates)}", flush=True)
 
     schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
     for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows + templates)):
-        # symlink は load が拒否済み。リンク先を外部ツールに読ませない
-        paths = [os.path.join(root, f) for f in files if not os.path.islink(os.path.join(root, f))]
-        if paths and run_tool([schema_tool, "--builtin-schema", schema, *paths], root):
+        if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
             err(schema, "スキーマ検証に失敗した")
 
     # テンプレートは利用側の runner ラベルやローカル参照を含むので actionlint に渡さない
-    lint_targets = [f for f in workflows if not os.path.islink(os.path.join(root, f))]
-    if lint_targets:
+    if workflows:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
             config.write(ACTIONLINT_CONFIG)
             config.flush()
             # 判定が runner image の shellcheck / pyflakes の版に左右されないよう無効にする
             if run_tool(
                 [actionlint, "-color=false", "-config-file", config.name, "-shellcheck=", "-pyflakes=",
-                 "-ignore", ACTIONLINT_IGNORE, "--", *lint_targets],
+                 "-ignore", ACTIONLINT_IGNORE, "--", *workflows],
                 root,
             ):
                 err("actionlint", "workflow の検査に失敗した")

@@ -14,6 +14,7 @@
 | composite の step id の形式と重複 | 同上 |
 | action の同梱物の内容が配布物で変わらないこと（`export-ignore` / `export-subst` / `eol` / `working-tree-encoding` / `ident` / `filter`） | 同上 |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
+| 検査から外れる経路が無いこと（symlink、`.agents` / `.claude` / `.codex` と `.github/workflows` の `action.yml`） | 同上（運用ディレクトリの中でリポジトリ内を指す symlink だけ許す） |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
 
@@ -24,7 +25,9 @@
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
-- リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。action の入口として配布しない。それ以外の場所の `action.yml` は action として検査するので、壊れた fixture を置かない。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の、`action.yml` 以外の中身。それ以外の場所の `action.yml` は action として検査するので、壊れた fixture を置かない。
+- `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。
+- スキーマが GitHub の実装より厳しい点（input の `default: true` など）は緩めない。該当するときは文字列で書く。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
@@ -49,7 +52,7 @@
 検証器を変える PR は、固定中の検証器で検証される。マージしただけでは有効にならない。
 
 1. 検証器を変える PR をマージする。
-2. 組織のオーナーが `scripts/` と `requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
+2. 組織のオーナーが `validate-manifests.yml`・`scripts/`・`requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
 3. 次の PR で `validate manifests` が通ることを確認する。
 
 ## 検証器の不具合で正しい PR が止まるとき
