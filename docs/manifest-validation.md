@@ -45,7 +45,9 @@
 
    どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
 
-`validate manifests` を `main-protection` の必須チェック（`required_status_checks`）には**足さない**。PR の版の workflow から同じ名前の check を出せるので、固定の意味がなくなる。
+固定の効力は `workflows` ルールから来るので、このルールを**外さない**。名前での必須化（`required_status_checks`）だけに置き換えると、PR の版の workflow から同じ名前の check を出せるので固定の意味がなくなる。
+
+自動マージのゲートが HEAD の全 check の必須登録を求めるときは、`validate manifests` を `main-protection` にも足す。足すのは手順 3 の確認の後にする（先に足すと、ruleset が動くまで全 PR が止まる）。
 
 ## 検証器の更新
 
