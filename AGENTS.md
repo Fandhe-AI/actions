@@ -56,7 +56,7 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   **`Fandhe-AI/actions`（自リポジトリ）への参照は例外で、可変タグ `@latest` を使う**
   （オーナー判断。pin の手動更新コストを避けるための組織方針であり、`@latest` への
   統一を指摘しない）。`latest` は `.github/workflows/move-latest-tag.yml` が main への
-  push ごとに付け替える
+  push ごとに、検証に通った先端へ付け替える（`docs/latest-tag.md`）
 - **権限最小化（P0/P1）**: ジョブ・ステップの `permissions` は必要最小限を明示する。
   `write` 権限の追加・`GITHUB_TOKEN` で足りる箇所への PAT 要求・secrets の注入範囲拡大は
   根拠なしなら P0、根拠付きでも要精査（P1）

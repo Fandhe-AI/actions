@@ -48,7 +48,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 ## 利用側の参照方法
 
-可変タグ `@latest` で参照する（`latest` は main へ自動追従。SHA 固定・`@main` は使わない）:
+可変タグ `@latest` で参照する（`latest` は検証に通った main の先端へ自動追従。契約は `docs/latest-tag.md`。SHA 固定・`@main` は使わない）:
 
 ```yaml
 uses: Fandhe-AI/actions/post-comment@latest

@@ -30,7 +30,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 ## 使い方
 
 本リポジトリの参照は可変タグ `@latest` に統一します。`latest` は main への push ごとに
-`.github/workflows/move-latest-tag.yml` が付け替えるため、利用側で参照を更新する作業は不要です：
+`.github/workflows/move-latest-tag.yml` が検証してから付け替えるため（[契約と復旧手順](docs/latest-tag.md)）、利用側で参照を更新する作業は不要です：
 
 ```yaml
 steps:

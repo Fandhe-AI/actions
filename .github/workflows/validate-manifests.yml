@@ -1,0 +1,54 @@
+# PR の時点で、`latest` へ載せられない変更を止める（契約は docs/latest-tag.md）。
+#
+# base の検証器で PR の内容を検査し（検証器の変更で自分の検査を外せないように）、続けて
+# PR 自身の検証器でも検査する（壊れた検証器が main に入り `latest` が止まるのを防ぐ）。
+# どちらも読み取り権限だけで動き、資格情報を checkout に残さない。
+name: Validate manifests
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: validate-manifests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: validate manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the merge result
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Checkout the base
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Validate with the base validator
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f baseline/scripts/validate-repo.sh ]; then
+            bash baseline/scripts/validate-repo.sh "${GITHUB_WORKSPACE}/candidate" "${GITHUB_WORKSPACE}/baseline"
+          else
+            echo "::notice::base に検証器が無いので、PR の検証器だけで検査する（導入時のみ）"
+          fi
+
+      - name: Validate with the validator in this PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash candidate/scripts/validate-repo.sh "${GITHUB_WORKSPACE}/candidate" "${GITHUB_WORKSPACE}/baseline"

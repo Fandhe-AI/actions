@@ -9,8 +9,12 @@
 4. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
 5. 公開インターフェース（入口・inputs・outputs・secrets）の互換性: 公開中の `latest` と比較
 
-意図した破壊的変更は `.github/breaking-changes.txt` に 1 行ずつ書く（`<入口>` または
-`<入口>#inputs.<名前>` / `#outputs.<名前>` / `#secrets.<名前>`。`#` で始まる行はコメント）。
+6. action manifest の YAML anchor / alias の不使用（runner の manifest reader が読めない）
+
+意図した破壊的変更は `.github/breaking-changes.txt` に `<対象> <理由>` を 1 行ずつ書く。
+対象は `<入口>` または `<入口>#inputs.<名前>` / `#outputs.<名前>` / `#secrets.<名前>`。
+`#` で始まる行はコメント。有効なのは公開中の `latest` に無い新しい行だけで、その行が
+`latest` に載った時点で失効する。契約と復旧手順は docs/latest-tag.md を参照する。
 
 使い方（通常は validate-repo.sh から呼ぶ）:
   check-manifests.py --actionlint <path> [--baseline <公開中の checkout>] <候補の checkout>
@@ -25,6 +29,7 @@ import tempfile
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
+from ruamel.yaml.events import AliasEvent
 
 SKIP_DIRS = {".git", "node_modules"}
 REF_RE = re.compile(r"^Fandhe-AI/actions/(?P<path>[^@\s]+)@latest$")
@@ -84,17 +89,30 @@ def find_manifests(root):
     return actions, workflows + templates
 
 
-def load(root, rel):
+def warn(path, msg):
+    print(f"::warning file={_escape_property(path)}::{_escape_data(msg)}", flush=True)
+
+
+def load(root, rel, report=err):
     full = os.path.join(root, rel)
     if os.path.islink(full):
-        err(rel, "manifest がシンボリックリンクになっている")
+        report(rel, "manifest がシンボリックリンクになっている")
         return None
     try:
         with open(full, encoding="utf-8") as f:
             return YAML(typ="safe", pure=True).load(f)
     except (YAMLError, UnicodeDecodeError) as e:
-        err(rel, f"YAML として解析できない: {str(e).splitlines()[0] if str(e) else e}")
+        report(rel, f"YAML として解析できない: {str(e).splitlines()[0] if str(e) else e}")
         return None
+
+
+def check_no_anchors(root, rel):
+    """runner の action manifest reader は anchor / alias を受け付けない。"""
+    with open(os.path.join(root, rel), encoding="utf-8") as f:
+        for event in YAML(typ="safe", pure=True).parse(f):
+            if isinstance(event, AliasEvent) or getattr(event, "anchor", None):
+                err(rel, "action manifest に YAML の anchor / alias は使えない")
+                return
 
 
 def triggers(doc):
@@ -171,7 +189,12 @@ def _section(node, name):
 
 
 def _required(spec):
-    return isinstance(spec, dict) and spec.get("required") is True and "default" not in spec
+    return isinstance(spec, dict) and spec.get("required") is True
+
+
+def _required_composite(spec):
+    # composite は required: true でも default があれば省略できる
+    return _required(spec) and "default" not in spec
 
 
 def public_interface(docs):
@@ -179,21 +202,22 @@ def public_interface(docs):
     result = {}
     for rel, doc in docs.items():
         if os.path.basename(rel) in ("action.yml", "action.yaml"):
-            entry, node = os.path.dirname(rel) or ".", doc
+            entry, node, input_required = os.path.dirname(rel) or ".", doc, _required_composite
         elif rel.startswith(os.path.join(".github", "workflows") + os.sep) and declares_workflow_call(doc):
             on = triggers(doc)
-            entry, node = rel, on.get("workflow_call") if isinstance(on, dict) else {}
+            # workflow_call は required: true なら default があっても省略できない
+            entry, node, input_required = rel, on.get("workflow_call") if isinstance(on, dict) else {}, _required
         else:
             continue
         result[entry] = {
-            "inputs": {k: _required(v) for k, v in _section(node, "inputs").items()},
+            "inputs": {k: input_required(v) for k, v in _section(node, "inputs").items()},
             "outputs": {k: False for k in _section(node, "outputs")},
             "secrets": {k: _required(v) for k, v in _section(node, "secrets").items()},
         }
     return result
 
 
-def allowed_breaking(root):
+def _breaking_lines(root):
     path = os.path.join(root, BREAKING_FILE)
     if not os.path.isfile(path):
         return set()
@@ -201,10 +225,22 @@ def allowed_breaking(root):
         return {s for s in (line.strip() for line in f) if s and not s.startswith("#")}
 
 
+def allowed_breaking(candidate_root, baseline_root):
+    """公開中の latest に無い新しい行だけを、今回の破壊的変更の許可として扱う。"""
+    allowed = set()
+    for line in _breaking_lines(candidate_root) - _breaking_lines(baseline_root):
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            err(BREAKING_FILE, f"理由が書かれていない: {line}")
+            continue
+        allowed.add(parts[0])
+    return allowed
+
+
 def check_compatibility(baseline, candidate, allowed):
     def breaking(entry, token, message):
         if token not in allowed:
-            err(entry, f"{message}（意図した変更なら {BREAKING_FILE} に `{token}` を書く）")
+            err(entry, f"{message}（意図した変更なら {BREAKING_FILE} に `{token} <理由>` を書く）")
 
     for entry, old in baseline.items():
         new = candidate.get(entry)
@@ -234,11 +270,11 @@ def run_tool(argv, cwd):
             print(f"::{token}::", flush=True)
 
 
-def load_all(root):
+def load_all(root, report=err):
     actions, workflows = find_manifests(root)
     if not actions or not workflows:
-        err(root, "検査対象の action manifest または workflow が見つからない")
-    docs = {rel: load(root, rel) for rel in actions + workflows}
+        report(root, "検査対象の action manifest または workflow が見つからない")
+    docs = {rel: load(root, rel, report) for rel in actions + workflows}
     return actions, workflows, docs
 
 
@@ -272,13 +308,17 @@ def main():
             err("actionlint", "workflow の検査に失敗した")
 
     for rel in actions:
+        if docs[rel] is not None:
+            check_no_anchors(root, rel)
         check_step_ids(rel, docs[rel])
     print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
 
     if args.baseline:
-        _, _, base_docs = load_all(os.path.abspath(args.baseline))
+        baseline_root = os.path.abspath(args.baseline)
+        # 公開中の側の破損は候補の失敗にしない（破損を直す候補まで止めてしまうため）
+        _, _, base_docs = load_all(baseline_root, report=warn)
         base, current = public_interface(base_docs), public_interface(docs)
-        check_compatibility(base, current, allowed_breaking(root))
+        check_compatibility(base, current, allowed_breaking(root, baseline_root))
         print(f"公開インターフェース: 入口 {len(base)} → {len(current)}", flush=True)
 
     if errors:
