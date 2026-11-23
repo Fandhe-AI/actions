@@ -12,16 +12,19 @@
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | action manifest の anchor / alias / マージキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
 | composite の step id の形式と重複 | 同上 |
-| action の同梱物が配布物から外れないこと（`export-ignore` / `export-subst`） | 同上 |
+| action の同梱物の内容が配布物で変わらないこと（`export-ignore` / `export-subst` / `eol` / `working-tree-encoding` / `ident` / `filter`） | 同上 |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
 
 ## 検証しないこと
 
-- composite action の式の中身（構文、使える context）。runner の読み込み処理の再現はしない。
+- composite action の式の中身（構文、使える context）、step のキーの組み合わせ、`with` の値の型。runner の読み込み処理の再現はしない。
+- `@latest` 以外の自己参照、`./` の参照、宣言されていない `with`、action のディレクトリの外を指すパス。
+- `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
+- merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
-- リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。action の入口として配布しない。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。action の入口として配布しない。それ以外の場所の `action.yml` は action として検査するので、壊れた fixture を置かない。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
@@ -32,10 +35,12 @@
 1. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
 2. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
 3. 検証用の PR で次を実機で確認する。
-   - `validate manifests` が実行されて通る。
+   - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
    - PR 側で `on:` を書き換えて同じ名前の check を緑にしても、ruleset の判定が通らない。
    - PR の base を付け替えても、検証なしでマージできない。
+
+   どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
 
 `validate manifests` を `main-protection` の必須チェック（`required_status_checks`）には**足さない**。PR の版の workflow から同じ名前の check を出せるので、固定の意味がなくなる。
 

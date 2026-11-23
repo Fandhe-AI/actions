@@ -7,7 +7,7 @@
 2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
 3. action manifest の YAML: anchor / alias / マージキーの不使用、大文字小文字を無視したキーの重複
 4. composite の step id の形式と重複（GitHub は大文字小文字を区別しない）
-5. manifest が配布物（tarball）から外れないこと（export-ignore / export-subst）
+5. action の同梱物の内容が配布物（tarball）で変わらないこと（export-ignore / eol など）
 6. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
@@ -44,7 +44,9 @@ TOOL_TIMEOUT_SECONDS = 120
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
 # 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。版を上げるときに見直す。
-ACTIONLINT_IGNORE = r'property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
+ACTIONLINT_IGNORE = r'^property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
+# tarball の中身を checkout と変える属性（text は単独では LF の内容を変えないので含めない）
+ARCHIVE_ATTRS = ("export-ignore", "export-subst", "eol", "working-tree-encoding", "ident", "filter")
 
 errors = []
 
@@ -86,13 +88,13 @@ def find_manifests(root):
     for path in (os.path.dirname(workflow_dir), workflow_dir):
         if os.path.islink(path):
             err(os.path.relpath(path, root), "シンボリックリンクになっている")
-            return actions, templates
+            return actions, [], templates
     workflows = sorted(
         os.path.join(WORKFLOW_DIR, name)
         for name in os.listdir(workflow_dir)
         if name.endswith((".yml", ".yaml"))
     )
-    return actions, workflows + templates
+    return actions, workflows, templates
 
 
 def load(root, rel):
@@ -150,7 +152,8 @@ def check_archive_attrs(root, manifests):
         for dirpath, dirnames, filenames in os.walk(os.path.join(root, os.path.dirname(rel))):
             dirnames[:] = [d for d in dirnames if d != ".git"]
             reldir = os.path.relpath(dirpath, root)
-            files.update(os.path.normpath(os.path.join(reldir, name)) for name in filenames)
+            # os.walk はディレクトリへの symlink を dirnames に入れる。これも配布物の一部
+            files.update(os.path.normpath(os.path.join(reldir, name)) for name in dirnames + filenames)
     paths = set(files)
     for rel in files:
         # ディレクトリに付いた属性は配下のファイルの check-attr に現れない。
@@ -160,8 +163,7 @@ def check_archive_attrs(root, manifests):
             paths.update((parent, parent + "/"))
             parent = os.path.dirname(parent)
     proc = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-C", root, "check-attr", "-z", "--stdin",
-         "export-ignore", "export-subst"],
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", root, "check-attr", "-z", "--stdin", *ARCHIVE_ATTRS],
         input=b"".join(os.fsencode(p) + b"\0" for p in sorted(paths)),
         capture_output=True,
         env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
@@ -247,7 +249,7 @@ def check_refs(root, docs):
     count = 0
     for rel, doc in docs.items():
         for kind, use in iter_refs(doc):
-            match = REF_RE.fullmatch(use)
+            match = REF_RE.fullmatch(use.strip())
             if not match:
                 continue
             count += 1
@@ -280,25 +282,36 @@ def run_tool(argv, cwd):
 
 
 def validate(root, actionlint):
-    actions, workflows = find_manifests(root)
+    actions, workflows, template_candidates = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
     docs = {rel: load(root, rel) for rel in actions + workflows}
-    print(f"manifest: action {len(actions)} / workflow {len(workflows)}", flush=True)
+    # templates/ の workflow 以外の YAML（設定の雛形など）は検査しない
+    templates = []
+    for rel in template_candidates:
+        doc = load(root, rel)
+        if doc is None or (isinstance(doc, dict) and "jobs" in doc):
+            docs[rel] = doc
+            templates.append(rel)
+    print(f"manifest: action {len(actions)} / workflow {len(workflows)} / template {len(templates)}", flush=True)
 
     schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
-    for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows)):
-        if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
+    for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows + templates)):
+        # symlink は load が拒否済み。リンク先を外部ツールに読ませない
+        paths = [os.path.join(root, f) for f in files if not os.path.islink(os.path.join(root, f))]
+        if paths and run_tool([schema_tool, "--builtin-schema", schema, *paths], root):
             err(schema, "スキーマ検証に失敗した")
 
-    if workflows:
+    # テンプレートは利用側の runner ラベルやローカル参照を含むので actionlint に渡さない
+    lint_targets = [f for f in workflows if not os.path.islink(os.path.join(root, f))]
+    if lint_targets:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
             config.write(ACTIONLINT_CONFIG)
             config.flush()
             # 判定が runner image の shellcheck / pyflakes の版に左右されないよう無効にする
             if run_tool(
                 [actionlint, "-color=false", "-config-file", config.name, "-shellcheck=", "-pyflakes=",
-                 "-ignore", ACTIONLINT_IGNORE, "--", *workflows],
+                 "-ignore", ACTIONLINT_IGNORE, "--", *lint_targets],
                 root,
             ):
                 err("actionlint", "workflow の検査に失敗した")
@@ -307,7 +320,7 @@ def validate(root, actionlint):
         if docs[rel] is not None:
             check_action_yaml(root, rel)
         check_step_ids(rel, docs[rel])
-    check_archive_attrs(root, actions + workflows)
+    check_archive_attrs(root, actions + workflows + templates)
     print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
 
 
