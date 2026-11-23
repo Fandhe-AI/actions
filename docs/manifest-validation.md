@@ -45,7 +45,7 @@
 
 1. 本リポジトリの `main-protection` の `required_status_checks`（必須 check が登録されていること）で `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
 2. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（検査は本リポジトリの構成を前提にする）。bypass は空にする。
-3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
+3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。検証器は固定先が `main` にあるかを自分では確かめないので、指定する前に `git merge-base --is-ancestor <sha> origin/main` で確認する。
 4. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
@@ -66,7 +66,7 @@
 検証器を変える PR は、固定中の検証器で検証される。マージしただけでは有効にならない。
 
 1. 検証器を変える PR をマージする。
-2. 組織のオーナーが `validate-manifests.yml`・`scripts/`・`requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
+2. 組織のオーナーが、新しい SHA が `main` の祖先であることと、旧 SHA からの `validate-manifests.yml`・`scripts/`・`requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
 3. 次の PR で `validate manifests` が通ることを確認する。
 
 ## 検証器の不具合で正しい PR が止まるとき

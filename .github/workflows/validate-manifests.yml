@@ -47,7 +47,7 @@ jobs:
           fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
           [ "${VALIDATOR_REPOSITORY}" = "Fandhe-AI/actions" ] || fail
           [[ "${VALIDATOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
-          # PR の版を検証器として実行しない
+          # 設定の誤りへの保険。固定の根拠は workflows ルールと、有効化手順の validator: の照合
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             { [ "${VALIDATOR_SHA}" != "${MERGE_SHA}" ] && [ "${VALIDATOR_SHA}" != "${PR_HEAD_SHA}" ]; } || fail
           fi
