@@ -5,11 +5,12 @@
 
 1. action manifest と workflow の形式: check-jsonschema の組み込みスキーマ
 2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
-3. action manifest の YAML: anchor / alias / マージキーの不使用、大文字小文字を無視したキーの重複
+3. action manifest の YAML: anchor / alias / マージキー / 明示タグ / 非スカラーのキーの不使用、
+   大文字小文字を無視したキーの重複
 4. composite の step id の形式と重複（GitHub は大文字小文字を区別しない）
 5. action の同梱物の内容が配布物（tarball）で変わらないこと（export-ignore / eol など）
 6. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
-7. 検査から外れる経路が無いこと（symlink、運用ディレクトリや workflow ディレクトリの action.yml）
+7. 検査から外れる経路が無いこと（action の入口は `<直下のディレクトリ>/action.y(a)ml` だけ。symlink も拒否）
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
 `::stop-commands::` の内側へ出し、外側には固定の文言だけを出す。
@@ -36,6 +37,8 @@ from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 OPERATIONAL_DIRS = {".agents", ".claude", ".codex"}
 ROOT_SKIP_DIRS = {".git"} | OPERATIONAL_DIRS
 MANIFEST_NAMES = ("action.yml", "action.yaml")
+# runner が action の入口として解決する名前。大文字小文字を区別しないファイルシステムの分も見る
+ENTRY_NAMES = {"action.yml", "action.yaml", "dockerfile"}
 WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
 REF_RE = re.compile(r"(?i:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
@@ -66,6 +69,7 @@ def _raise(exc):
 def check_tree(root):
     """検査から外れたまま利用側に解決される経路を拒否する。
 
+    action の入口は `<リポジトリ直下のディレクトリ>/action.y(a)ml` だけを許す。
     symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す（.claude/skills など）。
     """
     real_root = os.path.realpath(root)
@@ -74,6 +78,9 @@ def check_tree(root):
         if reldir == ".":
             dirnames[:] = [d for d in dirnames if d != ".git"]
         operational = reldir.split(os.sep)[0] in OPERATIONAL_DIRS
+        entry_dir = reldir != "." and os.sep not in reldir and not reldir.startswith(".")
+        if set(MANIFEST_NAMES) <= set(filenames):
+            err(reldir, "action.yml と action.yaml が同居している")
         for name in dirnames + filenames:
             full = os.path.join(dirpath, name)
             rel = os.path.normpath(os.path.join(reldir, name))
@@ -83,8 +90,8 @@ def check_tree(root):
                     err(rel, "シンボリックリンクは使えない")
                 elif real != real_root and not real.startswith(real_root + os.sep):
                     err(rel, "シンボリックリンクがリポジトリの外を指している")
-            if name in MANIFEST_NAMES and (operational or reldir == WORKFLOW_DIR):
-                err(rel, "ここに action manifest は置けない")
+            if name.rstrip(". ").casefold() in ENTRY_NAMES and not (entry_dir and name in MANIFEST_NAMES):
+                err(rel, "action の入口はここに置けない（リポジトリ直下のディレクトリの action.yml だけ）")
 
 
 def find_manifests(root):
@@ -135,12 +142,14 @@ def _key_problems(node, seen):
     if isinstance(node, MappingNode):
         keys = set()
         for key, value in node.value:
-            if isinstance(key, ScalarNode):
-                if key.value == "<<" or key.tag == "tag:yaml.org,2002:merge":
-                    yield "マージキー `<<` は使えない"
-                if key.value.lower() in keys:
-                    yield f"キー {key.value!r} が大文字小文字を無視すると重複している"
-                keys.add(key.value.lower())
+            if not isinstance(key, ScalarNode):
+                yield "スカラー以外のキーは使えない"
+                continue
+            if key.value == "<<":
+                yield "マージキー `<<` は使えない"
+            if key.value.lower() in keys:
+                yield f"キー {key.value!r} が大文字小文字を無視すると重複している"
+            keys.add(key.value.lower())
             yield from _key_problems(value, seen)
     elif isinstance(node, SequenceNode):
         for value in node.value:
@@ -155,6 +164,9 @@ def check_action_yaml(root, rel):
             if isinstance(event, AliasEvent) or getattr(event, "anchor", None):
                 err(rel, "action manifest に YAML の anchor / alias は使えない")
                 return
+            if getattr(event, "tag", None):
+                err(rel, "action manifest に YAML の明示タグは使えない")
+                return
     with open(full, encoding="utf-8") as f:
         node = YAML(typ="safe", pure=True).compose(f)
     for problem in _key_problems(node, set()):
@@ -167,7 +179,7 @@ def check_archive_attrs(root, manifests):
     for rel in manifests:
         if os.path.basename(rel) not in MANIFEST_NAMES:
             continue
-        for dirpath, dirnames, filenames in os.walk(os.path.join(root, os.path.dirname(rel))):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, os.path.dirname(rel)), onerror=_raise):
             dirnames[:] = [d for d in dirnames if d != ".git"]
             reldir = os.path.relpath(dirpath, root)
             # os.walk はディレクトリへの symlink を dirnames に入れる。これも配布物の一部
@@ -318,6 +330,13 @@ def validate(root, actionlint):
             templates.append(rel)
     print(f"manifest: action {len(actions)} / workflow {len(workflows)} / template {len(templates)}", flush=True)
 
+    for rel in actions:
+        if docs[rel] is not None:
+            check_action_yaml(root, rel)
+        check_step_ids(rel, docs[rel])
+    if errors:  # alias の展開などを外部ツールに負わせない
+        return
+
     schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
     for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows + templates)):
         if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
@@ -336,10 +355,6 @@ def validate(root, actionlint):
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
-    for rel in actions:
-        if docs[rel] is not None:
-            check_action_yaml(root, rel)
-        check_step_ids(rel, docs[rel])
     check_archive_attrs(root, actions + workflows + templates)
     print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
 

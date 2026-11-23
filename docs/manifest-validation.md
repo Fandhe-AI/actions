@@ -10,11 +10,11 @@
 | --- | --- |
 | action manifest と workflow の形式 | `check-jsonschema` の組み込みスキーマ（版と hash を固定） |
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
-| action manifest の anchor / alias / マージキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
+| action manifest の anchor / alias / マージキー / 明示タグ / 非スカラーのキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
 | composite の step id の形式と重複 | 同上 |
 | action の同梱物の内容が配布物で変わらないこと（`export-ignore` / `export-subst` / `eol` / `working-tree-encoding` / `ident` / `filter`） | 同上 |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
-| 検査から外れる経路が無いこと（symlink、`.agents` / `.claude` / `.codex` と `.github/workflows` の `action.yml`） | 同上（運用ディレクトリの中でリポジトリ内を指す symlink だけ許す） |
+| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリの `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
 
@@ -25,9 +25,11 @@
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
-- リポジトリ直下の `.agents` / `.claude` / `.codex` の、`action.yml` 以外の中身。それ以外の場所の `action.yml` は action として検査するので、壊れた fixture を置かない。
-- `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の、action の入口以外の中身。fixture を置くときは `action.yml` 以外の名前にする。
+- `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないものは失敗にする。
+- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは拒否するが、すべての端は再現しない。
 - スキーマが GitHub の実装より厳しい点（input の `default: true` など）は緩めない。該当するときは文字列で書く。
+- actionlint が未対応の新しい構文（`concurrency.queue` など）。誤検知で止まるので、使うときは先に検証器を更新する。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
@@ -44,6 +46,8 @@
    - PR の base を付け替えても、検証なしでマージできない。
 
    どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
+
+ルールを作った時点で開いている PR では、新しい push か reopen まで本 workflow が動かない。`GITHUB_TOKEN` が起こしたイベントでも動かない。
 
 固定の効力は `workflows` ルールから来るので、このルールを**外さない**。名前での必須化（`required_status_checks`）だけに置き換えると、PR の版の workflow から同じ名前の check を出せるので固定の意味がなくなる。
 
