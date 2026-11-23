@@ -47,7 +47,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # 候補はイベント時点の github.sha ではなく、実行時点のブランチ先端を解決して使う
@@ -69,17 +68,9 @@ jobs:
               fi
               ;;
             404)
-              # タグが消えても互換性検査を飛ばさないよう、push 直前の main と比較する。
-              # 比較先が無いのは、ブランチを新規作成した push（before が全 0）だけ。
-              if [[ "${BEFORE}" =~ ^0{40}$ ]]; then
-                BASELINE=""
-              elif [[ "${BEFORE}" =~ ^[0-9a-f]{40}$ ]]; then
-                BASELINE="${BEFORE}"
-                echo "::warning::latest タグが無いので、push 直前の ${BEFORE} と比較する"
-              else
-                echo "::error::latest が無く、比較先の SHA も解決できない (${BEFORE:-空})"
-                exit 1
-              fi
+              # 比較先を推測しない（未検証の commit を基準にすると破壊的変更が素通りする）。
+              echo "::error::latest タグが無い。docs/latest-tag.md の手順で最後に検証済みの commit へ戻してから、この run の全 job を再実行する"
+              exit 1
               ;;
             *)
               echo "::error::latest タグの存在判定に失敗した (HTTP ${code:-?})"
@@ -90,7 +81,7 @@ jobs:
             echo "sha=${SHA}"
             echo "baseline=${BASELINE}"
           } >> "${GITHUB_OUTPUT}"
-          echo "validate target: ${SHA} (baseline: ${BASELINE:-なし})"
+          echo "validate target: ${SHA} (baseline: ${BASELINE})"
 
       - name: Checkout the candidate
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -100,7 +91,6 @@ jobs:
           persist-credentials: false
 
       - name: Checkout the published baseline
-        if: steps.tip.outputs.baseline != ''
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ steps.tip.outputs.baseline }}
@@ -109,22 +99,15 @@ jobs:
 
       - name: Validate
         shell: bash
-        env:
-          HAS_BASELINE: ${{ steps.tip.outputs.baseline != '' }}
         run: |
           set -euo pipefail
           validator=candidate
-          args=("${GITHUB_WORKSPACE}/candidate")
-          if [ "${HAS_BASELINE}" = "true" ]; then
-            args+=("${GITHUB_WORKSPACE}/baseline")
-            if [ -f baseline/scripts/validate-repo.sh ]; then
-              validator=baseline
-            fi
-          fi
-          if [ "${validator}" = "candidate" ]; then
+          if [ -f baseline/scripts/validate-repo.sh ]; then
+            validator=baseline
+          else
             echo "::notice::latest に検証器が無いので、候補の検証器を使う（導入時のみ）"
           fi
-          bash "${validator}/scripts/validate-repo.sh" "${args[@]}"
+          bash "${validator}/scripts/validate-repo.sh" "${GITHUB_WORKSPACE}/candidate" "${GITHUB_WORKSPACE}/baseline"
 
   move:
     needs: validate
