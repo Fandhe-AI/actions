@@ -75,7 +75,7 @@ def check_tree(root):
     """検査から外れたまま利用側に解決される経路を拒否する。
 
     action の入口は `<リポジトリ直下のディレクトリ>/action.y(a)ml` だけを許す。
-    symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す（.claude/skills など）。
+    symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許す（.claude/skills など）。
     """
     real_root = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
@@ -93,8 +93,9 @@ def check_tree(root):
                 real = os.path.realpath(full)
                 if not operational:
                     err(rel, "シンボリックリンクは使えない")
-                elif real != real_root and not real.startswith(real_root + os.sep):
-                    err(rel, "シンボリックリンクがリポジトリの外を指している")
+                elif os.path.relpath(real, real_root).split(os.sep)[0] not in OPERATIONAL_DIRS:
+                    # 公開 action を別名で解決させない
+                    err(rel, "シンボリックリンクが運用ディレクトリの外を指している")
             if name.rstrip(". ").casefold() in ENTRY_NAMES and not (entry_dir and name in MANIFEST_NAMES):
                 err(rel, "action の入口はここに置けない（リポジトリ直下のディレクトリの action.yml だけ）")
 

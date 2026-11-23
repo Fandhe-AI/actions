@@ -14,9 +14,9 @@
 | composite の step id の形式と重複 | 同上 |
 | 配布物の中身が commit の blob と一致すること（直下のディレクトリと `.github/workflows`。`docs` と隠しディレクトリは除く） | 同上。`git archive` の結果を blob と照合するので、どの属性で変わったかに左右されない |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
-| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリ（`docs` と隠しディレクトリを除く）の `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す |
+| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリ（`docs` と隠しディレクトリを除く）の `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許す |
 
-手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
+手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。形式は作業ツリー、配布物は `HEAD` から読むので、作業ツリーを `HEAD` と一致させて実行する。
 
 ## 検証しないこと
 
