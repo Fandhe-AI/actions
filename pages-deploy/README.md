@@ -137,14 +137,16 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   （Re-run all jobs）では別名の成果物を作る。いずれも同名成果物の重複（`Multiple artifacts named`）
   は起きない。Pages artifact の保持期間は `upload-pages-artifact` の既定の **1 日**で、これを
   過ぎると成果物が消えるため `deploy` の再実行では復旧できない。その場合は新しい run を起こす
-  （`workflow_dispatch` や push）。なお呼び出し側 build ジョブが上げる汎用 artifact（`pages-dist`）は
-  本 workflow の管轄外で、呼び出し側が全ジョブ再実行したときの同名衝突は呼び出し側の設定による
+  （`workflow_dispatch` や push）。なお呼び出し側 build ジョブが上げる汎用 artifact（`pages-dist`）が
+  同名で複数あっても、`actions/download-artifact` は最新のものを返す
+  （`More than one artifact found for a single name, returning newest`）
 - **2 ジョブ化の理由**: 同一ジョブで upload 直後に `deploy-pages` が成果物一覧を読むと、完了直後の
   一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。ジョブを分けて読み出しまでの
   間隔を空ける軽減策であり、上流の根本修正ではない
-- **ジョブ名の変化**: 呼び出し側から見たジョブ名は `<呼び出しジョブ id> / Prepare Pages artifact` と
-  `<呼び出しジョブ id> / Deploy to GitHub Pages` の 2 つになる（従来は後者のみ）。呼び出し側で
-  これらを必須ステータスチェックに指定している場合は `Prepare Pages artifact` の追加を検討する
+- **ジョブ名の変化**: 呼び出し側から見たチェック名は `<呼び出しジョブの name（未指定なら id）> / Prepare Pages artifact`
+  と `<同> / Deploy to GitHub Pages` の 2 つになる（従来は後者のみで、後者の名前は変わらない）。
+  呼び出し側の ruleset で `Prepare Pages artifact` を必須チェックにする必要は通常ない
+  （deploy が `needs: prepare` のため、prepare の失敗は deploy のスキップとして現れる）
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
