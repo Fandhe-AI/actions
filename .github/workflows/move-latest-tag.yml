@@ -47,6 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # 候補はイベント時点の github.sha ではなく、実行時点のブランチ先端を解決して使う
@@ -68,7 +69,17 @@ jobs:
               fi
               ;;
             404)
-              BASELINE=""
+              # タグが消えても互換性検査を飛ばさないよう、push 直前の main と比較する。
+              # 比較先が無いのは、ブランチを新規作成した push（before が全 0）だけ。
+              if [[ "${BEFORE}" =~ ^0{40}$ ]]; then
+                BASELINE=""
+              elif [[ "${BEFORE}" =~ ^[0-9a-f]{40}$ ]]; then
+                BASELINE="${BEFORE}"
+                echo "::warning::latest タグが無いので、push 直前の ${BEFORE} と比較する"
+              else
+                echo "::error::latest が無く、比較先の SHA も解決できない (${BEFORE:-空})"
+                exit 1
+              fi
               ;;
             *)
               echo "::error::latest タグの存在判定に失敗した (HTTP ${code:-?})"

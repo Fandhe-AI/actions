@@ -257,6 +257,29 @@ def check_compatibility(baseline, candidate, allowed):
                     breaking(entry, f"{entry}#{kind}.{name}", f"{kind} `{name}` が新たに必須になっている")
 
 
+def _entry_of(rel):
+    """公開インターフェースの入口を返す（入口でない manifest は None）。"""
+    if os.path.basename(rel) in ("action.yml", "action.yaml"):
+        return os.path.dirname(rel) or "."
+    return rel if rel.startswith(os.path.join(".github", "workflows") + os.sep) else None
+
+
+def check_unreadable_baseline(base_docs, candidate_docs, allowed):
+    """読めない公開中の manifest は中身を比較できないので、入口が残っていることだけ確認する。"""
+    if not any(doc is not None for doc in base_docs.values()):
+        err("baseline", "公開中の manifest を 1 件も読めず、互換性を比較できない")
+        return
+    remaining = {_entry_of(rel) for rel in candidate_docs}
+    for rel, doc in base_docs.items():
+        entry = _entry_of(rel)
+        if doc is not None or entry is None:
+            continue
+        if entry in remaining:
+            warn(rel, "公開中の manifest を読めないので、この入口の inputs などは比較していない")
+        elif entry not in allowed:
+            err(entry, f"公開中の入口が削除・改名されている（意図した変更なら {BREAKING_FILE} に `{entry} <理由>` を書く）")
+
+
 def run_tool(argv, cwd):
     """外部ツールの出力に含まれる候補由来の文字列を workflow command として解釈させない。"""
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -315,10 +338,14 @@ def main():
 
     if args.baseline:
         baseline_root = os.path.abspath(args.baseline)
-        # 公開中の側の破損は候補の失敗にしない（破損を直す候補まで止めてしまうため）
+        # 公開中の側の一部の破損は候補の失敗にしない（破損を直す候補まで止めてしまうため）。
+        # ただし読めない入口の削除は検出し、1 件も読めなければ失敗にする。
         _, _, base_docs = load_all(baseline_root, report=warn)
-        base, current = public_interface(base_docs), public_interface(docs)
-        check_compatibility(base, current, allowed_breaking(root, baseline_root))
+        allowed = allowed_breaking(root, baseline_root)
+        check_unreadable_baseline(base_docs, docs, allowed)
+        readable = {rel: doc for rel, doc in base_docs.items() if doc is not None}
+        base, current = public_interface(readable), public_interface(docs)
+        check_compatibility(base, current, allowed)
         print(f"公開インターフェース: 入口 {len(base)} → {len(current)}", flush=True)
 
     if errors:
