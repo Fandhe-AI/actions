@@ -8,10 +8,14 @@
 # GITHUB_TOKEN による ref の push は他の workflow を起動しないため、この付け替えが
 # 再帰的に本 workflow を呼ぶことはない。
 #
-# `latest` は全利用側へ即時に波及するため、動かす前に validate job（contents: read）が
-# 実行時のブランチ先端を解決し、その SHA を checkout して検証する（scripts/validate-repo.sh）。
-# 検証に通った SHA にだけ、move job（contents: write）が needs: validate で動かす。検証に
-# 失敗したら `latest` は直前の位置に据え置かれ、run が失敗として顕在化する。
+# 契約: **run の成功 ⇔ `latest` が、検証に通った現在のブランチ先端を指す。**
+# - validate（contents: read）が実行時の先端を候補として解決し、公開中の `latest` にある
+#   検証器で候補を検査する。候補はデータとして読むだけで、候補のコードは実行しない。
+#   検証器の更新は、旧検証器を通って `latest` に載った次の run から有効になる。
+#   `latest` に検証器がまだ無いときだけ（導入時の 1 回）、候補の検証器を使う。
+# - move（contents: write）は checkout せず、検証済み SHA が今も先端のときだけ動かす。
+#   先端が変わっていて `latest` がその先端を指していなければ失敗にする。全 job を再実行
+#   すると、その時点の先端を検証して動かす。
 name: Move latest tag
 
 on:
@@ -22,8 +26,7 @@ on:
 # 権限は job 単位で与える（validate は read、move だけ write）
 permissions: {}
 
-# validate と move を含む run 全体を直列化する。後続の push の run は、この run が終わるまで
-# 開始されない（待機は最新 1 件に畳まれる）。
+# validate と move を含む run 全体を直列化する。
 concurrency:
   group: move-latest-tag
   cancel-in-progress: false
@@ -37,7 +40,7 @@ jobs:
     outputs:
       sha: ${{ steps.tip.outputs.sha }}
     steps:
-      - name: Resolve the branch tip
+      - name: Resolve the branch tip and the published baseline
         id: tip
         shell: bash
         env:
@@ -46,37 +49,71 @@ jobs:
           BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # 付け替え先はイベント時点の github.sha ではなく、実行時点のブランチ先端を解決して
-          # 使う（収束性）。github.sha 決め打ちだと、短時間に複数 push が並んだとき
-          # concurrency group 内の実行順がコミット順と一致せず、古い SHA の run が後から
-          # 完走して latest が巻き戻り得る（PR #90 codex P1）。実行時解決なら、どの run が
-          # 最後に走っても latest は必ずその時点のブランチ先端に一致する。巻き戻りの余地が
-          # あるのは同 group が run を直列化しない場合だけで、それは構成上排除している。
-          # ここで解決した SHA を検証し、move job は再解決せずにこの SHA へ動かす。検証した
-          # ものと動かすものを一致させるため。run 全体が group を保持するので、検証から移動の
-          # 間に別 run の移動が割り込むことはなく、この間に新しい push があっても、その run が
-          # 後から先端へ進める（latest が一時的に先端より古いだけで、巻き戻りではない）。
+          # 候補はイベント時点の github.sha ではなく、実行時点のブランチ先端を解決して使う
+          # （収束性。PR #90 codex P1）。
           SHA=$(gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha')
           if ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::ブランチ先端の SHA を解決できない (${SHA:-空})"
             exit 1
           fi
-          echo "sha=${SHA}" >> "${GITHUB_OUTPUT}"
-          echo "validate target: ${SHA}"
+          # gh api はエラーも stdout に出すため、存在判定は HTTP status で行う。
+          # `|| true` が必須: 404 応答の非ゼロ終了で代入ごと打ち切られるのを防ぐ。
+          code=$(gh api -i "repos/${REPO}/git/ref/tags/latest" 2>/dev/null | awk 'NR==1{print $2}' || true)
+          case "${code}" in
+            200)
+              BASELINE=$(gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha')
+              if ! [[ "${BASELINE}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::latest の SHA を解決できない (${BASELINE:-空})"
+                exit 1
+              fi
+              ;;
+            404)
+              BASELINE=""
+              ;;
+            *)
+              echo "::error::latest タグの存在判定に失敗した (HTTP ${code:-?})"
+              exit 1
+              ;;
+          esac
+          {
+            echo "sha=${SHA}"
+            echo "baseline=${BASELINE}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "validate target: ${SHA} (baseline: ${BASELINE:-なし})"
 
-      - name: Checkout the resolved SHA
+      - name: Checkout the candidate
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ steps.tip.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Checkout the published baseline
+        if: steps.tip.outputs.baseline != ''
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ steps.tip.outputs.baseline }}
+          path: baseline
           persist-credentials: false
 
       - name: Validate
         shell: bash
+        env:
+          HAS_BASELINE: ${{ steps.tip.outputs.baseline != '' }}
         run: |
           set -euo pipefail
-          ACTIONLINT=$(scripts/ensure-actionlint.sh)
-          export ACTIONLINT
-          scripts/validate-repo.sh
+          validator=candidate
+          args=("${GITHUB_WORKSPACE}/candidate")
+          if [ "${HAS_BASELINE}" = "true" ]; then
+            args+=("${GITHUB_WORKSPACE}/baseline")
+            if [ -f baseline/scripts/validate-repo.sh ]; then
+              validator=baseline
+            fi
+          fi
+          if [ "${validator}" = "candidate" ]; then
+            echo "::notice::latest に検証器が無いので、候補の検証器を使う（導入時のみ）"
+          fi
+          bash "${validator}/scripts/validate-repo.sh" "${args[@]}"
 
   move:
     needs: validate
@@ -85,7 +122,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Move `latest` to the validated SHA
+      - name: Move `latest` to the validated tip
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,46 +135,44 @@ jobs:
             echo "::error::検証済み SHA を受け取れない (${SHA:-空})"
             exit 1
           fi
-          # move job だけを再実行すると、needs の出力は元の run の SHA のままになる。検証した
-          # SHA が今のブランチ先端のときだけ動かす。先端が変わっていれば、その push の run が
-          # 検証して動かすので、ここでは何もしない（古い SHA や履歴から外れた SHA を公開しない）。
           tip=$(gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha')
           if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::ブランチ先端の SHA を解決できない (${tip:-空})"
             exit 1
           fi
-          if [ "${tip}" != "${SHA}" ]; then
-            echo "::notice::検証済み SHA (${SHA}) は今の ${BRANCH} の先端 (${tip}) ではないので動かさない"
-            exit 0
-          fi
-          # gh api はエラーも stdout に出すため、存在判定は終了コードではなく HTTP status で
-          # 行う（403 と 404 を取り違えると、既存タグがあるのに新規作成しに行って失敗する）。
-          # `|| true` が必須: set -e / pipefail 下では 404 応答（gh api の非ゼロ終了）で
-          # 代入自体がスクリプトを打ち切り、タグ新規作成の分岐へ到達できない。
+          # 存在判定は HTTP status で行う（403 と 404 を取り違えない）。
           code=$(gh api -i "repos/${REPO}/git/ref/tags/latest" 2>/dev/null | awk 'NR==1{print $2}' || true)
           case "${code}" in
-            200)
-              current=$(gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha')
-              if [ "${current}" = "${SHA}" ]; then
-                echo "latest は既に ${SHA}"
-                exit 0
-              fi
-              # SHA は検証済みの現在の先端。main の履歴を変更したときも latest を追従させるため
-              # force で更新する（latest は常に main の先端を指す契約）。
-              gh api --method PATCH "repos/${REPO}/git/refs/tags/latest" \
-                -f "sha=${SHA}" -F force=true --jq '.object.sha'
-              ;;
-            404)
-              gh api --method POST "repos/${REPO}/git/refs" \
-                -f 'ref=refs/tags/latest' -f "sha=${SHA}" --jq '.object.sha'
-              ;;
+            200) current=$(gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha') ;;
+            404) current="" ;;
             *)
               echo "::error::latest タグの存在判定に失敗した (HTTP ${code:-?})"
               exit 1
               ;;
           esac
-          # concurrency group が run を直列化するため、この検証の間に別 run が tag を
-          # 動かすことはない（期待値は validate が解決して検証した SHA）。
+
+          if [ "${tip}" != "${SHA}" ]; then
+            # job だけの再実行や、検証中の新しい push。未検証の先端へは動かさない。
+            if [ "${current}" = "${tip}" ]; then
+              echo "latest は既に現在の先端 ${tip} を指している"
+              exit 0
+            fi
+            echo "::error::検証済み SHA (${SHA}) は現在の先端 (${tip}) ではなく、latest (${current:-なし}) も先端を指していない。新しい push の run の結果を確認し、失敗していれば全 job を再実行する"
+            exit 1
+          fi
+
+          if [ "${current}" = "${SHA}" ]; then
+            echo "latest は既に ${SHA}"
+            exit 0
+          fi
+          if [ -n "${current}" ]; then
+            # SHA は検証済みの現在の先端。main の履歴を変更したときも追従するため force で更新する。
+            gh api --method PATCH "repos/${REPO}/git/refs/tags/latest" \
+              -f "sha=${SHA}" -F force=true --jq '.object.sha'
+          else
+            gh api --method POST "repos/${REPO}/git/refs" \
+              -f 'ref=refs/tags/latest' -f "sha=${SHA}" --jq '.object.sha'
+          fi
           resolved=$(gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha')
           if [ "${resolved}" != "${SHA}" ]; then
             echo "::error::付け替え後の latest が ${resolved} で、期待値 ${SHA} と一致しない"

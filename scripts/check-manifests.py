@@ -1,50 +1,45 @@
 #!/usr/bin/env python3
-"""latest へ移す前の manifest 検査。
+"""`latest` へ移す前の検証の本体。候補はデータとして読むだけで、候補のコードは実行しない。
 
-1. 全 YAML（*.yml / *.yaml）の解析。キーの重複も失敗にする（GitHub は読み込めない）。
-2. composite action（action.yml / action.yaml）の検査:
-   runs.using が composite / 各 step が run か uses のどちらか一方だけで値が文字列 /
-   run step には shell / step の id の形式が正しく、大文字小文字を無視して重複しない。
-3. `Fandhe-AI/actions/<path>@latest` の参照先が、この checkout に存在する。
-   reusable workflow への参照は、参照先が workflow_call を宣言している。
+形式の検査は権威ある定義に任せ、ここには定義で表せない検査だけを置く。
 
-使い方: python3 check-manifests.py [ルート]
-標準ライブラリ以外では PyYAML だけを使う。
+1. action manifest と workflow の形式: check-jsonschema の組み込みスキーマ
+2. workflow の式・権限など: actionlint（候補の設定ファイルは読まない）
+3. composite の step id の重複（GitHub は大文字小文字を区別しない）
+4. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
+5. 公開インターフェース（入口・inputs・outputs・secrets）の互換性: 公開中の `latest` と比較
+
+意図した破壊的変更は `.github/breaking-changes.txt` に 1 行ずつ書く（`<入口>` または
+`<入口>#inputs.<名前>` / `#outputs.<名前>` / `#secrets.<名前>`。`#` で始まる行はコメント）。
+
+使い方（通常は validate-repo.sh から呼ぶ）:
+  check-manifests.py --actionlint <path> [--baseline <公開中の checkout>] <候補の checkout>
 """
+import argparse
 import os
 import re
+import secrets
+import subprocess
 import sys
+import tempfile
 
-try:
-    import yaml
-except ImportError:
-    print("::error::PyYAML が無い（python3 -m pip install pyyaml）", file=sys.stderr)
-    sys.exit(2)
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 SKIP_DIRS = {".git", "node_modules"}
 REF_RE = re.compile(r"^Fandhe-AI/actions/(?P<path>[^@\s]+)@latest$")
 ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-
-
-class UniqueKeyLoader(yaml.SafeLoader):
-    pass
-
-
-def _construct_mapping(loader, node, deep=False):
-    seen = set()
-    for key_node, _ in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        if key in seen:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"キー {key!r} が重複している", key_node.start_mark
-            )
-        seen.add(key)
-    return yaml.SafeLoader.construct_mapping(loader, node, deep)
-
-
-UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+BREAKING_FILE = ".github/breaking-changes.txt"
+# 検証器自身が候補から消えると、次回以降の検証の土台が失われる
+REQUIRED_FILES = (
+    "scripts/validate-repo.sh",
+    "scripts/check-manifests.py",
+    "scripts/ensure-actionlint.sh",
+    "scripts/requirements-validate.txt",
 )
+# actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
+# 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。
+ACTIONLINT_IGNORE = r'property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
 
 errors = []
 
@@ -59,130 +54,232 @@ def _escape_property(value):
 
 def err(path, msg):
     errors.append(f"{path}: {msg}")
-    # ファイル名や step 名はリポジトリ由来なので、workflow command として解釈されないようにする
-    print(f"::error file={_escape_property(path)}::{_escape_data(msg)}")
+    print(f"::error file={_escape_property(path)}::{_escape_data(msg)}", flush=True)
 
 
-def is_text(value):
-    return isinstance(value, str) and bool(value.strip())
+def _raise(exc):
+    raise exc
+
+
+def find_manifests(root):
+    """action manifest と workflow を列挙する。読めないディレクトリは失敗にする。
+
+    利用側へ配布する workflow テンプレート（`*/templates/*.yml`）も workflow として扱う。
+    """
+    actions, templates = [], []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, name), root)
+            if name in ("action.yml", "action.yaml"):
+                actions.append(rel)
+            elif os.path.basename(dirpath) == "templates" and name.endswith((".yml", ".yaml")):
+                templates.append(rel)
+    workflow_dir = os.path.join(root, ".github", "workflows")
+    workflows = sorted(
+        os.path.join(".github", "workflows", name)
+        for name in os.listdir(workflow_dir)
+        if name.endswith((".yml", ".yaml"))
+    )
+    return actions, workflows + templates
+
+
+def load(root, rel):
+    full = os.path.join(root, rel)
+    if os.path.islink(full):
+        err(rel, "manifest がシンボリックリンクになっている")
+        return None
+    try:
+        with open(full, encoding="utf-8") as f:
+            return YAML(typ="safe", pure=True).load(f)
+    except (YAMLError, UnicodeDecodeError) as e:
+        err(rel, f"YAML として解析できない: {str(e).splitlines()[0] if str(e) else e}")
+        return None
+
+
+def triggers(doc):
+    if not isinstance(doc, dict):
+        return None
+    return doc.get("on", doc.get(True))
 
 
 def declares_workflow_call(doc):
-    if not isinstance(doc, dict):
-        return False
-    # YAML 1.1 では `on` キーが真偽値の True になる
-    trigger = doc.get(True, doc.get("on"))
-    if isinstance(trigger, str):
-        return trigger == "workflow_call"
-    if isinstance(trigger, (list, dict)):
-        return "workflow_call" in trigger
-    return False
+    on = triggers(doc)
+    if isinstance(on, str):
+        return on == "workflow_call"
+    return isinstance(on, (list, dict)) and "workflow_call" in on
 
 
 def iter_uses(node):
-    """構造中の `uses: <文字列>` をすべて返す。"""
     if isinstance(node, dict):
-        for k, v in node.items():
-            if k == "uses" and isinstance(v, str):
-                yield v
+        for key, value in node.items():
+            if key == "uses" and isinstance(value, str):
+                yield value
             else:
-                yield from iter_uses(v)
+                yield from iter_uses(value)
     elif isinstance(node, list):
-        for v in node:
-            yield from iter_uses(v)
+        for value in node:
+            yield from iter_uses(value)
 
 
-def check_composite(rel, doc):
-    if not isinstance(doc, dict) or not isinstance(doc.get("runs"), dict):
-        err(rel, "runs が無い")
+def check_step_ids(rel, doc):
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    steps = runs.get("steps") if isinstance(runs, dict) else None
+    if not isinstance(steps, list):
         return
-    runs = doc["runs"]
-    if runs.get("using") != "composite":
-        err(rel, f"runs.using が composite でない ({runs.get('using')!r})")
-        return
-    steps = runs.get("steps")
-    if not isinstance(steps, list) or not steps:
-        err(rel, "runs.steps が空、または配列でない")
-        return
-    ids = {}
-    for i, step in enumerate(steps, 1):
-        label = f"steps[{i}]"
-        if not isinstance(step, dict):
-            err(rel, f"{label} がマッピングでない")
+    seen = {}
+    for index, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or "id" not in step:
             continue
-        label = f"{label} ({step.get('name') or step.get('id') or 'unnamed'})"
-        has_run, has_uses = "run" in step, "uses" in step
-        if has_run and has_uses:
-            err(rel, f"{label}: run と uses が併記されている")
-        elif not has_run and not has_uses:
-            err(rel, f"{label}: run も uses も無い")
-        if has_run and not is_text(step["run"]):
-            err(rel, f"{label}: run が空、または文字列でない")
-        if has_uses and not is_text(step["uses"]):
-            err(rel, f"{label}: uses が空、または文字列でない")
-        if has_run and not has_uses and not is_text(step.get("shell")):
-            err(rel, f"{label}: run step に shell が無い、または文字列でない")
-        if "id" in step:
-            sid = step["id"]
-            if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
-                err(rel, f"{label}: id {sid!r} の形式が不正")
+        sid = step["id"]
+        if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
+            err(rel, f"steps[{index}]: id {sid!r} の形式が不正")
+            continue
+        key = sid.lower()
+        if key in seen:
+            err(rel, f"steps[{index}]: id {sid!r} が steps[{seen[key]}] と重複している")
+        else:
+            seen[key] = index
+
+
+def check_refs(root, docs):
+    real_root = os.path.realpath(root)
+    count = 0
+    for rel, doc in docs.items():
+        for use in iter_uses(doc):
+            match = REF_RE.match(use)
+            if not match:
                 continue
-            # GitHub Actions の step id は大文字小文字を区別しない
-            key = sid.lower()
-            if key in ids:
-                err(rel, f"{label}: id {sid!r} が steps[{ids[key]}] と重複している")
-            else:
-                ids[key] = i
+            count += 1
+            target = os.path.normpath(match.group("path"))
+            full = os.path.join(root, target)
+            if not os.path.realpath(full).startswith(real_root + os.sep):
+                err(rel, f"参照先がリポジトリの外: {use}")
+            elif target.startswith(os.path.join(".github", "workflows") + os.sep):
+                if target not in docs:
+                    err(rel, f"参照先が無い: {use}")
+                elif not declares_workflow_call(docs[target]):
+                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
+            elif not any(os.path.join(target, n) in docs for n in ("action.yml", "action.yaml")):
+                err(rel, f"参照先が無い: {use}")
+    return count
+
+
+def _section(node, name):
+    value = node.get(name) if isinstance(node, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _required(spec):
+    return isinstance(spec, dict) and spec.get("required") is True and "default" not in spec
+
+
+def public_interface(docs):
+    """入口ごとの inputs / outputs / secrets を返す。"""
+    result = {}
+    for rel, doc in docs.items():
+        if os.path.basename(rel) in ("action.yml", "action.yaml"):
+            entry, node = os.path.dirname(rel) or ".", doc
+        elif rel.startswith(os.path.join(".github", "workflows") + os.sep) and declares_workflow_call(doc):
+            on = triggers(doc)
+            entry, node = rel, on.get("workflow_call") if isinstance(on, dict) else {}
+        else:
+            continue
+        result[entry] = {
+            "inputs": {k: _required(v) for k, v in _section(node, "inputs").items()},
+            "outputs": {k: False for k in _section(node, "outputs")},
+            "secrets": {k: _required(v) for k, v in _section(node, "secrets").items()},
+        }
+    return result
+
+
+def allowed_breaking(root):
+    path = os.path.join(root, BREAKING_FILE)
+    if not os.path.isfile(path):
+        return set()
+    with open(path, encoding="utf-8") as f:
+        return {s for s in (line.strip() for line in f) if s and not s.startswith("#")}
+
+
+def check_compatibility(baseline, candidate, allowed):
+    def breaking(entry, token, message):
+        if token not in allowed:
+            err(entry, f"{message}（意図した変更なら {BREAKING_FILE} に `{token}` を書く）")
+
+    for entry, old in baseline.items():
+        new = candidate.get(entry)
+        if new is None:
+            breaking(entry, entry, "公開中の入口が削除・改名されている")
+            continue
+        for kind in ("inputs", "outputs", "secrets"):
+            for name in old[kind]:
+                if name not in new[kind]:
+                    breaking(entry, f"{entry}#{kind}.{name}", f"公開中の {kind} `{name}` が削除・改名されている")
+        for kind in ("inputs", "secrets"):
+            for name, required in new[kind].items():
+                if required and not old[kind].get(name, False):
+                    breaking(entry, f"{entry}#{kind}.{name}", f"{kind} `{name}` が新たに必須になっている")
+
+
+def run_tool(argv, cwd):
+    """外部ツールの出力に含まれる候補由来の文字列を workflow command として解釈させない。"""
+    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    token = secrets.token_hex(16)
+    if in_actions:
+        print(f"::stop-commands::{token}", flush=True)
+    try:
+        return subprocess.run(argv, cwd=cwd, check=False).returncode
+    finally:
+        if in_actions:
+            print(f"::{token}::", flush=True)
+
+
+def load_all(root):
+    actions, workflows = find_manifests(root)
+    if not actions or not workflows:
+        err(root, "検査対象の action manifest または workflow が見つからない")
+    docs = {rel: load(root, rel) for rel in actions + workflows}
+    return actions, workflows, docs
 
 
 def main():
-    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
-    docs = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-        for fn in sorted(filenames):
-            if not fn.endswith((".yml", ".yaml")):
-                continue
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, root)
-            try:
-                with open(full, encoding="utf-8") as f:
-                    docs[rel] = yaml.load(f, Loader=UniqueKeyLoader)
-            except (yaml.YAMLError, UnicodeDecodeError) as e:
-                err(rel, f"YAML として解析できない: {str(e).splitlines()[0] if str(e) else e}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--actionlint", required=True)
+    parser.add_argument("--baseline")
+    parser.add_argument("candidate")
+    args = parser.parse_args()
+    root = os.path.abspath(args.candidate)
 
-    print(f"YAML 解析: {len(docs)} ファイル")
+    for rel in REQUIRED_FILES:
+        if not os.path.isfile(os.path.join(root, rel)):
+            err(rel, "検証器の構成ファイルが候補に無い")
 
-    composites = [r for r in docs if os.path.basename(r) in ("action.yml", "action.yaml")]
-    for rel in composites:
-        check_composite(rel, docs[rel])
-    print(f"composite 検査: {len(composites)} ファイル")
+    actions, workflows, docs = load_all(root)
+    print(f"manifest: action {len(actions)} / workflow {len(workflows)}", flush=True)
 
-    refs = 0
-    for rel, doc in docs.items():
-        for use in iter_uses(doc):
-            m = REF_RE.match(use)
-            if not m:
-                continue
-            refs += 1
-            target = m.group("path")
-            real_root = os.path.realpath(root)
-            if not os.path.realpath(os.path.join(root, target)).startswith(real_root + os.sep):
-                err(rel, f"参照先がリポジトリの外: {use}")
-                continue
-            if target.startswith(".github/workflows/"):
-                ok = os.path.isfile(os.path.join(root, target))
-                if ok and not declares_workflow_call(docs.get(os.path.normpath(target))):
-                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
-                    continue
-            else:
-                ok = any(
-                    os.path.isfile(os.path.join(root, target, n))
-                    for n in ("action.yml", "action.yaml")
-                )
-            if not ok:
-                err(rel, f"参照先が無い: {use}")
-    print(f"@latest 参照: {refs} 件")
+    schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
+    for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows)):
+        if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
+            err(schema, "スキーマ検証に失敗した")
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
+        config.write("{}\n")
+        config.flush()
+        if run_tool(
+            [args.actionlint, "-color=false", "-config-file", config.name, "-ignore", ACTIONLINT_IGNORE, *workflows],
+            root,
+        ):
+            err("actionlint", "workflow の検査に失敗した")
+
+    for rel in actions:
+        check_step_ids(rel, docs[rel])
+    print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
+
+    if args.baseline:
+        _, _, base_docs = load_all(os.path.abspath(args.baseline))
+        base, current = public_interface(base_docs), public_interface(docs)
+        check_compatibility(base, current, allowed_breaking(root))
+        print(f"公開インターフェース: 入口 {len(base)} → {len(current)}", flush=True)
 
     if errors:
         print(f"{len(errors)} 件の問題", file=sys.stderr)
