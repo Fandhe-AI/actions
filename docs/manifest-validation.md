@@ -10,26 +10,23 @@
 | --- | --- |
 | action manifest と workflow の形式 | `check-jsonschema` の組み込みスキーマ（版と hash を固定） |
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
-| action manifest の anchor / alias / マージキー / 明示タグ / 非スカラーのキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
-| composite の step id の形式と重複 | 同上 |
-| 配布物の中身が commit の blob と一致すること（直下のディレクトリと `.github/workflows`。`docs` と隠しディレクトリは除く） | 同上。`git archive` の結果を blob と照合するので、どの属性で変わったかに左右されない |
-| `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
-| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリ（`docs` と隠しディレクトリを除く）の `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許す |
+| `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
+| 検査対象が symlink でないこと | 同上（リンク先は読まない） |
 
-手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。形式は作業ツリー、配布物は `HEAD` から読むので、作業ツリーを `HEAD` と一致させて実行する。
+手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。対象は作業ツリーの内容。
 
 ## 検証しないこと
 
+- action の入口の制限（`Dockerfile`、大文字違い、深い階層）、配布物（`git archive`）と blob の照合、action manifest の anchor / alias / マージキー / 明示タグ / キーの重複、composite の step id の形式と重複。後続の PR で足す。
 - composite action の式の中身（構文、使える context）、step のキーの組み合わせ、`with` の値の型。runner の読み込み処理の再現はしない。
 - `@latest` 以外の自己参照、`./` の参照、宣言されていない `with`、action のディレクトリの外を指すパス。
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
-- リポジトリ直下の `.agents` / `.claude` / `.codex` の、action の入口以外の中身。入口の名前（`action.yml`・`Dockerfile` など）は skill の資料でも置けないので、fixture やサンプルは別の名前にする。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。
 - `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないもの、`jobs` を持つのに workflow でないものは失敗にする。
-- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは action manifest で拒否するが、すべての端は再現しない（`%YAML` ディレクティブなど）。template のマージキーは検査しない。存在しない日付の形の値（`2026-02-30`）は解析できず失敗するので、引用符で囲む。
+- 検証側（ruamel）と runner の YAML パーサの解釈の差。存在しない日付の形の値（`2026-02-30`）は解析できず失敗するので、引用符で囲む。
 - `a/` と `A/` のように大文字小文字だけが違うディレクトリ。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない。
-- Git LFS の実体。`git archive` は LFS の pointer のまま比較するので、action の同梱物に LFS を使わない。
 - composite 以外の action の `main` / `image` の参照先と、空の `steps`。
 - `.YML` のような大文字の拡張子の workflow と、`Jobs:` と書いた template。
 - 検証後に `main` が進んだときの組み合わせは検証器では見ない。`main-protection` の strict で、最新の `main` とのマージ結果の検証を必須にして防ぐ（初回の有効化の手順 1）。
@@ -41,14 +38,13 @@
 
 - actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）と未対応の新しい構文（`concurrency.queue` など）。使うときは先に検証器を更新する。
 - スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）。該当するときは文字列で書く。
-- upstream の skill に入口の名前のファイルが入ったとき。skill 側で改名してから取り込む。
 
 ## 初回の有効化
 
 組織のオーナーが、本 workflow を含む commit が `main` に入った後に行う。
 
 1. 本リポジトリの `main-protection` の `required_status_checks`（必須 check が登録されていること）で `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
-2. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
+2. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（検査は本リポジトリの構成を前提にする）。bypass は空にする。
 3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
 4. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。

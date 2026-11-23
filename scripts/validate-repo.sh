@@ -17,8 +17,8 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-target=$(cd "$1" && pwd)
+here=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+target=$(CDPATH= cd -- "$1" && pwd)
 
 temp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 work=$(mktemp -d "${temp_base%/}/validate-repo.XXXXXX")
