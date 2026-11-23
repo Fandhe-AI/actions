@@ -23,10 +23,11 @@ name: GitHub Pages deploy (reusable)
 #   すべて担う。Pages 固有の action・permissions・environment 定義とその SHA 固定運用を
 #   共通側へ集約し、呼び出し側には汎用 upload 1 ステップだけを残す（設計比較は
 #   pages-deploy/README.md 参照）
-# - Pages artifact 名は `<artifact-name>-pages-<run_attempt>`（既定: pages-dist-pages-1）にする。
-#   固定名 github-pages のままだと、失敗ジョブの再実行で同じ run に同名の成果物が増え、
-#   deploy-pages が "Multiple artifacts named" で必ず失敗するため。入力の artifact-name を
-#   接頭辞にするので入力の成果物名とは必ず異なり、再実行では別名の成果物を作るので重複しない
+# - Pages artifact 名は `<artifact-name>-pages-<run_id>-<run_attempt>` にする。
+#   固定名 github-pages のままだと、前回の実行で Pages 成果物のアップロードまで成功していた
+#   場合、失敗ジョブの再実行で同じ run に同名の成果物が増え、deploy-pages が
+#   "Multiple artifacts named" で失敗するため。入力の artifact-name を接頭辞にし run_id・
+#   run_attempt を含めるので入力の成果物名とは異なり、再実行では別名の成果物を作るので重複しない
 #   （同じ artifact-name で Pages artifact を作る呼び出しは同一 attempt に 1 つ前提）。
 #   upload 直後に成果物一覧へ現れず失敗する一時的な事象（上流 actions/deploy-pages#451）は
 #   本変更では防げない。その場合は失敗ジョブの再実行で復旧できる見込み
@@ -135,7 +136,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          name: ${{ inputs.artifact-name }}-pages-${{ github.run_attempt }}
+          name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
 
@@ -143,4 +144,4 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
         with:
-          artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_attempt }}
+          artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
