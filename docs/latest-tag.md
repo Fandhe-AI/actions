@@ -60,6 +60,8 @@ rust-base-ci#inputs.old-name new-name へ改名（#123）
    gh run view "${run}" -R Fandhe-AI/actions --log | grep -E 'latest (-> |は既に (現在の先端 )?)[0-9a-f]{40}'
    ```
 
+   ログの保持期間を過ぎて SHA を確認できないときは、`main` の過去の commit を `scripts/validate-repo.sh <その commit の checkout>` で検証し、通った commit を使う。
+
 2. その SHA でタグを作る。
 
    ```bash
