@@ -8,7 +8,7 @@
 3. action manifest の YAML: anchor / alias / マージキー / 明示タグ / 非スカラーのキーの不使用、
    大文字小文字を無視したキーの重複
 4. composite の step id の形式と重複（GitHub は大文字小文字を区別しない）
-5. action の同梱物の内容が配布物（tarball）で変わらないこと（export-ignore / eol など）
+5. 配布物（`git archive`）の中身が commit の blob と一致すること（export-ignore / eol などで変わらない）
 6. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
 7. 検査から外れる経路が無いこと（action の入口は `<直下のディレクトリ>/action.y(a)ml` だけ。symlink も拒否）
 
@@ -20,11 +20,13 @@
   check-manifests.py --actionlint <path> <検証する checkout>
 """
 import argparse
+import hashlib
 import os
 import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import tempfile
 import traceback
 
@@ -51,8 +53,6 @@ ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - u
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
 # 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。版を上げるときに見直す。
 ACTIONLINT_IGNORE = r'^property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
-# tarball の中身を checkout と変える属性（text は単独では LF の内容を変えないので含めない）
-ARCHIVE_ATTRS = ("export-ignore", "export-subst", "eol", "crlf", "working-tree-encoding", "ident", "filter")
 
 errors = []
 
@@ -173,44 +173,65 @@ def check_action_yaml(root, rel):
         err(rel, problem)
 
 
-def check_archive_attrs(root, manifests):
-    """利用側は tarball で取得するので、action の同梱物が配布物から外れる・書き換わる変更を拒否する。"""
-    files = set(manifests)
-    for rel in manifests:
-        if os.path.basename(rel) not in MANIFEST_NAMES:
-            continue
-        for dirpath, dirnames, filenames in os.walk(os.path.join(root, os.path.dirname(rel)), onerror=_raise):
-            dirnames[:] = [d for d in dirnames if d != ".git"]
-            reldir = os.path.relpath(dirpath, root)
-            # os.walk はディレクトリへの symlink を dirnames に入れる。これも配布物の一部
-            files.update(os.path.normpath(os.path.join(reldir, name)) for name in dirnames + filenames)
-    paths = set(files)
-    for rel in files:
-        # ディレクトリに付いた属性は配下のファイルの check-attr に現れない。
-        # `a/` の形の pattern は末尾に / を付けたパスにだけ一致する
-        parent = os.path.dirname(rel)
-        while parent:
-            paths.update((parent, parent + "/"))
-            parent = os.path.dirname(parent)
-    proc = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-C", root, "check-attr", "-z", "--stdin", *ARCHIVE_ATTRS],
-        input=b"".join(os.fsencode(p) + b"\0" for p in sorted(paths)),
-        capture_output=True,
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
-        timeout=TOOL_TIMEOUT_SECONDS,
-        check=False,
+def _is_distributed(path):
+    """利用側へ届くパスか。直下のディレクトリ（docs と隠しディレクトリを除く）と .github/workflows。"""
+    parts = path.split(b"/")
+    if len(parts) < 2:
+        return False
+    if parts[0] == b".github":
+        return parts[1] == b"workflows"
+    return not parts[0].startswith(b".") and parts[0] != b"docs"
+
+
+def _blob_id(stream, size):
+    digest = hashlib.sha1(b"blob %d\0" % size, usedforsecurity=False)
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest().encode()
+
+
+def check_distribution(root):
+    """利用側は tarball で取得するので、配布物の中身が commit の blob と一致することを確かめる。
+
+    属性の解釈を再現すると、属性ファイル自身の変換などで判定がずれる。実際の `git archive` の
+    結果を比べれば、どの属性で変わったかに関係なく検出できる。
+    """
+    git = ["git", "-c", "core.hooksPath=/dev/null", "-C", root]
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    listing = subprocess.run(
+        [*git, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        capture_output=True, env=env, timeout=TOOL_TIMEOUT_SECONDS, check=False,
     )
-    if proc.returncode != 0:
-        err("gitattributes", "配布物の属性を確認できない")
+    if listing.returncode != 0:
+        err("distribution", "commit の内容を一覧できない")
         return
-    fields = proc.stdout.split(b"\0")[:-1]
-    if len(fields) % 3 != 0:
-        err("gitattributes", "配布物の属性の出力を解釈できない")
-        return
-    for path, attr, value in zip(fields[0::3], fields[1::3], fields[2::3]):
-        # eol=lf は LF の内容を変えない
-        if value not in (b"unspecified", b"unset") and (attr, value) != (b"eol", b"lf"):
-            err(os.fsdecode(path), f"manifest の配布に影響する属性 {attr.decode()} が付いている")
+    expected = {}
+    for entry in listing.stdout.split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        if _is_distributed(path):
+            expected[path] = meta.split()[2]
+    actual = {}
+    with tempfile.TemporaryFile() as out:
+        archive = subprocess.run(
+            [*git, "archive", "--format=tar", "HEAD"],
+            stdout=out, stderr=subprocess.DEVNULL, env=env, timeout=TOOL_TIMEOUT_SECONDS, check=False,
+        )
+        if archive.returncode != 0:
+            err("distribution", "配布物を生成できない")
+            return
+        out.seek(0)
+        # 中身は展開せず、ストリームのまま hash を取る
+        with tarfile.open(fileobj=out, mode="r:", encoding="utf-8", errors="surrogateescape") as tar:
+            for member in tar:
+                path = member.name.encode("utf-8", "surrogateescape")
+                if member.isreg() and path in expected:
+                    actual[path] = _blob_id(tar.extractfile(member), member.size)
+    for path, oid in sorted(expected.items()):
+        shown = path.decode("utf-8", "backslashreplace")
+        if path not in actual:
+            err(shown, "配布物に含まれない（export-ignore など）")
+        elif actual[path] != oid:
+            err(shown, "配布物で内容が変わる（export-subst / eol など）")
 
 
 def triggers(doc):
@@ -355,7 +376,7 @@ def validate(root, actionlint):
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
-    check_archive_attrs(root, actions + workflows + templates)
+    check_distribution(root)
     print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
 
 

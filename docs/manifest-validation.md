@@ -12,7 +12,7 @@
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | action manifest の anchor / alias / マージキー / 明示タグ / 非スカラーのキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
 | composite の step id の形式と重複 | 同上 |
-| action の同梱物の内容が配布物で変わらないこと（`export-ignore` / `export-subst` / `eol` / `working-tree-encoding` / `ident` / `filter`） | 同上 |
+| 配布物の中身が commit の blob と一致すること（直下のディレクトリと `.github/workflows`。`docs` と隠しディレクトリは除く） | 同上。`git archive` の結果を blob と照合するので、どの属性で変わったかに左右されない |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
 | 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリの `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す |
 
@@ -25,9 +25,12 @@
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
-- リポジトリ直下の `.agents` / `.claude` / `.codex` の、action の入口以外の中身。fixture を置くときは `action.yml` 以外の名前にする。
-- `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないものは失敗にする。
-- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは拒否するが、すべての端は再現しない。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の、action の入口以外の中身。入口の名前（`action.yml`・`Dockerfile` など）は skill の資料でも置けないので、fixture やサンプルは別の名前にする。
+- `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないもの、`jobs` を持つのに workflow でないものは失敗にする。
+- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは action manifest で拒否するが、すべての端は再現しない。template のマージキーは検査しない。
+- `a/` と `A/` のように大文字小文字だけが違うディレクトリ。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない。
+- Git LFS の実体。`git archive` は LFS の pointer のまま比較するので、action の同梱物に LFS を使わない。
+- actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）。誤検知で止まるので、使うときは先に検証器を更新する。
 - スキーマが GitHub の実装より厳しい点（input の `default: true` など）は緩めない。該当するときは文字列で書く。
 - actionlint が未対応の新しい構文（`concurrency.queue` など）。誤検知で止まるので、使うときは先に検証器を更新する。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
@@ -39,11 +42,13 @@
 
 1. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
 2. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
-3. 検証用の PR で次を実機で確認する。
+3. 別の組織 ruleset で、`refs/heads/required-workflow-only-never-matches` の作成（`creation` ルール）を bypass なしで禁止する。このブランチを base にすると、PR の版の workflow が普通に動いて同じ名前の check を出せるため。
+4. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
    - PR 側で `on:` を書き換えて同じ名前の check を緑にしても、ruleset の判定が通らない。
    - PR の base を付け替えても、検証なしでマージできない。
+   - `required-workflow-only-never-matches` ブランチを作れない。
 
    どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
 
@@ -51,7 +56,7 @@
 
 固定の効力は `workflows` ルールから来るので、このルールを**外さない**。名前での必須化（`required_status_checks`）だけに置き換えると、PR の版の workflow から同じ名前の check を出せるので固定の意味がなくなる。
 
-自動マージのゲートが HEAD の全 check の必須登録を求めるときは、`validate manifests` を `main-protection` にも足す。足すのは手順 3 の確認の後にする（先に足すと、ruleset が動くまで全 PR が止まる）。
+自動マージのゲートが HEAD の全 check の必須登録を求めるときは、`validate manifests` を `main-protection` にも足す。これは `workflows` ルールの補助で、単独の根拠にしない。足すのは手順 4 の確認の後にする（先に足すと、ruleset が動くまで全 PR が止まる）。
 
 ## 検証器の更新
 
