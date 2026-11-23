@@ -32,7 +32,7 @@
 - Git LFS の実体。`git archive` は LFS の pointer のまま比較するので、action の同梱物に LFS を使わない。
 - composite 以外の action の `main` / `image` の参照先と、空の `steps`。
 - `.YML` のような大文字の拡張子の workflow と、`Jobs:` と書いた template。
-- 検証後に `main` が進んだときの組み合わせは検証器では見ない。`main-protection` の strict で、最新の `main` とのマージ結果の検証を必須にして防ぐ（初回の有効化の手順 3）。
+- 検証後に `main` が進んだときの組み合わせは検証器では見ない。`main-protection` の strict で、最新の `main` とのマージ結果の検証を必須にして防ぐ（初回の有効化の手順 1）。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
 ## 既知の誤検知
@@ -47,9 +47,9 @@
 
 組織のオーナーが、本 workflow を含む commit が `main` に入った後に行う。
 
-1. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
-2. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
-3. 本リポジトリの `main-protection` の `required_status_checks` で `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
+1. 本リポジトリの `main-protection` の `required_status_checks`（必須 check が登録されていること）で `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
+2. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
+3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
 4. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
