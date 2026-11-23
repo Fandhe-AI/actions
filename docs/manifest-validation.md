@@ -13,7 +13,7 @@
 | `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
 | symlink を辿らせないこと | 同上。運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする |
 
-手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。対象は作業ツリーの内容。
+手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容。
 
 ## 検証しないこと
 

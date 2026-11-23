@@ -26,7 +26,8 @@ trap 'rm -rf "${work}"' EXIT
 
 actionlint_bin=$(bash "${here}/ensure-actionlint.sh" "${work}")
 
-python3 -I -m venv "${work}/venv"
+# 依存の lock は Python 3.12 用なので、PATH の python3 の版に左右されないよう明示する
+python3.12 -I -m venv "${work}/venv"
 "${work}/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check \
   --require-hashes --only-binary :all: -r "${here}/requirements-validate.txt"
 
