@@ -118,7 +118,7 @@ def find_manifests(root):
                 actions.append(rel)
             elif (
                 len(parts) == 3
-                and parts[0] != "docs"
+                and _is_action_root(parts[0])
                 and parts[1] == "templates"
                 and name.endswith((".yml", ".yaml"))
             ):

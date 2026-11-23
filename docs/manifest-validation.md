@@ -42,21 +42,19 @@
 
 1. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
 2. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
-3. 別の組織 ruleset で、`refs/heads/required-workflow-only-never-matches` の作成（`creation` ルール）を bypass なしで禁止する。このブランチを base にすると、PR の版の workflow が普通に動いて同じ名前の check を出せるため。
-4. 検証用の PR で次を実機で確認する。
+3. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
    - PR 側で `on:` を書き換えて同じ名前の check を緑にしても、ruleset の判定が通らない。
    - PR の base を付け替えても、検証なしでマージできない。
-   - `required-workflow-only-never-matches` ブランチを作れない。
 
    どれかが成り立たないときは ruleset を `disabled` に戻し、原因を直してからやり直す。
 
 ルールを作った時点で開いている PR では、新しい push か reopen まで本 workflow が動かない。`GITHUB_TOKEN` が起こしたイベントでも動かない。
 
-固定の効力は `workflows` ルールから来るので、このルールを**外さない**。名前での必須化（`required_status_checks`）だけに置き換えると、PR の版の workflow から同じ名前の check を出せるので固定の意味がなくなる。
+固定の効力は `workflows` ルールから来るので、このルールを**外さない**。PR の版の workflow は `on:` の書き換えや専用ブランチへの PR で同じ名前の check を出せる。名前での必須化（`required_status_checks`）だけに置き換えると固定の意味がなくなる。`workflows` ルールがその check を数えないことは手順 3 の実機確認で確かめる。
 
-自動マージのゲートが HEAD の全 check の必須登録を求めるときは、`validate manifests` を `main-protection` にも足す。これは `workflows` ルールの補助で、単独の根拠にしない。足すのは手順 4 の確認の後にする（先に足すと、ruleset が動くまで全 PR が止まる）。
+自動マージのゲートが HEAD の全 check の必須登録を求めるときは、`validate manifests` を `main-protection` にも足す。これは `workflows` ルールの補助で、単独の根拠にしない。足すのは手順 3 の確認の後にする（先に足すと、ruleset が動くまで全 PR が止まる）。
 
 ## 検証器の更新
 
@@ -70,6 +68,6 @@
 
 修正 PR も固定中の検証器で止まるので、組織のオーナーが次を行う。無効にしている間は検証が働かないので、修正 PR 以外をマージしない。
 
-1. `workflows` ルールの ruleset の `enforcement` を一時的に `disabled` にする。専用ブランチの作成を禁止する ruleset は無効にしない。
+1. ruleset の `enforcement` を一時的に `disabled` にする。
 2. 修正 PR をマージする。
 3. ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。

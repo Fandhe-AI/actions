@@ -7,7 +7,7 @@
 #
 # 組織の ruleset の必須 workflow は trigger に pull_request を要するが、ruleset から呼ぶ実行は
 # branches の絞りに関係なく動く。普通の pull_request では動かさないよう、使わない名前に絞る
-# （この名前のブランチの作成は組織の ruleset で禁止する）。
+# （この絞りは固定の根拠ではない。固定の効力は workflows ルールから来る）。
 # workflows ルールを名前での必須化（required_status_checks）だけに置き換えない（PR の版から
 # 同じ名前の check を出せるため）。
 name: validate-manifests
