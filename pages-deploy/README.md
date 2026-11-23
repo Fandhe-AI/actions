@@ -7,10 +7,7 @@ GitHub Pages への deploy を共通化する reusable workflow。呼び出し�
 - build ジョブは**呼び出し側に残す**設計: サイト生成は言語・SSG（Rust 製 SSG / Next.js 等）に
   依存しリポジトリごとに異なるため共通化しない。共通化するのは Pages 固有の deploy 部分のみ
 - `permissions`（`pages: write` / `id-token: write`）・`environment: github-pages` は
-  共通側の `deploy` ジョブでジョブレベル最小定義する（`prepare` ジョブは `permissions: {}`）
-- 共通側は 2 ジョブ構成（`prepare`: download → 検証 → Pages artifact 化、`deploy`: `deploy-pages` のみ）。
-  Pages artifact 名は attempt ごとに一意（`github-pages-<run_attempt>`）で、再実行の挙動は
-  「注意事項」の「再実行と成果物の保持期間」を参照
+  共通側でジョブレベル最小定義する
 - 使用する外部 action はすべてコミット SHA 固定
 - 空サイト・パス不正を黙って公開しない fail-closed 検証を内蔵する
 
@@ -107,10 +104,9 @@ jobs:
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
-| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名。`github-pages-<数字>` の形は本 workflow の Pages artifact 名に使う**予約名**で、指定すると `prepare` が最初に失敗する |
-| `pages-artifact-retention-days` | - | `1` | Pages artifact の保持日数（`upload-pages-artifact` の `retention-days`）。`deploy` の再実行が可能な期間の上限。environment の承認や待機タイマーを使う呼び出し側は、待機より長い値を指定する |
-| `runner-label` | - | `self-hosted` | `prepare` / `deploy` 両ジョブを実行する runner ラベル |
-| `timeout-minutes` | - | `10` | `prepare` / `deploy` 各ジョブの timeout（分） |
+| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名。`github-pages-<数字>` の形は本 workflow の Pages artifact 名に使う**予約名**で、指定すると最初のステップで失敗する |
+| `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
+| `timeout-minutes` | - | `10` | deploy ジョブの timeout（分） |
 
 ## 参照バージョン（`@latest`）
 
@@ -131,25 +127,15 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
 
 ## 注意事項
 
-- **再実行と成果物の保持期間**: 本 workflow は `prepare`（Pages artifact を作成）と `deploy`
-  （`deploy-pages` のみ）の 2 ジョブに分かれ、Pages artifact 名は `github-pages-<run_attempt>` で
-  attempt ごとに異なる。`prepare` の job output で `deploy` へ名前を渡すため、失敗ジョブの再実行
-  （Re-run failed jobs）で `deploy` だけが走る場合は元の attempt の成果物を再利用し、全ジョブ再実行
-  （Re-run all jobs）では別名の成果物を作る。いずれも同名成果物の重複（`Multiple artifacts named`）
-  は起きない。Pages artifact の保持期間は入力 `pages-artifact-retention-days`（既定 **1 日**）で、これを
-  過ぎると成果物が消えるため `deploy` の再実行では復旧できない。その場合は新しい run を起こす
-  （`workflow_dispatch` や push）。なお呼び出し側 build ジョブが上げる汎用 artifact（`pages-dist`）が
-  同名で複数あっても、`actions/download-artifact` は最新のものを返す
-  （`More than one artifact found for a single name, returning newest`）
-- **2 ジョブ化の理由**: 同一ジョブで upload 直後に `deploy-pages` が成果物一覧を読むと、完了直後の
-  一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。ジョブを分けて読み出しまでの
-  間隔を空ける軽減策であり、上流の根本修正ではない
-- **ジョブ名の変化**: 呼び出し側から見たチェック名は `<呼び出しジョブの name（未指定なら id）> / Prepare Pages artifact`
-  と `<同> / Deploy to GitHub Pages` の 2 つになる（従来は後者のみで、後者の名前は変わらない）。
-  **必須チェックの移行**: `<呼び出しジョブの name> / Deploy to GitHub Pages` だけを必須にしている
-  呼び出し側は、`prepare` が失敗すると `deploy` がスキップされ、スキップは必須チェックを通過扱いに
-  しうるため、失敗したのに通ってしまう。その場合は `<呼び出しジョブの name> / Prepare Pages artifact`
-  も必須チェックに追加する
+- **Pages artifact 名と再実行**: 本 workflow は Pages artifact を `github-pages-<run_attempt>` の名前で
+  作り、同じ名前で `deploy-pages` に渡す。固定名 `github-pages` のままだと、失敗ジョブの再実行で
+  同じ run に同名の成果物が増え `Multiple artifacts named "github-pages"` で必ず失敗するが、
+  attempt ごとに別名にすることで再実行でも重複しない。前提として、同一 attempt で Pages artifact を
+  作る呼び出しは 1 つだけとする（同じ run 内で本 workflow を複数回呼ぶと同名の成果物が重複する）。
+  `github-pages-<数字>` は予約名のため `artifact-name` には指定できない
+- **初回に成果物が見つからない一時的な失敗**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
+  一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。本 workflow はこれを
+  防げない。失敗ジョブの再実行（Re-run failed jobs）は別名の成果物を作り直すため、復旧できる見込み
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
