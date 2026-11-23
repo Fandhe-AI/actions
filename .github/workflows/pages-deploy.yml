@@ -23,12 +23,12 @@ name: GitHub Pages deploy (reusable)
 #   すべて担う。Pages 固有の action・permissions・environment 定義とその SHA 固定運用を
 #   共通側へ集約し、呼び出し側には汎用 upload 1 ステップだけを残す（設計比較は
 #   pages-deploy/README.md 参照）
-# - Pages artifact 名は attempt ごとに一意（github-pages-<run_attempt>）にする。固定名
-#   github-pages のままだと、失敗ジョブの再実行で同じ run に同名の成果物が増え、
-#   deploy-pages が "Multiple artifacts named" で必ず失敗するため。再実行では別名の
-#   成果物を作るので重複しない（同一 attempt で Pages artifact を作る呼び出しは 1 つ前提）。
-#   github-pages-<数字> は予約名で、artifact-name 入力には指定できない。
-#   なお upload 直後に成果物一覧へ現れず失敗する一時的な事象（上流 actions/deploy-pages#451）は
+# - Pages artifact 名は `<artifact-name>-pages-<run_attempt>`（既定: pages-dist-pages-1）にする。
+#   固定名 github-pages のままだと、失敗ジョブの再実行で同じ run に同名の成果物が増え、
+#   deploy-pages が "Multiple artifacts named" で必ず失敗するため。入力の artifact-name を
+#   接頭辞にするので入力の成果物名とは必ず異なり、再実行では別名の成果物を作るので重複しない
+#   （同じ artifact-name で Pages artifact を作る呼び出しは同一 attempt に 1 つ前提）。
+#   upload 直後に成果物一覧へ現れず失敗する一時的な事象（上流 actions/deploy-pages#451）は
 #   本変更では防げない。その場合は失敗ジョブの再実行で復旧できる見込み
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
@@ -56,10 +56,7 @@ on:
         type: string
         required: true
       artifact-name:
-        description: >-
-          呼び出し側 build ジョブが actions/upload-artifact でアップロードした artifact 名。
-          github-pages-<数字> の形は本 workflow が Pages artifact 名（github-pages-<run_attempt>）
-          に使う予約名のため指定できない（fail-closed で拒否する）
+        description: 呼び出し側 build ジョブが actions/upload-artifact でアップロードした artifact 名
         type: string
         required: false
         default: pages-dist
@@ -88,19 +85,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # artifact-name が Pages artifact 名（github-pages-<run_attempt>）と衝突する指定を、
-      # download より前に拒否する
-      - name: Reject reserved artifact name
-        shell: bash
-        env:
-          ARTIFACT_NAME: ${{ inputs.artifact-name }}
-        run: |
-          set -euo pipefail
-          if [[ "${ARTIFACT_NAME}" =~ ^github-pages-[0-9]+$ ]]; then
-            echo "::error::artifact-name '${ARTIFACT_NAME}' は予約名です（github-pages-<数字> は本 workflow の Pages artifact 名に使用）。別の名前を指定してください"
-            exit 1
-          fi
-
       # 呼び出し側 build ジョブがアップロードした dist（汎用 artifact）を取得する。
       # 展開先は self-hosted runner の永続 workspace を汚さないよう $RUNNER_TEMP 配下
       # （ジョブ終了時に破棄され、stale 生成物の混入も避けられる）
@@ -151,7 +135,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          name: github-pages-${{ github.run_attempt }}
+          name: ${{ inputs.artifact-name }}-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
 
@@ -159,4 +143,4 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
         with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+          artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_attempt }}

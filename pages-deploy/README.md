@@ -104,7 +104,7 @@ jobs:
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
-| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名。`github-pages-<数字>` の形は本 workflow の Pages artifact 名に使う**予約名**で、指定すると最初のステップで失敗する |
+| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
 | `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
 | `timeout-minutes` | - | `10` | deploy ジョブの timeout（分） |
 
@@ -127,12 +127,13 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
 
 ## 注意事項
 
-- **Pages artifact 名と再実行**: 本 workflow は Pages artifact を `github-pages-<run_attempt>` の名前で
+- **Pages artifact 名と再実行**: 本 workflow は Pages artifact を
+  `<artifact-name>-pages-<run_attempt>`（既定の `artifact-name` なら `pages-dist-pages-1`）の名前で
   作り、同じ名前で `deploy-pages` に渡す。固定名 `github-pages` のままだと、失敗ジョブの再実行で
   同じ run に同名の成果物が増え `Multiple artifacts named "github-pages"` で必ず失敗するが、
-  attempt ごとに別名にすることで再実行でも重複しない。前提として、同一 attempt で Pages artifact を
-  作る呼び出しは 1 つだけとする（同じ run 内で本 workflow を複数回呼ぶと同名の成果物が重複する）。
-  `github-pages-<数字>` は予約名のため `artifact-name` には指定できない
+  attempt ごとに別名にすることで再実行でも重複しない。入力の `artifact-name` を接頭辞にするため
+  入力の成果物名とは必ず異なり、`artifact-name` の契約は変わらない。前提として、同じ
+  `artifact-name` で Pages artifact を作る呼び出しは同一 attempt に 1 つだけとする
 - **初回に成果物が見つからない一時的な失敗**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
   一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。本 workflow はこれを
   防げない。失敗ジョブの再実行（Re-run failed jobs）は別名の成果物を作り直すため、復旧できる見込み
