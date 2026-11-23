@@ -35,6 +35,9 @@ jobs:
           SERVER_URL: ${{ github.server_url }}
           VALIDATOR_REPOSITORY: ${{ job.workflow_repository }}
           VALIDATOR_SHA: ${{ job.workflow_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GIT_TERMINAL_PROMPT: "0"
           GIT_CONFIG_NOSYSTEM: "1"
           GIT_CONFIG_GLOBAL: /dev/null
@@ -44,6 +47,10 @@ jobs:
           fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
           [ "${VALIDATOR_REPOSITORY}" = "Fandhe-AI/actions" ] || fail
           [[ "${VALIDATOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          # PR の版を検証器として実行しない
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            { [ "${VALIDATOR_SHA}" != "${MERGE_SHA}" ] && [ "${VALIDATOR_SHA}" != "${PR_HEAD_SHA}" ]; } || fail
+          fi
           dir="${WORKSPACE}/trusted"
           git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
           git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \

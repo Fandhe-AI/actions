@@ -7,7 +7,7 @@
 2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
 3. `Fandhe-AI/actions/<path>@latest` の形式、参照先の存在と workflow_call の宣言
 
-検査対象が symlink のときは、リンク先を読まずに失敗にする。
+symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする。
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
 `::stop-commands::` の内側へ出し、外側には固定の文言だけを出す。
@@ -28,19 +28,21 @@ import traceback
 from ruamel.yaml import YAML
 
 # リポジトリ直下の運用ディレクトリ（skill の資料など）は検査しない
-ROOT_SKIP_DIRS = {".git", ".agents", ".claude", ".codex"}
+OPERATIONAL_DIRS = {".agents", ".claude", ".codex"}
+ROOT_SKIP_DIRS = {".git"} | OPERATIONAL_DIRS
 MANIFEST_NAMES = ("action.yml", "action.yaml")
 WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
-REF_RE = re.compile(r"(?i:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
+REF_RE = re.compile(r"(?ai:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
 # 自己参照かどうかは緩く判定し、形式は元の文字列を REF_RE で厳密に検査する
-SELF_REF_RE = re.compile(r"\s*(?i:Fandhe-AI/actions)(?:/.*)?@latest\s*", re.DOTALL)
+SELF_REF_RE = re.compile(r"\s*(?ai:Fandhe-AI/actions(?:/.*)?@latest)\s*", re.DOTALL)
 # alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
 TOOL_TIMEOUT_SECONDS = 120
 # actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
-# actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
-# 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。版を上げるときに見直す。
+# actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml と
+# validate-manifests.yml が使う）の型定義が未追随で誤検知する。該当するメッセージだけを抑える。
+# 版を上げるときに見直す。
 ACTIONLINT_IGNORE = r'^property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
 
 errors = []
@@ -53,6 +55,24 @@ def err(path, msg):
 
 def _raise(exc):
     raise exc
+
+
+def reject_links(root):
+    """symlink を外部ツールや利用側に辿らせない。運用ディレクトリの中の相互リンクだけを許す。"""
+    real_root = os.path.realpath(root)
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
+        reldir = os.path.normpath(os.path.relpath(dirpath, root))
+        if reldir == ".":
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in dirnames + filenames:
+            full = os.path.join(dirpath, name)
+            if not os.path.islink(full):
+                continue
+            rel = os.path.normpath(os.path.join(reldir, name))
+            if rel.split(os.sep)[0] not in OPERATIONAL_DIRS:
+                err(rel, "シンボリックリンクは使えない")
+            elif os.path.relpath(os.path.realpath(full), real_root).split(os.sep)[0] not in OPERATIONAL_DIRS:
+                err(rel, "シンボリックリンクが運用ディレクトリの外を指している")
 
 
 def find_manifests(root):
@@ -176,12 +196,10 @@ def run_tool(argv, cwd):
 
 
 def validate(root, actionlint):
-    actions, workflows, template_candidates = find_manifests(root)
-    for rel in (".github", WORKFLOW_DIR, *actions, *workflows, *template_candidates):
-        if os.path.islink(os.path.join(root, rel)):
-            err(rel, "シンボリックリンクは検査対象にできない")
+    reject_links(root)
     if errors:  # リンク先を読まない
         return
+    actions, workflows, template_candidates = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
     docs = {rel: load(root, rel) for rel in actions + workflows}
@@ -222,6 +240,8 @@ def main():
     args = parser.parse_args()
 
     # 2 つのパイプの到着順がずれないよう、stderr も stdout へまとめる
+    # 対象のファイル名などで出力が失敗し、診断が stop-commands の外へ出ないようにする
+    sys.stdout.reconfigure(errors="backslashreplace")
     sys.stderr = sys.stdout
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
     token = secrets.token_hex(16)

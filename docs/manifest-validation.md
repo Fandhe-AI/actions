@@ -11,7 +11,7 @@
 | action manifest と workflow の形式 | `check-jsonschema` の組み込みスキーマ（版と hash を固定） |
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
-| 検査対象が symlink でないこと | 同上（リンク先は読まない） |
+| symlink を辿らせないこと | 同上。運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。対象は作業ツリーの内容。
 
@@ -19,7 +19,7 @@
 
 - action の入口の制限（`Dockerfile`、大文字違い、深い階層）、配布物（`git archive`）と blob の照合、action manifest の anchor / alias / マージキー / 明示タグ / キーの重複、composite の step id の形式と重複。後続の PR で足す。
 - composite action の式の中身（構文、使える context）、step のキーの組み合わせ、`with` の値の型。runner の読み込み処理の再現はしない。
-- `@latest` 以外の自己参照、`./` の参照、宣言されていない `with`、action のディレクトリの外を指すパス。
+- `@latest` 以外の自己参照（`@latest` の後ろに文字が続く表記を含む）、`./` の参照先の存在、composite action の `with` と宣言の照合、action のディレクトリの外を指すパス。
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
