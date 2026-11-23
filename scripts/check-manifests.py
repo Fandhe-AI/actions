@@ -3,9 +3,10 @@
 
 1. 全 YAML（*.yml / *.yaml）の解析。キーの重複も失敗にする（GitHub は読み込めない）。
 2. composite action（action.yml / action.yaml）の検査:
-   runs.using が composite / 各 step が run か uses のどちらか一方だけ /
-   run step には shell / step の id が重複しない。
+   runs.using が composite / 各 step が run か uses のどちらか一方だけで値が文字列 /
+   run step には shell / step の id の形式が正しく、大文字小文字を無視して重複しない。
 3. `Fandhe-AI/actions/<path>@latest` の参照先が、この checkout に存在する。
+   reusable workflow への参照は、参照先が workflow_call を宣言している。
 
 使い方: python3 check-manifests.py [ルート]
 標準ライブラリ以外では PyYAML だけを使う。
@@ -22,6 +23,7 @@ except ImportError:
 
 SKIP_DIRS = {".git", "node_modules"}
 REF_RE = re.compile(r"^Fandhe-AI/actions/(?P<path>[^@\s]+)@latest$")
+ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -47,9 +49,34 @@ UniqueKeyLoader.add_constructor(
 errors = []
 
 
+def _escape_data(value):
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(value):
+    return _escape_data(value).replace(":", "%3A").replace(",", "%2C")
+
+
 def err(path, msg):
     errors.append(f"{path}: {msg}")
-    print(f"::error file={path}::{msg}")
+    # ファイル名や step 名はリポジトリ由来なので、workflow command として解釈されないようにする
+    print(f"::error file={_escape_property(path)}::{_escape_data(msg)}")
+
+
+def is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def declares_workflow_call(doc):
+    if not isinstance(doc, dict):
+        return False
+    # YAML 1.1 では `on` キーが真偽値の True になる
+    trigger = doc.get(True, doc.get("on"))
+    if isinstance(trigger, str):
+        return trigger == "workflow_call"
+    if isinstance(trigger, (list, dict)):
+        return "workflow_call" in trigger
+    return False
 
 
 def iter_uses(node):
@@ -89,14 +116,23 @@ def check_composite(rel, doc):
             err(rel, f"{label}: run と uses が併記されている")
         elif not has_run and not has_uses:
             err(rel, f"{label}: run も uses も無い")
-        if has_run and not has_uses and not step.get("shell"):
-            err(rel, f"{label}: run step に shell が無い")
-        sid = step.get("id")
-        if sid is not None:
-            if sid in ids:
-                err(rel, f"{label}: id {sid!r} が steps[{ids[sid]}] と重複している")
+        if has_run and not is_text(step["run"]):
+            err(rel, f"{label}: run が空、または文字列でない")
+        if has_uses and not is_text(step["uses"]):
+            err(rel, f"{label}: uses が空、または文字列でない")
+        if has_run and not has_uses and not is_text(step.get("shell")):
+            err(rel, f"{label}: run step に shell が無い、または文字列でない")
+        if "id" in step:
+            sid = step["id"]
+            if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
+                err(rel, f"{label}: id {sid!r} の形式が不正")
+                continue
+            # GitHub Actions の step id は大文字小文字を区別しない
+            key = sid.lower()
+            if key in ids:
+                err(rel, f"{label}: id {sid!r} が steps[{ids[key]}] と重複している")
             else:
-                ids[sid] = i
+                ids[key] = i
 
 
 def main():
@@ -136,6 +172,9 @@ def main():
                 continue
             if target.startswith(".github/workflows/"):
                 ok = os.path.isfile(os.path.join(root, target))
+                if ok and not declares_workflow_call(docs.get(os.path.normpath(target))):
+                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
+                    continue
             else:
                 ok = any(
                     os.path.isfile(os.path.join(root, target, n))

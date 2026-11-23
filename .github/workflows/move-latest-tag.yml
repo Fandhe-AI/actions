@@ -90,12 +90,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
           SHA: ${{ needs.validate.outputs.sha }}
         run: |
           set -euo pipefail
           if ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::検証済み SHA を受け取れない (${SHA:-空})"
             exit 1
+          fi
+          # move job だけを再実行すると、needs の出力は元の run の SHA のままになる。検証した
+          # SHA が今のブランチ先端のときだけ動かす。先端が変わっていれば、その push の run が
+          # 検証して動かすので、ここでは何もしない（古い SHA や履歴から外れた SHA を公開しない）。
+          tip=$(gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha')
+          if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ブランチ先端の SHA を解決できない (${tip:-空})"
+            exit 1
+          fi
+          if [ "${tip}" != "${SHA}" ]; then
+            echo "::notice::検証済み SHA (${SHA}) は今の ${BRANCH} の先端 (${tip}) ではないので動かさない"
+            exit 0
           fi
           # gh api はエラーも stdout に出すため、存在判定は終了コードではなく HTTP status で
           # 行う（403 と 404 を取り違えると、既存タグがあるのに新規作成しに行って失敗する）。
@@ -104,28 +117,15 @@ jobs:
           code=$(gh api -i "repos/${REPO}/git/ref/tags/latest" 2>/dev/null | awk 'NR==1{print $2}' || true)
           case "${code}" in
             200)
-              # move job だけを再実行すると、needs の出力は元の run の SHA のままになる。
-              # latest を巻き戻さないよう、前進できるときだけ fast-forward で動かす。
               current=$(gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha')
-              relation=$(gh api "repos/${REPO}/compare/${current}...${SHA}" --jq '.status')
-              case "${relation}" in
-                ahead)
-                  gh api --method PATCH "repos/${REPO}/git/refs/tags/latest" \
-                    -f "sha=${SHA}" -F force=false --jq '.object.sha'
-                  ;;
-                identical)
-                  echo "latest は既に ${SHA}"
-                  exit 0
-                  ;;
-                behind)
-                  echo "::notice::latest (${current}) は検証済み SHA (${SHA}) より新しいので動かさない"
-                  exit 0
-                  ;;
-                *)
-                  echo "::error::latest (${current}) と ${SHA} の関係が ${relation:-不明} で、動かせない"
-                  exit 1
-                  ;;
-              esac
+              if [ "${current}" = "${SHA}" ]; then
+                echo "latest は既に ${SHA}"
+                exit 0
+              fi
+              # SHA は検証済みの現在の先端。main の履歴を変更したときも latest を追従させるため
+              # force で更新する（latest は常に main の先端を指す契約）。
+              gh api --method PATCH "repos/${REPO}/git/refs/tags/latest" \
+                -f "sha=${SHA}" -F force=true --jq '.object.sha'
               ;;
             404)
               gh api --method POST "repos/${REPO}/git/refs" \
