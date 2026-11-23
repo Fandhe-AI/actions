@@ -106,6 +106,12 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
 
 ## リポジトリ固有の観点
 
+- **`latest` の検証の無効化（P0）**: `.github/workflows/move-latest-tag.yml` の
+  `needs: validate` や検証 step、`.github/workflows/validate-manifests.yml` の検証 step、
+  `scripts/validate-repo.sh` と `scripts/check-manifests.py` の検査を、外す・常に成功させる・
+  対象を狭める変更はブロックする。検査の置き換えは同じ項目を網羅する場合に限る。
+  `.github/breaking-changes.txt` への追記は、PR に影響範囲が書かれていなければ P1 とする
+  （契約は `docs/latest-tag.md`）
 - **ai-review の多層防御（P0）**: prompt / schema / AGENTS.md の base 参照
   抽出、`project_doc_max_bytes=0`（codex）等の自動読込無効化、`review_completed` の
   fail-closed 判定など、レビュー実行の自己参照攻撃対策を弱める変更はブロックする。
