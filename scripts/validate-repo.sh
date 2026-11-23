@@ -26,7 +26,7 @@ trap 'rm -rf "${work}"' EXIT
 
 actionlint_bin=$(bash "${here}/ensure-actionlint.sh" "${work}")
 
-python3 -m venv "${work}/venv"
+python3 -I -m venv "${work}/venv"
 "${work}/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check \
   --require-hashes --only-binary :all: -r "${here}/requirements-validate.txt"
 

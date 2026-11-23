@@ -30,18 +30,20 @@ from ruamel.yaml import YAML
 from ruamel.yaml.events import AliasEvent
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-# リポジトリの運用ファイル（skill の資料など）は action の入口ではない
-SKIP_DIRS = {".git", ".agents", ".claude", ".codex", "node_modules"}
+# リポジトリ直下の運用ディレクトリ（skill の資料など）は action の入口ではない
+ROOT_SKIP_DIRS = {".git", ".agents", ".claude", ".codex"}
 MANIFEST_NAMES = ("action.yml", "action.yaml")
 WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
-REF_RE = re.compile(r"^(?i:Fandhe-AI/actions)/(?P<path>[^@\s]+)@latest$")
+REF_RE = re.compile(r"(?i:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
 ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 ID_MAX_LENGTH = 100
 # alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
 TOOL_TIMEOUT_SECONDS = 120
+# actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
+ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
-# 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。
+# 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。版を上げるときに見直す。
 ACTIONLINT_IGNORE = r'property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
 
 errors = []
@@ -63,8 +65,8 @@ def find_manifests(root):
     """
     actions, templates = [], []
     for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         reldir = os.path.normpath(os.path.relpath(dirpath, root))
+        dirnames[:] = sorted(d for d in dirnames if reldir != "." or d not in ROOT_SKIP_DIRS)
         for name in dirnames:
             if name in MANIFEST_NAMES:
                 err(os.path.normpath(os.path.join(reldir, name)), "action manifest が通常のファイルではない")
@@ -73,7 +75,12 @@ def find_manifests(root):
             parts = rel.split(os.sep)
             if name in MANIFEST_NAMES and reldir != WORKFLOW_DIR:
                 actions.append(rel)
-            elif len(parts) == 3 and parts[1] == "templates" and name.endswith((".yml", ".yaml")):
+            elif (
+                len(parts) == 3
+                and parts[0] != "docs"
+                and parts[1] == "templates"
+                and name.endswith((".yml", ".yaml"))
+            ):
                 templates.append(rel)
     workflow_dir = os.path.join(root, WORKFLOW_DIR)
     for path in (os.path.dirname(workflow_dir), workflow_dir):
@@ -135,18 +142,29 @@ def check_action_yaml(root, rel):
 
 
 def check_archive_attrs(root, manifests):
-    """利用側は tarball で取得するので、配布物から外れる・書き換わる manifest を拒否する。"""
-    paths = set()
+    """利用側は tarball で取得するので、action の同梱物が配布物から外れる・書き換わる変更を拒否する。"""
+    files = set(manifests)
     for rel in manifests:
-        path = rel
-        while path:  # ディレクトリに付いた属性は配下のファイルの check-attr に現れない
-            paths.add(path)
-            path = os.path.dirname(path)
+        if os.path.basename(rel) not in MANIFEST_NAMES:
+            continue
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, os.path.dirname(rel))):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            reldir = os.path.relpath(dirpath, root)
+            files.update(os.path.normpath(os.path.join(reldir, name)) for name in filenames)
+    paths = set(files)
+    for rel in files:
+        # ディレクトリに付いた属性は配下のファイルの check-attr に現れない。
+        # `a/` の形の pattern は末尾に / を付けたパスにだけ一致する
+        parent = os.path.dirname(rel)
+        while parent:
+            paths.update((parent, parent + "/"))
+            parent = os.path.dirname(parent)
     proc = subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", root, "check-attr", "-z", "--stdin",
          "export-ignore", "export-subst"],
         input=b"".join(os.fsencode(p) + b"\0" for p in sorted(paths)),
         capture_output=True,
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
         check=False,
     )
     if proc.returncode != 0:
@@ -174,21 +192,29 @@ def declares_workflow_call(doc):
     return isinstance(on, (list, dict)) and "workflow_call" in on
 
 
-def iter_uses(node, seen=None):
-    """job / step の `uses` を列挙する。alias で共有されたノードは 1 回だけ辿る。"""
-    seen = set() if seen is None else seen
-    if not isinstance(node, (dict, list)) or id(node) in seen:
+def _steps(container):
+    steps = container.get("steps") if isinstance(container, dict) else None
+    return [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
+
+
+def iter_refs(doc):
+    """参照を構造どおりに列挙する。job の `uses` は workflow、step の `uses` は action を指す。"""
+    if not isinstance(doc, dict):
         return
-    seen.add(id(node))
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "uses" and isinstance(value, str):
-                yield value
-            elif key != "with":  # action への入力は参照ではない
-                yield from iter_uses(value, seen)
-    else:
-        for value in node:
-            yield from iter_uses(value, seen)
+    for step in _steps(doc.get("runs")):
+        if isinstance(step.get("uses"), str):
+            yield "action", step["uses"]
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        if isinstance(job.get("uses"), str):
+            yield "workflow", job["uses"]
+        for step in _steps(job):
+            if isinstance(step.get("uses"), str):
+                yield "action", step["uses"]
 
 
 def check_step_ids(rel, doc):
@@ -220,21 +246,24 @@ def check_refs(root, docs):
     real_root = os.path.realpath(root)
     count = 0
     for rel, doc in docs.items():
-        for use in iter_uses(doc):
-            match = REF_RE.match(use)
+        for kind, use in iter_refs(doc):
+            match = REF_RE.fullmatch(use)
             if not match:
                 continue
             count += 1
-            target = os.path.normpath(match.group("path"))
-            full = os.path.join(root, target)
-            if not os.path.realpath(full).startswith(real_root + os.sep):
+            raw = match.group("path") or "."
+            target = os.path.normpath(raw)
+            real = os.path.realpath(os.path.join(root, target))
+            if real != real_root and not real.startswith(real_root + os.sep):
                 err(rel, f"参照先がリポジトリの外: {use}")
-            elif target.startswith(WORKFLOW_DIR + os.sep):
-                if target not in docs:
+            elif ".." in raw.split("/"):
+                err(rel, f"参照先のパスに .. は使えない: {use}")
+            elif kind == "workflow":
+                if not target.startswith(WORKFLOW_DIR + os.sep) or target not in docs:
                     err(rel, f"参照先が無い: {use}")
                 elif not declares_workflow_call(docs[target]):
                     err(rel, f"参照先が workflow_call を宣言していない: {use}")
-            elif not any(os.path.join(target, n) in docs for n in MANIFEST_NAMES):
+            elif not any(os.path.normpath(os.path.join(target, n)) in docs for n in MANIFEST_NAMES):
                 err(rel, f"参照先が無い: {use}")
     return count
 
@@ -264,7 +293,7 @@ def validate(root, actionlint):
 
     if workflows:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
-            config.write("{}\n")
+            config.write(ACTIONLINT_CONFIG)
             config.flush()
             # 判定が runner image の shellcheck / pyflakes の版に左右されないよう無効にする
             if run_tool(

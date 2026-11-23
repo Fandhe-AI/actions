@@ -39,7 +39,7 @@ mkdir -p "${base}"
 dest=$(mktemp -d "${base%/}/actionlint-${VERSION}.XXXXXX")
 tarball="${dest}/${asset}"
 
-curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
   -o "${tarball}" \
   "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${asset}"
 

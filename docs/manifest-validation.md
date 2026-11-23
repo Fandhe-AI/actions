@@ -12,7 +12,7 @@
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | action manifest の anchor / alias / マージキー、大文字小文字を無視したキーの重複 | `scripts/check-manifests.py` |
 | composite の step id の形式と重複 | 同上 |
-| manifest が配布物から外れないこと（`export-ignore` / `export-subst`） | 同上 |
+| action の同梱物が配布物から外れないこと（`export-ignore` / `export-subst`） | 同上 |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
@@ -20,7 +20,8 @@
 ## 検証しないこと
 
 - composite action の式の中身（構文、使える context）。runner の読み込み処理の再現はしない。
-- 公開インターフェースの互換性（input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
+- 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
+- リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。action の入口として配布しない。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
@@ -30,7 +31,11 @@
 
 1. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（他のリポジトリでは取得元の照合で失敗する）。bypass は空にする。
 2. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。
-3. 検証用の PR で `validate manifests` が実行されて通り、壊れた manifest の PR がマージできないことを確認する。
+3. 検証用の PR で次を実機で確認する。
+   - `validate manifests` が実行されて通る。
+   - 壊れた manifest の PR がマージできない。
+   - PR 側で `on:` を書き換えて同じ名前の check を緑にしても、ruleset の判定が通らない。
+   - PR の base を付け替えても、検証なしでマージできない。
 
 `validate manifests` を `main-protection` の必須チェック（`required_status_checks`）には**足さない**。PR の版の workflow から同じ名前の check を出せるので、固定の意味がなくなる。
 
@@ -39,7 +44,7 @@
 検証器を変える PR は、固定中の検証器で検証される。マージしただけでは有効にならない。
 
 1. 検証器を変える PR をマージする。
-2. 組織のオーナーが ruleset の `sha` をマージ commit へ更新する。
+2. 組織のオーナーが `scripts/` と `requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
 3. 次の PR で `validate manifests` が通ることを確認する。
 
 ## 検証器の不具合で正しい PR が止まるとき
