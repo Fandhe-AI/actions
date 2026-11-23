@@ -66,6 +66,11 @@ def _raise(exc):
     raise exc
 
 
+def _is_action_root(name):
+    """action を置ける直下のディレクトリか。入口の許可と配布物の照合で同じ定義を使う。"""
+    return not name.startswith(".") and name != "docs"
+
+
 def check_tree(root):
     """検査から外れたまま利用側に解決される経路を拒否する。
 
@@ -78,7 +83,7 @@ def check_tree(root):
         if reldir == ".":
             dirnames[:] = [d for d in dirnames if d != ".git"]
         operational = reldir.split(os.sep)[0] in OPERATIONAL_DIRS
-        entry_dir = reldir != "." and os.sep not in reldir and not reldir.startswith(".")
+        entry_dir = reldir != "." and os.sep not in reldir and _is_action_root(reldir)
         if set(MANIFEST_NAMES) <= set(filenames):
             err(reldir, "action.yml と action.yaml が同居している")
         for name in dirnames + filenames:
@@ -174,13 +179,13 @@ def check_action_yaml(root, rel):
 
 
 def _is_distributed(path):
-    """利用側へ届くパスか。直下のディレクトリ（docs と隠しディレクトリを除く）と .github/workflows。"""
+    """利用側へ届くパスか。action を置ける直下のディレクトリと .github/workflows。"""
     parts = path.split(b"/")
     if len(parts) < 2:
         return False
     if parts[0] == b".github":
         return parts[1] == b"workflows"
-    return not parts[0].startswith(b".") and parts[0] != b"docs"
+    return _is_action_root(os.fsdecode(parts[0]))
 
 
 def _blob_id(stream, size):

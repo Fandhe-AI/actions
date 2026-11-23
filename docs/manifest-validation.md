@@ -14,7 +14,7 @@
 | composite の step id の形式と重複 | 同上 |
 | 配布物の中身が commit の blob と一致すること（直下のディレクトリと `.github/workflows`。`docs` と隠しディレクトリは除く） | 同上。`git archive` の結果を blob と照合するので、どの属性で変わったかに左右されない |
 | `Fandhe-AI/actions/<path>@latest` の参照先 | 同上（workflow は `workflow_call` の宣言まで確認） |
-| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリの `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す |
+| 検査から外れる経路が無いこと | 同上。action の入口はリポジトリ直下のディレクトリ（`docs` と隠しディレクトリを除く）の `action.yml` / `action.yaml` だけを許す（`Dockerfile`、大文字違い、深い階層は拒否）。symlink は運用ディレクトリの中でリポジトリ内を指すものだけを許す |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる。
 
@@ -27,11 +27,11 @@
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
 - リポジトリ直下の `.agents` / `.claude` / `.codex` の、action の入口以外の中身。入口の名前（`action.yml`・`Dockerfile` など）は skill の資料でも置けないので、fixture やサンプルは別の名前にする。
 - `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないもの、`jobs` を持つのに workflow でないものは失敗にする。
-- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは action manifest で拒否するが、すべての端は再現しない。template のマージキーは検査しない。
+- 検証側（ruamel）と runner の YAML パーサの解釈の差。差が出やすい anchor・マージキー・明示タグ・非スカラーのキーは action manifest で拒否するが、すべての端は再現しない（`%YAML` ディレクティブなど）。template のマージキーは検査しない。存在しない日付の形の値（`2026-02-30`）は解析できず失敗するので、引用符で囲む。
 - `a/` と `A/` のように大文字小文字だけが違うディレクトリ。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない。
 - Git LFS の実体。`git archive` は LFS の pointer のまま比較するので、action の同梱物に LFS を使わない。
 - actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）。誤検知で止まるので、使うときは先に検証器を更新する。
-- スキーマが GitHub の実装より厳しい点（input の `default: true` など）は緩めない。該当するときは文字列で書く。
+- スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）は緩めない。該当するときは文字列で書く。
 - actionlint が未対応の新しい構文（`concurrency.queue` など）。誤検知で止まるので、使うときは先に検証器を更新する。
 - 同時にマージされた PR の組み合わせ。各 PR のマージ結果だけを検証する。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
@@ -70,6 +70,6 @@
 
 修正 PR も固定中の検証器で止まるので、組織のオーナーが次を行う。無効にしている間は検証が働かないので、修正 PR 以外をマージしない。
 
-1. ruleset の `enforcement` を一時的に `disabled` にする。
+1. `workflows` ルールの ruleset の `enforcement` を一時的に `disabled` にする。専用ブランチの作成を禁止する ruleset は無効にしない。
 2. 修正 PR をマージする。
 3. ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。
