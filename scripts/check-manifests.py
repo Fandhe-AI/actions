@@ -4,11 +4,14 @@
 形式の検査は権威ある定義に任せ、ここには定義で表せない検査だけを置く。
 
 1. action manifest と workflow の形式: check-jsonschema の組み込みスキーマ
-2. workflow の式・権限など: actionlint（対象の設定ファイルは読まない）
-3. action manifest の YAML anchor / alias の不使用（runner の manifest reader が読めない）
+2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
+3. action manifest の YAML: anchor / alias / マージキーの不使用、大文字小文字を無視したキーの重複
 4. composite の step id の形式と重複（GitHub は大文字小文字を区別しない）
-5. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
+5. manifest が配布物（tarball）から外れないこと（export-ignore / export-subst）
+6. `Fandhe-AI/actions/<path>@latest` の参照先の存在と workflow_call の宣言
 
+対象由来の文字列を workflow command として解釈させないよう、診断はすべて
+`::stop-commands::` の内側へ出し、外側には固定の文言だけを出す。
 位置づけと運用は docs/manifest-validation.md を参照する。
 
 使い方（通常は validate-repo.sh から呼ぶ）:
@@ -21,15 +24,22 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import traceback
 
 from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import AliasEvent
+from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-SKIP_DIRS = {".git", "node_modules"}
+# リポジトリの運用ファイル（skill の資料など）は action の入口ではない
+SKIP_DIRS = {".git", ".agents", ".claude", ".codex", "node_modules"}
+MANIFEST_NAMES = ("action.yml", "action.yaml")
+WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
 REF_RE = re.compile(r"^(?i:Fandhe-AI/actions)/(?P<path>[^@\s]+)@latest$")
 ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+ID_MAX_LENGTH = 100
+# alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
+TOOL_TIMEOUT_SECONDS = 120
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
 # 型定義が未追随で誤検知する。該当する 2 件のメッセージだけを抑える。
 ACTIONLINT_IGNORE = r'property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
@@ -37,17 +47,9 @@ ACTIONLINT_IGNORE = r'property "workflow_(repository|sha)" is not defined in obj
 errors = []
 
 
-def _escape_data(value):
-    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
-def _escape_property(value):
-    return _escape_data(value).replace(":", "%3A").replace(",", "%2C")
-
-
 def err(path, msg):
     errors.append(f"{path}: {msg}")
-    print(f"::error file={_escape_property(path)}::{_escape_data(msg)}", flush=True)
+    print(f"error: {path}: {msg}", flush=True)
 
 
 def _raise(exc):
@@ -57,24 +59,29 @@ def _raise(exc):
 def find_manifests(root):
     """action manifest と workflow を列挙する。読めないディレクトリは失敗にする。
 
-    利用側へ配布する workflow テンプレート（`*/templates/*.yml`）も workflow として扱う。
+    利用側へ配布する workflow テンプレート（`<action>/templates/*.yml`）も workflow として扱う。
     """
     actions, templates = [], []
     for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        reldir = os.path.normpath(os.path.relpath(dirpath, root))
+        for name in dirnames:
+            if name in MANIFEST_NAMES:
+                err(os.path.normpath(os.path.join(reldir, name)), "action manifest が通常のファイルではない")
         for name in sorted(filenames):
-            rel = os.path.relpath(os.path.join(dirpath, name), root)
-            if name in ("action.yml", "action.yaml"):
+            rel = os.path.normpath(os.path.join(reldir, name))
+            parts = rel.split(os.sep)
+            if name in MANIFEST_NAMES and reldir != WORKFLOW_DIR:
                 actions.append(rel)
-            elif os.path.basename(dirpath) == "templates" and name.endswith((".yml", ".yaml")):
+            elif len(parts) == 3 and parts[1] == "templates" and name.endswith((".yml", ".yaml")):
                 templates.append(rel)
-    workflow_dir = os.path.join(root, ".github", "workflows")
+    workflow_dir = os.path.join(root, WORKFLOW_DIR)
     for path in (os.path.dirname(workflow_dir), workflow_dir):
         if os.path.islink(path):
             err(os.path.relpath(path, root), "シンボリックリンクになっている")
             return actions, templates
     workflows = sorted(
-        os.path.join(".github", "workflows", name)
+        os.path.join(WORKFLOW_DIR, name)
         for name in os.listdir(workflow_dir)
         if name.endswith((".yml", ".yaml"))
     )
@@ -89,18 +96,69 @@ def load(root, rel):
     try:
         with open(full, encoding="utf-8") as f:
             return YAML(typ="safe", pure=True).load(f)
-    except (YAMLError, UnicodeDecodeError) as e:
-        err(rel, f"YAML として解析できない: {str(e).splitlines()[0] if str(e) else e}")
+    except Exception as e:  # ruamel は不正なタグの値で ValueError なども出す
+        err(rel, f"YAML として解析できない: {e}")
         return None
 
 
-def check_no_anchors(root, rel):
-    """runner の action manifest reader は anchor / alias を受け付けない。"""
-    with open(os.path.join(root, rel), encoding="utf-8") as f:
+def _key_problems(node, seen):
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, MappingNode):
+        keys = set()
+        for key, value in node.value:
+            if isinstance(key, ScalarNode):
+                if key.value == "<<":
+                    yield "マージキー `<<` は使えない"
+                if key.value.lower() in keys:
+                    yield f"キー {key.value!r} が大文字小文字を無視すると重複している"
+                keys.add(key.value.lower())
+            yield from _key_problems(value, seen)
+    elif isinstance(node, SequenceNode):
+        for value in node.value:
+            yield from _key_problems(value, seen)
+
+
+def check_action_yaml(root, rel):
+    """runner の action manifest reader が受け付けない YAML を拒否する。"""
+    full = os.path.join(root, rel)
+    with open(full, encoding="utf-8") as f:
         for event in YAML(typ="safe", pure=True).parse(f):
             if isinstance(event, AliasEvent) or getattr(event, "anchor", None):
                 err(rel, "action manifest に YAML の anchor / alias は使えない")
                 return
+    with open(full, encoding="utf-8") as f:
+        node = YAML(typ="safe", pure=True).compose(f)
+    for problem in _key_problems(node, set()):
+        err(rel, problem)
+
+
+def check_archive_attrs(root, manifests):
+    """利用側は tarball で取得するので、配布物から外れる・書き換わる manifest を拒否する。"""
+    paths = set()
+    for rel in manifests:
+        path = rel
+        while path:  # ディレクトリに付いた属性は配下のファイルの check-attr に現れない
+            paths.add(path)
+            path = os.path.dirname(path)
+    proc = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", root, "check-attr", "-z", "--stdin",
+         "export-ignore", "export-subst"],
+        input=b"".join(os.fsencode(p) + b"\0" for p in sorted(paths)),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err("gitattributes", "配布物の属性を確認できない")
+        return
+    fields = proc.stdout.split(b"\0")[:-1]
+    if len(fields) % 3 != 0:
+        err("gitattributes", "配布物の属性の出力を解釈できない")
+        return
+    for path, attr, value in zip(fields[0::3], fields[1::3], fields[2::3]):
+        if value not in (b"unspecified", b"unset"):
+            err(os.fsdecode(path), f"manifest の配布に影響する属性 {attr.decode()} が付いている")
 
 
 def triggers(doc):
@@ -116,16 +174,21 @@ def declares_workflow_call(doc):
     return isinstance(on, (list, dict)) and "workflow_call" in on
 
 
-def iter_uses(node):
+def iter_uses(node, seen=None):
+    """job / step の `uses` を列挙する。alias で共有されたノードは 1 回だけ辿る。"""
+    seen = set() if seen is None else seen
+    if not isinstance(node, (dict, list)) or id(node) in seen:
+        return
+    seen.add(id(node))
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "uses" and isinstance(value, str):
                 yield value
-            else:
-                yield from iter_uses(value)
-    elif isinstance(node, list):
+            elif key != "with":  # action への入力は参照ではない
+                yield from iter_uses(value, seen)
+    else:
         for value in node:
-            yield from iter_uses(value)
+            yield from iter_uses(value, seen)
 
 
 def check_step_ids(rel, doc):
@@ -138,7 +201,12 @@ def check_step_ids(rel, doc):
         if not isinstance(step, dict) or "id" not in step:
             continue
         sid = step["id"]
-        if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
+        if (
+            not isinstance(sid, str)
+            or not ID_RE.fullmatch(sid)
+            or sid.startswith("__")
+            or len(sid) >= ID_MAX_LENGTH
+        ):
             err(rel, f"steps[{index}]: id {sid!r} の形式が不正")
             continue
         key = sid.lower()
@@ -161,45 +229,32 @@ def check_refs(root, docs):
             full = os.path.join(root, target)
             if not os.path.realpath(full).startswith(real_root + os.sep):
                 err(rel, f"参照先がリポジトリの外: {use}")
-            elif target.startswith(os.path.join(".github", "workflows") + os.sep):
+            elif target.startswith(WORKFLOW_DIR + os.sep):
                 if target not in docs:
                     err(rel, f"参照先が無い: {use}")
                 elif not declares_workflow_call(docs[target]):
                     err(rel, f"参照先が workflow_call を宣言していない: {use}")
-            elif not any(os.path.join(target, n) in docs for n in ("action.yml", "action.yaml")):
+            elif not any(os.path.join(target, n) in docs for n in MANIFEST_NAMES):
                 err(rel, f"参照先が無い: {use}")
     return count
 
 
 def run_tool(argv, cwd):
-    """外部ツールの出力に含まれる候補由来の文字列を workflow command として解釈させない。"""
-    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
-    token = secrets.token_hex(16)
-    if in_actions:
-        print(f"::stop-commands::{token}", flush=True)
+    sys.stdout.flush()
     try:
-        return subprocess.run(argv, cwd=cwd, check=False).returncode
-    finally:
-        if in_actions:
-            print(f"::{token}::", flush=True)
+        return subprocess.run(
+            argv, cwd=cwd, stderr=subprocess.STDOUT, timeout=TOOL_TIMEOUT_SECONDS, check=False
+        ).returncode
+    except subprocess.TimeoutExpired:
+        print("error: 外部ツールが時間内に終わらなかった", flush=True)
+        return 1
 
 
-def load_all(root):
+def validate(root, actionlint):
     actions, workflows = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
     docs = {rel: load(root, rel) for rel in actions + workflows}
-    return actions, workflows, docs
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--actionlint", required=True)
-    parser.add_argument("candidate")
-    args = parser.parse_args()
-    root = os.path.abspath(args.candidate)
-
-    actions, workflows, docs = load_all(root)
     print(f"manifest: action {len(actions)} / workflow {len(workflows)}", flush=True)
 
     schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
@@ -207,23 +262,52 @@ def main():
         if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
             err(schema, "スキーマ検証に失敗した")
 
-    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
-        config.write("{}\n")
-        config.flush()
-        if run_tool(
-            [args.actionlint, "-color=false", "-config-file", config.name, "-ignore", ACTIONLINT_IGNORE, *workflows],
-            root,
-        ):
-            err("actionlint", "workflow の検査に失敗した")
+    if workflows:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as config:
+            config.write("{}\n")
+            config.flush()
+            # 判定が runner image の shellcheck / pyflakes の版に左右されないよう無効にする
+            if run_tool(
+                [actionlint, "-color=false", "-config-file", config.name, "-shellcheck=", "-pyflakes=",
+                 "-ignore", ACTIONLINT_IGNORE, "--", *workflows],
+                root,
+            ):
+                err("actionlint", "workflow の検査に失敗した")
 
     for rel in actions:
         if docs[rel] is not None:
-            check_no_anchors(root, rel)
+            check_action_yaml(root, rel)
         check_step_ids(rel, docs[rel])
+    check_archive_attrs(root, actions + workflows)
     print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
 
-    if errors:
-        print(f"{len(errors)} 件の問題", file=sys.stderr)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--actionlint", required=True)
+    parser.add_argument("candidate")
+    args = parser.parse_args()
+
+    # 2 つのパイプの到着順がずれないよう、stderr も stdout へまとめる
+    sys.stderr = sys.stdout
+    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    token = secrets.token_hex(16)
+    if in_actions:
+        print(f"::stop-commands::{token}", flush=True)
+    crashed = False
+    try:
+        validate(os.path.abspath(args.candidate), args.actionlint)
+    except Exception:  # 対象の内容に関わらず、詳細は stop-commands の内側に留める
+        crashed = True
+        traceback.print_exc(file=sys.stdout)
+    finally:
+        sys.stdout.flush()
+        if in_actions:
+            print(f"::{token}::", flush=True)
+
+    if crashed or errors:
+        message = "manifest の検証に失敗した。詳細はこの step のログを確認する"
+        print(f"::error::{message}" if in_actions else message, flush=True)
         sys.exit(1)
 
 

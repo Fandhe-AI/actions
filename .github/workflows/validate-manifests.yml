@@ -3,9 +3,11 @@
 # ruleset は本ファイルを commit SHA で固定する。検証器は固定した commit（github.workflow_sha）から
 # 取り、PR の版は使わない。PR のマージ結果はデータとして読むだけで実行しない。
 # 外部の action とトークンは使わない（public の repo を匿名で取得する）。
+# 取得元の照合は github.repository から決まるので、ruleset の対象は本 repo だけにする。
 #
 # 組織の ruleset の必須 workflow は trigger に pull_request を要するが、ruleset から呼ぶ実行は
 # branches の絞りに関係なく動く。普通の pull_request では動かさないよう、一致しない名前に絞る。
+# この check 名を required_status_checks に足さない（PR の版から同じ名前を出せるため）。
 name: validate-manifests
 
 on:
@@ -23,6 +25,7 @@ jobs:
     permissions: {}
     steps:
       - name: Fetch the pinned validator
+        shell: bash
         env:
           WORKSPACE: ${{ github.workspace }}
           SERVER_URL: ${{ github.server_url }}
@@ -31,7 +34,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -uo pipefail
+          set -euo pipefail
           fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
           [[ "${WORKFLOW_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
           case "${WORKFLOW_REF}" in
@@ -47,6 +50,7 @@ jobs:
           echo "validator: ${WORKFLOW_SHA}"
 
       - name: Fetch the merge result
+        shell: bash
         env:
           WORKSPACE: ${{ github.workspace }}
           SERVER_URL: ${{ github.server_url }}
@@ -54,7 +58,7 @@ jobs:
           MERGE_SHA: ${{ github.sha }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -uo pipefail
+          set -euo pipefail
           fail() { echo "::error::検証対象を取得できない"; exit 2; }
           [[ "${MERGE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
           dir="${WORKSPACE}/target"
@@ -66,6 +70,9 @@ jobs:
           echo "target: ${MERGE_SHA}"
 
       - name: Validate with the pinned validator
+        shell: bash
         env:
           WORKSPACE: ${{ github.workspace }}
-        run: bash "${WORKSPACE}/trusted/scripts/validate-repo.sh" "${WORKSPACE}/target"
+        run: |
+          set -euo pipefail
+          bash "${WORKSPACE}/trusted/scripts/validate-repo.sh" "${WORKSPACE}/target"

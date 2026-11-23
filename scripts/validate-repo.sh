@@ -30,8 +30,5 @@ python3 -m venv "${work}/venv"
 "${work}/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check \
   --require-hashes --only-binary :all: -r "${here}/requirements-validate.txt"
 
-if ! "${work}/venv/bin/python" -I "${here}/check-manifests.py" \
-  --actionlint "${actionlint_bin}" "${target}"; then
-  echo "::error::manifest の検証に失敗した" >&2
-  exit 1
-fi
+"${work}/venv/bin/python" -I "${here}/check-manifests.py" \
+  --actionlint "${actionlint_bin}" "${target}"
