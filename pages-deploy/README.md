@@ -107,7 +107,8 @@ jobs:
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
-| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
+| `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名。`github-pages-<数字>` の形は本 workflow の Pages artifact 名に使う**予約名**で、指定すると `prepare` が最初に失敗する |
+| `pages-artifact-retention-days` | - | `1` | Pages artifact の保持日数（`upload-pages-artifact` の `retention-days`）。`deploy` の再実行が可能な期間の上限。environment の承認や待機タイマーを使う呼び出し側は、待機より長い値を指定する |
 | `runner-label` | - | `self-hosted` | `prepare` / `deploy` 両ジョブを実行する runner ラベル |
 | `timeout-minutes` | - | `10` | `prepare` / `deploy` 各ジョブの timeout（分） |
 
@@ -135,7 +136,7 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   attempt ごとに異なる。`prepare` の job output で `deploy` へ名前を渡すため、失敗ジョブの再実行
   （Re-run failed jobs）で `deploy` だけが走る場合は元の attempt の成果物を再利用し、全ジョブ再実行
   （Re-run all jobs）では別名の成果物を作る。いずれも同名成果物の重複（`Multiple artifacts named`）
-  は起きない。Pages artifact の保持期間は `upload-pages-artifact` の既定の **1 日**で、これを
+  は起きない。Pages artifact の保持期間は入力 `pages-artifact-retention-days`（既定 **1 日**）で、これを
   過ぎると成果物が消えるため `deploy` の再実行では復旧できない。その場合は新しい run を起こす
   （`workflow_dispatch` や push）。なお呼び出し側 build ジョブが上げる汎用 artifact（`pages-dist`）が
   同名で複数あっても、`actions/download-artifact` は最新のものを返す
@@ -145,8 +146,10 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   間隔を空ける軽減策であり、上流の根本修正ではない
 - **ジョブ名の変化**: 呼び出し側から見たチェック名は `<呼び出しジョブの name（未指定なら id）> / Prepare Pages artifact`
   と `<同> / Deploy to GitHub Pages` の 2 つになる（従来は後者のみで、後者の名前は変わらない）。
-  呼び出し側の ruleset で `Prepare Pages artifact` を必須チェックにする必要は通常ない
-  （deploy が `needs: prepare` のため、prepare の失敗は deploy のスキップとして現れる）
+  **必須チェックの移行**: `<呼び出しジョブの name> / Deploy to GitHub Pages` だけを必須にしている
+  呼び出し側は、`prepare` が失敗すると `deploy` がスキップされ、スキップは必須チェックを通過扱いに
+  しうるため、失敗したのに通ってしまう。その場合は `<呼び出しジョブの name> / Prepare Pages artifact`
+  も必須チェックに追加する
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨

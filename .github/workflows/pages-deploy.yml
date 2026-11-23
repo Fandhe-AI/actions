@@ -32,8 +32,8 @@ name: GitHub Pages deploy (reusable)
 #       同名成果物が増えて "Multiple artifacts named" で必ず失敗する
 # - Pages artifact 名は attempt ごとに一意（github-pages-<run_attempt>）にし、prepare の
 #   job output で deploy へ渡す。deploy だけを再実行すると元の attempt の成果物を再利用し、
-#   全ジョブ再実行では別名の成果物を作る。成果物の保持期間は upload-pages-artifact の
-#   retention-days 既定（1 日）で、これを過ぎた deploy の再実行は成果物が消えており復旧できない。
+#   全ジョブ再実行では別名の成果物を作る。成果物の保持期間は入力
+#   pages-artifact-retention-days（既定 1 日）で、これを過ぎた deploy の再実行は成果物が消えており復旧できない。
 #   その場合は新しい run を起こす（workflow_dispatch または push）
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
@@ -61,10 +61,21 @@ on:
         type: string
         required: true
       artifact-name:
-        description: 呼び出し側 build ジョブが actions/upload-artifact でアップロードした artifact 名
+        description: >-
+          呼び出し側 build ジョブが actions/upload-artifact でアップロードした artifact 名。
+          github-pages-<数字> の形は本 workflow が Pages artifact 名（github-pages-<run_attempt>）
+          に使う予約名のため指定できない（prepare ジョブが fail-closed で拒否する）
         type: string
         required: false
         default: pages-dist
+      pages-artifact-retention-days:
+        description: >-
+          Pages artifact の保持日数（upload-pages-artifact の retention-days へ渡す）。
+          deploy ジョブの再実行が可能な期間の上限になる。environment の承認や待機タイマーで
+          deploy が待たされる呼び出し側は、その待機より長い値を指定する
+        type: number
+        required: false
+        default: 1
       runner-label:
         description: prepare / deploy 両ジョブを実行する runner ラベル（fandhe 系リポジトリは self-hosted 前提）
         type: string
@@ -88,13 +99,29 @@ jobs:
       # deploy ジョブが deploy-pages の artifact_name へ渡す Pages artifact 名
       artifact-name: ${{ steps.pages-artifact.outputs.name }}
     steps:
+      # 呼び出し側の artifact-name が Pages artifact 名（github-pages-<run_attempt>）と
+      # 衝突すると、download で意図しない成果物を取得しうる。download より前に拒否する
+      - name: Reject reserved artifact name
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        run: |
+          set -euo pipefail
+          if [[ "${ARTIFACT_NAME}" =~ ^github-pages-[0-9]+$ ]]; then
+            echo "::error::artifact-name '${ARTIFACT_NAME}' は予約名です（github-pages-<数字> は本 workflow の Pages artifact 名に使用）。別の名前を指定してください"
+            exit 1
+          fi
+
       # attempt ごとに一意な Pages artifact 名を決める。run_attempt は数値のみで
       # 注入の余地はないが、他と揃えて env 経由で渡す
       - name: Resolve Pages artifact name
         id: pages-artifact
+        shell: bash
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: echo "name=github-pages-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
+        run: |
+          set -euo pipefail
+          echo "name=github-pages-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
       # 呼び出し側 build ジョブがアップロードした dist（汎用 artifact）を取得する。
       # 展開先は self-hosted runner の永続 workspace を汚さないよう $RUNNER_TEMP 配下
@@ -110,9 +137,11 @@ jobs:
       # 公開対象へ転用しうるため拒否する。解決後のディレクトリが存在しない・空の場合も
       # 黙って空サイトを公開せずここで失敗させる
       - name: Verify dist directory
+        shell: bash
         env:
           DIST_DIR: ${{ inputs.dist-dir }}
         run: |
+          set -euo pipefail
           # "." 単体は「artifact ルートをそのまま公開ルートにする」正当な指定として
           # 明示的に許可する（README・inputs 説明が案内する最頻ケース。case 検査へ
           # 通すと "/./" が */./* に一致して誤拒否されるため先に分岐する）
@@ -149,6 +178,8 @@ jobs:
           name: ${{ steps.pages-artifact.outputs.name }}
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
+          # deploy の再実行が可能な期間の上限になる（既定 1 日）
+          retention-days: ${{ inputs.pages-artifact-retention-days }}
 
   deploy:
     name: Deploy to GitHub Pages
