@@ -21,8 +21,9 @@ shopt -u nocasematch
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 
 # 呼び出し側から上書きできない常時実行のパス。workflow と、blob が同じでも他のファイルの
-# 取り出し方を変える git の設定ファイル（属性は全階層、submodule と LFS の設定はルート）
-readonly BUILTIN_RE='^(\.github(/.*)?|\.gitmodules|\.lfsconfig|(.*/)?\.gitattributes)$'
+# 取り出し方を変える git の設定ファイル（属性は全階層、submodule と LFS の設定はルート）と、
+# 作業ツリーの検証と未追跡ファイルの列挙の対象を変える ignore の設定（全階層）
+readonly BUILTIN_RE='^(\.github(/.*)?|\.gitmodules|\.lfsconfig|(.*/)?\.gitattributes|(.*/)?\.gitignore)$'
 readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
 readonly GLOB_CHARS_RE='^[A-Za-z0-9._/+@*?-]+$'
 # 別の OS で同じファイルの別名になりうるパス（大文字小文字の畳み込みを除く）は判定しない
@@ -224,15 +225,40 @@ dir_is_empty() {
 # パスにあるリンクの指し先が skip 対象なら、実体の変更が skip されたままビルドの読む内容が変わる。
 # そのため、skip 対象で常時実行でないパスのリンクだけを許し、それ以外が 1 つでもあれば全体実行にする
 # （skip 対象のリンクの指し先が skip 対象外なら、その変更は実体のパスで元々実行される）。
-# ディレクトリを指すリンクは配下のパスも生むので、作業ツリー上で指し先が通常ファイルでなければ
-# （ディレクトリ・指し先なし）、配下もすべて skip 対象で常時実行の一致がありえないことを求める
-link_is_safe() { # ツリー上のパス 作業ツリー上のパス
+# ディレクトリを指すリンクは配下のパスも生むので、そのツリーで指し先が通常ファイルと確かめられなければ
+# （ディレクトリ・指し先なし・解決できない）、配下もすべて skip 対象で常時実行の一致がありえないことを求める。
+# 指し先の種類はツリーごとに見る（base と head で指し先の種類が変わることがあり、作業ツリーは head しか表さない）
+link_is_safe() { # 親から見たパス repo のディレクトリ commit repo 内のパス リンクの blob
   ! is_protected "$1" || return 1
-  if [ -f "$2" ] && ! [ -d "$2" ]; then
-    matches_any "$1" "${skip_res[@]}"
-  else
-    subtree_is_skip "$1"
-  fi
+  subtree_is_skip "$1" && return 0
+  matches_any "$1" "${skip_res[@]}" && link_target_is_file "$2" "$3" "$4" "$5"
+}
+
+# commit のツリーで、リンクの指し先が通常ファイル（100644・100755）か。指し先は字句的にだけ解決し、
+# 先頭の `../` の後は通常のセグメントだけを許す（絶対パス・途中の `.`・`..`・空のセグメント・ルートの外・
+# 改行を含むものは偽）。途中のセグメントがリンクや submodule なら ls-tree が通常ファイルを返さないので偽
+link_target_is_file() { # repo のディレクトリ commit repo 内のパス リンクの blob
+  local dir=$1 commit=$2 path=$3 oid=$4 target base out rec
+  target=$(git -C "${dir}" cat-file blob "${oid}" 2> /dev/null && printf x) || finish true diff-failed
+  target=${target%x}
+  case "${target}" in
+    '' | /* | *$'\n'*) return 1 ;;
+  esac
+  base=""
+  [[ "${path}" != */* ]] || base=${path%/*}
+  while [[ "${target}" == ../* ]]; do
+    [ -n "${base}" ] || return 1
+    if [[ "${base}" == */* ]]; then base=${base%/*}; else base=""; fi
+    target=${target#../}
+  done
+  [[ "/${target}/" != *//* && "/${target}/" != */./* && "/${target}/" != */../* ]] || return 1
+  out=${base:+${base}/}${target}
+  rec=$(git --literal-pathspecs -C "${dir}" ls-tree --full-tree "${commit}" -- "${out}" 2> /dev/null) ||
+    finish true diff-failed
+  case "${rec}" in
+    "100644 blob "*$'\t'"${out}" | "100755 blob "*$'\t'"${out}") return 0 ;;
+  esac
+  return 1
 }
 
 # パスとその配下のすべてが skip 対象で、配下に always-run-globs の一致がありえないか
@@ -242,7 +268,7 @@ subtree_is_skip() {
 
 # 初期化済みの submodule の commit のツリーにあるリンクを、親から見たパス（prefix 付き）で確かめる
 check_sub_links() {
-  local dir=$1 commit=$2 prefix=$3 rec ended=0
+  local dir=$1 commit=$2 prefix=$3 rec oid ended=0
   git -C "${dir}" ls-tree -r --full-tree -z "${commit}" > "${tree_file}" 2> /dev/null || finish true diff-failed
   printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
   exec 4< "${tree_file}" || finish true diff-failed
@@ -254,7 +280,9 @@ check_sub_links() {
     fi
     [[ "${rec}" == *$'\t'* ]] || finish true diff-failed
     [ "${rec%% *}" = "${SYMLINK}" ] || continue
-    link_is_safe "${prefix}${rec#*$'\t'}" "${dir}/${rec#*$'\t'}" || finish true symlink-in-tree
+    oid=${rec#* * }
+    link_is_safe "${prefix}${rec#*$'\t'}" "${dir}" "${commit}" "${rec#*$'\t'}" "${oid%%$'\t'*}" ||
+      finish true symlink-in-tree
   done <&4
   exec 4<&- || finish true diff-failed
   [ "${ended}" = 1 ] || finish true diff-failed
@@ -330,7 +358,7 @@ check_worktree() {
 # 変更前（base）と変更後（head）の両方を確かめる。
 # あわせて、ツリーのシンボリックリンクがすべて link_is_safe を満たすことも前提にする
 check_tree() {
-  local commit=$1 entry path ended=0 dups
+  local commit=$1 entry path oid ended=0 dups
   # 一時ファイルは 1 回だけ作り、2 回目は上書きして使う（後片付けの対象を増やさない）
   if [ -z "${tree_file}" ]; then
     tree_file=$(mktemp "${temp_dir%/}/changed-paths-tree.XXXXXX") || finish true diff-failed
@@ -355,7 +383,8 @@ check_tree() {
     path=${entry#*$'\t'}
     is_safe_path "${path}" || finish true unsafe-tree
     if [ "${entry%% *}" = "${SYMLINK}" ]; then
-      link_is_safe "${path}" "${root_dir}/${path}" || finish true symlink-in-tree
+      oid=${entry#* * }
+      link_is_safe "${path}" "${root_dir}" "${commit}" "${path}" "${oid%%$'\t'*}" || finish true symlink-in-tree
     fi
     printf '%s\n' "${path}" >&3 || finish true diff-failed
   done <&4
@@ -379,7 +408,7 @@ is_protected() {
 }
 
 # パスの配下（ディレクトリを指すリンクの先や submodule の中）に always-run-globs の一致がありうるか。
-# 組み込みの常時実行（.github・.gitmodules・.lfsconfig・.gitattributes）は git と GitHub がツリー上の
+# 組み込みの常時実行（.github・.gitmodules・.lfsconfig・.gitattributes・.gitignore）は git と GitHub がツリー上の
 # 実際のパスでしか読まないので、リンクや submodule の配下は対象にしない
 may_contain_protected() {
   local rc=1

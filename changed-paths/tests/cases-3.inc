@@ -269,3 +269,19 @@ bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub/**'
 check "配下を覆う glob なら参照の更新を skip（対照）" false all-skip ""
 bump_repo; SKIP=$DEFAULT_SKIP
 check "skip 対象外の submodule の参照の更新" true gitlink-change ""
+
+# --- リンクの指し先の種類はツリーごとに見る・.gitignore（codex 17 回目 P1）
+new_repo; mkdir -p .agents/d; echo k > .agents/d/k.md; ln -s ../.agents/d docs/l; git add -A; git commit -qm l; BASE=$(git rev-parse HEAD)
+git rm -rq .agents/d; echo f > .agents/d; SKIP=$DEFAULT_SKIP$'\ndocs/l'; commit_merge
+check "base でディレクトリ・head でファイルを指すリンク" true symlink-in-tree ""
+link_repo docs/l.md ./../.agents/s/b.md; SKIP=$DEFAULT_SKIP$'\ndocs/l.md'; echo x >> .agents/s/b.md; commit_merge
+check "途中に . を含む指し先は解決しない" true symlink-in-tree ""
+new_repo; ln -s s .agents/via; ln -s ../.agents/via/b.md docs/l.md; git add -A; git commit -qm l; BASE=$(git rev-parse HEAD)
+SKIP=$DEFAULT_SKIP$'\ndocs/l.md'; echo x >> .agents/s/b.md; commit_merge
+check "途中にリンクを含む指し先は通常ファイルと見なさない" true symlink-in-tree ""
+link_repo docs/l.md ../../x.md; SKIP=$DEFAULT_SKIP$'\ndocs/l.md'; echo x >> .agents/s/b.md; commit_merge
+check "ルートの外を指すリンク" true symlink-in-tree ""
+new_repo; echo tmp > .agents/s/.gitignore; commit_merge
+check "skip 対象の下の .gitignore も常時実行" true always-run-path
+new_repo; echo tmp > .GitIgnore; commit_merge
+check "大文字小文字違いの .gitignore も常時実行" true always-run-path

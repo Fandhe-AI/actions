@@ -137,7 +137,7 @@ glob の書式:
 |---|---|---|
 | `all-skip` | `false` | 変更がすべて skip 対象 |
 | `non-skip-path` | `true` | skip 対象外の変更がある |
-| `always-run-path` | `true` | 組み込みの常時実行（`.github/**`、`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）か `always-run-globs` に一致 |
+| `always-run-path` | `true` | 組み込みの常時実行（`.github/**`、`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`・`.gitignore`）か `always-run-globs` に一致 |
 | `type-change` | `true` | ファイルの種別が変わった（通常ファイルと symlink など） |
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
 | `gitlink-change` | `true` | submodule の追加・削除か、中身のすべてを `skip-globs` で覆えない（または中身に常時実行の一致がありうる）submodule の参照の更新（注意事項を参照） |
@@ -182,8 +182,9 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   変更として扱ってください（そのパスを含んでいたパッケージを対象にする、判断できなければ全体を実行する）。
   旧パスが常時実行に一致するときなどは別の `reason` で一覧は空になり、全体を実行します
 - **組み込みの常時実行**: `.github/**`（workflow）と、blob が同じでも他のファイルの取り出し方を変える
-  git の設定ファイル（`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）は、`skip-globs` に書いても
-  常に全体実行です
+  git の設定ファイル（`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）と、作業ツリーの検証や
+  未追跡ファイルの列挙（`git ls-files --others --exclude-standard` など）の対象を変える全階層の `.gitignore` は、
+  `skip-globs` に書いても常に全体実行です
 - **submodule**: 既存 gitlink の参照先の更新は、中身ごと `skip-globs` で覆う（`docs/spec/**` の形）ときだけ
   skip できます（下の「submodule の参照の更新」）。追加・削除は常に全体実行です
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
@@ -210,19 +211,20 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   workflow の `on` に `merge_group:` を足してください（無いと queue 上の check が報告されず止まります。
   `merge_group` では常に全体実行です）。どちらも使わない場合は、マージ後の main の全体実行で検出する前提になります
 - **シンボリックリンク**: 差分には実体のパスしか出ないので、既存のリンクの実体だけを変える PR は、リンクの
-  パスから見える内容が変わっても実体のパスで判定されます。そのため、リンクの指し先のパスは解決せず、次を満たす
-  リンクだけを許します。それ以外のリンクが 1 本でもあれば、差分にかかわらず `symlink-in-tree`（全体実行・一覧は空）です
+  パスから見える内容が変わっても実体のパスで判定されます。そのため、次を満たすリンクだけを許します。それ以外のリンクが 1 本でもあれば、差分にかかわらず `symlink-in-tree`（全体実行・一覧は空）です
   - リンクのパスが常時実行でない
-  - 作業ツリー上で指し先が通常ファイルなら、リンクのパスが `skip-globs` に一致する
-  - 指し先がディレクトリか存在しないなら、リンクのパスとその配下のすべてが `skip-globs` に含まれ（`.claude/**`
-    のように末尾が `/**` の glob で覆う）、配下に `always-run-globs` の一致がありえない（`.claude/hooks/**` に
-    対する `.claude/hooks` のリンクは許しません）
+  - リンクのパスとその配下のすべてが `skip-globs` に含まれ（`.claude/**` のように末尾が `/**` の glob で覆う）、
+    配下に `always-run-globs` の一致がありえない（`.claude/hooks/**` に対する `.claude/hooks` のリンクは
+    許しません）。または、リンクのパスが `skip-globs` に一致し、指し先がそのツリーの通常ファイルである
+
+  指し先の種類は、base と head のそれぞれのツリーで確かめます（作業ツリーは見ません）。指し先は字句的にだけ
+  解決し、先頭の `../` の後に通常のセグメントだけが続く形（`../../LICENSE`、`AGENTS.md` など）だけを
+  通常ファイルと確かめられます。絶対パス・途中の `.` や `..`・ルートの外・途中にリンクや submodule がある指し先は、
+  配下まで覆われている必要があります
 
   skip 対象のパスのリンクは、指し先が skip 対象外ならその変更が実体のパスで実行されるので、別名にはなりません。
   コードの場所にあるリンク（crate ごとの `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを
-  確かめたうえで、そのリンクのパスを `skip-globs` に足してください。Windows で `core.symlinks=false` の場合、
-  リンクは指し先のパスを書いた通常ファイルとして取り出されるので、ファイルを指すリンクとして判定します
-  （その環境では、リンクのパスから指し先の内容は読めません）
+  確かめたうえで、そのリンクのパスを `skip-globs` に足してください
 - **submodule の参照の更新**: 更新前の commit は取得されていないことが多く、中身の変更を比べられません。そのため、
   submodule のパスとその中身のすべてが `skip-globs` に含まれ（`docs/spec/**` のように末尾が `/**` の glob で
   覆う。`docs/spec` だけの glob では覆えません）、中身に `always-run-globs` の一致がありえないときだけ skip し、
@@ -230,7 +232,7 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
 - **配下の常時実行**: ディレクトリを指すリンクの配下と submodule の中身は、`always-run-globs` の glob が
   一致しうるかで判定します（実際の中身は見ません）。`**/build.rs` のように `**` で始まる glob は、すべての
   ディレクトリのリンクと submodule の参照の更新を全体実行にします。組み込みの常時実行（`.github`・`.gitmodules`・
-  `.lfsconfig`・`.gitattributes`）は、git と GitHub がリンクや submodule を経由して読まないので、配下には適用しません
+  `.lfsconfig`・`.gitattributes`・`.gitignore`）は、git と GitHub がリンクや submodule を経由して読まないので、配下には適用しません
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
   コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
   一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）
