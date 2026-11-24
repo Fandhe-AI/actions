@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# PR の変更が skip してよいパスだけかを判定する。判定できないときは必ず全体実行（run=true）に倒す。
+# run=false にできる入力を許可リストで定義する（パスの文字種・ファイル種別・git の出力の形式）。
+# bash 3.2 互換。jq / python は使わない。ログと output にファイル名を出さない。
+#
+# 入力（環境変数）: SKIP_GLOBS / ALWAYS_RUN_GLOBS / EVENT_NAME / EXPECTED_SHA / PR_HEAD_SHA
+# 出力（$GITHUB_OUTPUT）: run / reason / code-files
+set -euo pipefail
+export LC_ALL=C
+# 残った git の環境変数で判定がぶれないようにする保険（GITHUB_* は対象外）。
+# 同じ job の前の step は信頼する前提で、ここは改ざんへの防御ではない（README の信頼境界）
+for name in $(compgen -e); do
+  case "${name}" in
+    GIT_*) unset "${name}" ;;
+  esac
+done
+export GIT_NO_REPLACE_OBJECTS=1
+export GIT_GRAFT_FILE=/dev/null
+shopt -u nocasematch
+
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+# 呼び出し側から上書きできない常時実行のパス
+readonly BUILTIN_RE='^(\.github(/.*)?|\.gitmodules)$'
+readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
+readonly GLOB_CHARS_RE='^[A-Za-z0-9._/+@*?-]+$'
+# 別の OS で同じファイルの別名になりうるパス（大文字小文字の畳み込みを除く）は判定しない
+readonly SAFE_PATH_RE='^[A-Za-z0-9._/+@ -]+$'
+readonly ALIAS_SEGMENT_RE='(^|/)[^/]*[. ](/|$)'
+readonly MODES='(000000|100644|100755|120000|160000)'
+readonly OID='[0-9a-f]{40,64}'
+readonly META_RE="^:${MODES} ${MODES} ${OID} ${OID} ([AMDT])\$"
+readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
+readonly SYMLINK=120000
+readonly GITLINK=160000
+
+list_file=""
+diff_file=""
+trap '[ -z "${diff_file}" ] || rm -f -- "${diff_file}"' EXIT
+
+finish() {
+  local run=$1 reason=$2 files=""
+  if [ "${reason}" = "non-skip-path" ]; then
+    files=${list_file}
+  elif [ -n "${list_file}" ]; then
+    rm -f -- "${list_file}"
+  fi
+  # 書けなければ step ごと失敗させる（output が欠けたまま成功にしない）
+  printf 'run=%s\nreason=%s\ncode-files=%s\n' "${run}" "${reason}" "${files}" >> "${GITHUB_OUTPUT}" || exit 1
+  printf 'changed-paths: run=%s reason=%s\n' "${run}" "${reason}"
+  exit 0
+}
+
+# 1 セグメントの glob を正規表現にする。`*` と `?` は `/` をまたがない
+segment_to_regex() {
+  local seg=$1 out="" ch i
+  for ((i = 0; i < ${#seg}; i++)); do
+    ch=${seg:i:1}
+    case "${ch}" in
+      '*')
+        [ "${seg:i+1:1}" != '*' ] || return 1
+        out="${out}[^/]*"
+        ;;
+      '?') out="${out}[^/]" ;;
+      . | +) out="${out}\\${ch}" ;;
+      *) out="${out}${ch}" ;;
+    esac
+  done
+  printf '%s' "${out}"
+}
+
+# glob を正規表現にする。許可していない形は失敗にする（全体実行に倒す）
+glob_to_regex() {
+  local glob=$1 rest seg part out="" has_name=0
+  [[ "${glob}" =~ ${GLOB_CHARS_RE} ]] || return 1
+  case "${glob}" in
+    /* | */ | *//*) return 1 ;;
+  esac
+  rest="${glob}/"
+  while [ -n "${rest}" ]; do
+    seg=${rest%%/*}
+    rest=${rest#*/}
+    case "${seg}" in
+      . | ..) return 1 ;;
+      '**')
+        if [ -n "${rest}" ]; then out="${out}(.+/)?"; else out="${out}.+"; fi
+        continue
+        ;;
+      *[A-Za-z0-9_]*) has_name=1 ;;
+    esac
+    part=$(segment_to_regex "${seg}") || return 1
+    out="${out}${part}"
+    [ -z "${rest}" ] || out="${out}/"
+  done
+  # 名前を含まない glob（`**`、`*/*`、`**/*.*` など）で CI 全体を skip させない
+  [ "${has_name}" = 1 ] || return 1
+  printf '^%s$' "${out}"
+}
+
+# 改行区切りの glob を compiled 配列の正規表現にする。空行と `#` で始まる行は無視する
+compile_globs() {
+  local line regex lines=() saved_ifs=${IFS}
+  compiled=()
+  set -f
+  IFS=$'\n'
+  # shellcheck disable=SC2206 # 改行で分割する（glob 展開は set -f で止めている）
+  lines=($1)
+  IFS=${saved_ifs}
+  set +f
+  for line in ${lines[@]+"${lines[@]}"}; do
+    line=${line%$'\r'}
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    regex=$(glob_to_regex "${line}") || return 1
+    compiled[${#compiled[@]}]=${regex}
+  done
+}
+
+matches_any() {
+  local path=$1 regex
+  shift
+  for regex in "$@"; do
+    if [[ "${path}" =~ ${regex} ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 常時実行の判定は大文字小文字を区別しない（区別しない FS では同じファイルになる）
+is_protected() {
+  local path=$1 rc=1
+  shopt -s nocasematch
+  if [[ "${path}" =~ ${BUILTIN_RE} ]] || matches_any "${path}" ${always_res[@]+"${always_res[@]}"}; then
+    rc=0
+  fi
+  shopt -u nocasematch
+  return "${rc}"
+}
+
+temp_dir=${RUNNER_TEMP:-}
+if [ -z "${temp_dir}" ] || [ ! -d "${temp_dir}" ] || [[ "${temp_dir}" == *[[:cntrl:]]* ]]; then
+  finish true list-write-failed
+fi
+
+compiled=()
+compile_globs "${SKIP_GLOBS:-}" || {
+  echo "::warning::changed-paths: skip-globs に使えない glob があるので全体実行にする"
+  finish true invalid-glob
+}
+if [ "${#compiled[@]}" -eq 0 ]; then
+  echo "::warning::changed-paths: skip-globs が空なので全体実行にする"
+  finish true invalid-glob
+fi
+skip_res=("${compiled[@]}")
+compile_globs "${ALWAYS_RUN_GLOBS:-}" || {
+  echo "::warning::changed-paths: always-run-globs に使えない glob があるので全体実行にする"
+  finish true invalid-glob
+}
+always_res=(${compiled[@]+"${compiled[@]}"})
+
+# 差分の基準は pull_request のテストマージコミットだけ。それ以外は常に全体実行
+[ "${EVENT_NAME:-}" = "pull_request" ] || finish true not-pull-request
+[[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
+[[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
+
+head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || finish true unverified-diff
+[ "${head}" = "${EXPECTED_SHA}" ] || finish true unverified-diff
+parents=$(git rev-list --parents -n 1 "${head}" -- 2> /dev/null) || finish true unverified-diff
+[[ "${parents}" =~ ${PARENTS_RE} ]] || finish true unverified-diff
+base=${BASH_REMATCH[2]}
+if [ "${BASH_REMATCH[1]}" != "${head}" ] || [ "${BASH_REMATCH[3]}" != "${PR_HEAD_SHA}" ]; then
+  finish true unverified-diff
+fi
+
+diff_file=$(mktemp "${temp_dir%/}/changed-paths-diff.XXXXXX") || finish true diff-failed
+git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
+  "${base}" "${head}" -- > "${diff_file}" 2> /dev/null || finish true diff-failed
+
+count=0
+meta=""
+while IFS= read -r -d '' meta; do
+  IFS= read -r -d '' path || finish true diff-failed
+  [[ "${meta}" =~ ${META_RE} ]] || finish true diff-failed
+  old_mode=${BASH_REMATCH[1]}
+  new_mode=${BASH_REMATCH[2]}
+  status=${BASH_REMATCH[3]}
+  count=$((count + 1))
+
+  if ! [[ "${path}" =~ ${SAFE_PATH_RE} ]] || [[ "${path}" =~ ${ALIAS_SEGMENT_RE} ]]; then
+    finish true unsafe-path
+  fi
+  if is_protected "${path}"; then
+    finish true always-run-path
+  fi
+  [ "${status}" != "T" ] || finish true type-change
+  if [ "${old_mode}" = "${SYMLINK}" ] || [ "${new_mode}" = "${SYMLINK}" ]; then
+    finish true symlink-change
+  fi
+  if [ "${status}" != "M" ] && { [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; }; then
+    finish true gitlink-change
+  fi
+  if ! matches_any "${path}" "${skip_res[@]}"; then
+    if [ -z "${list_file}" ]; then
+      list_file=$(mktemp "${temp_dir%/}/changed-paths.XXXXXX") || {
+        list_file=""
+        finish true list-write-failed
+      }
+    fi
+    printf '%s\n' "${path}" >> "${list_file}" || finish true list-write-failed
+  fi
+  meta=""
+done < "${diff_file}"
+
+# 途中で切れた出力は読み切れていないので信用しない
+[ -z "${meta}" ] || finish true diff-failed
+[ "${count}" -gt 0 ] || finish true no-changes
+[ -z "${list_file}" ] || finish true non-skip-path
+finish false all-skip

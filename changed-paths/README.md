@@ -1,0 +1,135 @@
+# changed-paths
+
+PR の変更が「skip してよいパス」だけかを判定する Composite Action。
+
+変更ファイルが**すべて** `skip-globs` に一致したときだけ `run=false` を返します。
+判定できないとき（差分を確認できない、glob が不正、push や schedule など PR 以外のイベント）は
+必ず `run=true` に倒します。workflow の `on.paths` と違い job は動くので、必須 check の
+context が報告されないまま PR がマージ不能になることがありません。
+
+## 前提条件
+
+- `actions/checkout` を **`fetch-depth: 2`** で実行していること（テストマージコミットと両親が要る）。
+  checkout の `ref` と `path` は変えないこと。深さが足りない、または `ref` や `path` を変えた場合は
+  常に `run=true` になり、skip が効きません
+- bash と git のみを使います（jq / Python / `gh` は不要。bash 3.2 でも動作します）
+- Secrets と追加の permissions は不要です（`contents: read` で動作します）
+
+## セットアップ
+
+### 1. skip してよいパスを確認する
+
+対象のファイルをテストやビルドが読んでいないことを、repo ごとに `git grep` で確認してください。
+標準の雛形は下の例の `skip-globs` です。**`docs/**`、`**/*.md`、`README.md`、`LICENSE*` は雛形に入れません**
+（テストやビルドが読む repo があるため、入れる場合は repo ごとに確認します）。
+
+### 2. ワークフローに追加する
+
+```yaml
+steps:
+  - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+    with:
+      fetch-depth: 2
+      persist-credentials: false
+
+  - name: Detect changed paths
+    id: paths
+    uses: Fandhe-AI/actions/changed-paths@latest
+    with:
+      skip-globs: |
+        .agents/**
+        .claude/**
+        skills-lock.json
+        CLAUDE.md
+        AGENTS.md
+      always-run-globs: |
+        .claude/hooks/**
+        .claude/settings*.json
+
+  - name: Test
+    if: steps.paths.outputs.run != 'false'
+    run: cargo test --workspace
+```
+
+消費側は必ず **`!= 'false'`** で判定してください（`== 'true'` だと、出力が欠けたときに skip されます）。
+
+## Inputs
+
+| 名前 | 必須 | デフォルト | 説明 |
+|---|---|---|---|
+| `skip-globs` | Yes | - | 改行区切りの glob。変更ファイルがすべて一致したときだけ `run=false` にする |
+| `always-run-globs` | No | （空） | 改行区切りの glob。1 件でも一致すれば全体実行にする（`skip-globs` より優先） |
+
+glob の書式:
+
+| 記法 | 意味 |
+|---|---|
+| `*` | `/` を除く 0 文字以上 |
+| `?` | `/` を除く 1 文字 |
+| `**` | セグメント全体でのみ使える。途中と先頭は 0 階層以上、末尾は 1 階層以上 |
+| `#` で始まる行・空行 | 無視する |
+
+使える文字は ASCII の英数字と `. _ / + @ - * ?` です。次の glob は不正として全体実行にします:
+`/` 始まり・`/` 終わり、`//`、`.` / `..` のセグメント、`!`、`[]`、`{}`、セグメントの一部に使った `**`、
+`**` 単独や `*/*`、`**/*.*` のように固定の英数字か `_` を 1 文字も含まないもの。
+`**/*e*` のように形式は正しくても広く一致する glob は検出できないので、呼び出し側で範囲を確認してください。
+
+`always-run-globs` と組み込みの常時実行は大文字小文字を区別せず、`skip-globs` は区別します。
+
+## Outputs
+
+| 名前 | 説明 |
+|---|---|
+| `run` | `true` / `false`。`false` は変更がすべて skip 対象のときだけ |
+| `reason` | 判定の理由（下表の固定の語彙。ファイル名を含まない） |
+| `code-files` | `reason` が `non-skip-path` のときだけ、skip 対象外のパス（削除されたパスを含む）を 1 行 1 件で書いたファイルのパス（`RUNNER_TEMP` 配下）。それ以外は空。`run=true` で空のときは、変更範囲を絞らず全体を実行する |
+
+| `reason` | `run` | 意味 |
+|---|---|---|
+| `all-skip` | `false` | 変更がすべて skip 対象 |
+| `non-skip-path` | `true` | skip 対象外の変更がある |
+| `always-run-path` | `true` | `.github/**`、`.gitmodules`、`always-run-globs` に一致 |
+| `type-change` | `true` | ファイルの種別が変わった（通常ファイルと symlink など） |
+| `symlink-change` | `true` | symlink の追加・変更・削除 |
+| `gitlink-change` | `true` | submodule の追加・削除 |
+| `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
+| `no-changes` | `true` | 差分が 0 件 |
+| `not-pull-request` | `true` | `pull_request` 以外のイベント |
+| `unverified-diff` | `true` | HEAD がテストマージコミットだと確認できない |
+| `invalid-glob` | `true` | glob が不正、または `skip-globs` が空 |
+| `diff-failed` | `true` | 差分の取得または解析に失敗 |
+| `list-write-failed` | `true` | `RUNNER_TEMP` が使えない、または一覧ファイルを書けない |
+
+## 参照バージョン（`@latest`）
+
+`Fandhe-AI/actions` は可変タグ `@latest` で参照する。`latest` は main への push ごとに
+`.github/workflows/move-latest-tag.yml` が付け替えるため、呼び出し側で参照を更新する作業は不要である。
+第三者の action（`actions/checkout` 等）は従来どおりコミット SHA で固定する。
+
+## 注意事項
+
+- **必須 check の workflow に `on.paths` を付けない**: workflow ごと skip されると context が
+  報告されず、PR がマージ不能になります。この action で step を skip してください
+- **`if` を付けない step**: 秘密情報の検査、shell の検査、依存の監査、必須の check-run を発行する
+  step には付けません。重い処理と同じ step にある場合は、先に分割してください
+- **準備の step を skip するとき**: それを使う step もすべて skip してください
+- **`continue-on-error` を付けない**: この action の失敗（`GITHUB_OUTPUT` に書けない場合など）は
+  job の失敗として扱います
+- **改名は新旧両方を評価する**: コードを skip 対象へ移す PR は全体実行になります
+- **submodule**: 既存 gitlink の参照先の更新は、そのパスが `skip-globs` に一致すれば skip できます。
+  追加・削除は常に全体実行です
+- **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
+  常に全体実行なので、main では全検査が動きます。`reason` は最初に該当したファイルで決まるため、
+  複数に該当する PR では並び順に左右されます（`run` は変わりません）
+- **PR の向き先を限定する**: `on.pull_request.branches` を保護ブランチに絞ってください。
+  別のブランチ向けに `all-skip` になった head を保護ブランチへ付け替えると、既定の `types` では再実行されません
+- **symlink の実体**: 既存の symlink の実体だけを変える PR は、実体のパスで判定します。
+  常時実行にしたいパスが symlink なら、`always-run-globs` に実体のパスも書いてください
+- **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
+  コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
+  一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）
+- **信頼境界**: `pull_request` の workflow と glob は PR のマージ結果から読まれるため、この action は
+  うっかり skip する事故を防ぐものです。push できる主体による書き換えは防げません。必須 check を
+  書き換えから守るには、ruleset の required workflows などを併用してください。
+  同じ job の前の step は信頼する前提です。`$GITHUB_ENV`・`$GITHUB_PATH`（`BASH_ENV` や `PATH`）を変えられる
+  step の後では判定を偽装できるので、**この action は checkout の直後、PR のコードを実行する前に置いてください**
