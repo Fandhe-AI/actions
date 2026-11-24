@@ -184,8 +184,8 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
 - **組み込みの常時実行**: `.github/**`（workflow）と、blob が同じでも他のファイルの取り出し方を変える
   git の設定ファイル（`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）は、`skip-globs` に書いても
   常に全体実行です
-- **submodule**: 既存 gitlink の参照先の更新は、そのパスが `skip-globs` に一致すれば skip できます。
-  追加・削除は常に全体実行です
+- **submodule**: 既存 gitlink の参照先の更新は、中身ごと `skip-globs` で覆う（`docs/spec/**` の形）ときだけ
+  skip できます（下の「submodule の参照の更新」）。追加・削除は常に全体実行です
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
   常に全体実行なので、main では全検査が動きます。PR 以外のイベントは入力の検証より先に
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
@@ -220,7 +220,9 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
 
   skip 対象のパスのリンクは、指し先が skip 対象外ならその変更が実体のパスで実行されるので、別名にはなりません。
   コードの場所にあるリンク（crate ごとの `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを
-  確かめたうえで、そのリンクのパスを `skip-globs` に足してください
+  確かめたうえで、そのリンクのパスを `skip-globs` に足してください。Windows で `core.symlinks=false` の場合、
+  リンクは指し先のパスを書いた通常ファイルとして取り出されるので、ファイルを指すリンクとして判定します
+  （その環境では、リンクのパスから指し先の内容は読めません）
 - **submodule の参照の更新**: 更新前の commit は取得されていないことが多く、中身の変更を比べられません。そのため、
   submodule のパスとその中身のすべてが `skip-globs` に含まれ（`docs/spec/**` のように末尾が `/**` の glob で
   覆う。`docs/spec` だけの glob では覆えません）、中身に `always-run-globs` の一致がありえないときだけ skip し、
