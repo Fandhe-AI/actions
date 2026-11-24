@@ -29,9 +29,10 @@ name: GitHub Pages deploy (reusable)
 #   "Multiple artifacts named" で失敗するため。入力の artifact-name を接頭辞にし run_id・
 #   run_attempt を含めるので入力の成果物名とは異なり、再実行では別名の成果物を作るので重複しない
 #   （同じ artifact-name で Pages artifact を作る呼び出しは同一 attempt に 1 つ前提）。
-# - upload 直後に成果物が一覧へ現れず失敗する事象（上流 actions/deploy-pages#451。一覧への
-#   反映遅れと推定）に備え、デプロイ作成前とみなせる失敗は待機を挟んで同じ成果物名のまま再試行
-#   する（最大 3 回）。防げるかは未実証。それ以外の失敗は再試行しない（詳細は pages-deploy/README.md）
+# - upload 直後に成果物が一覧へ現れず Deploy が失敗する事象（上流 actions/deploy-pages#451。
+#   一覧への反映遅れと推定）に備え、Deploy の前に download-artifact で成果物の存在を確認し、
+#   取得できるまで待つ（最大 3 回）。確認後でも deploy-pages が見つけられなければ失敗する
+#   （詳細は pages-deploy/README.md）
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
 #   `uses:` ジョブにも同じ 2 権限の付与が必要（README のセットアップ例参照）
@@ -85,7 +86,7 @@ jobs:
       id-token: write # OIDC によるデプロイ元検証に必要
     environment:
       name: github-pages
-      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       # 呼び出し側 build ジョブがアップロードした dist（汎用 artifact）を取得する。
       # 展開先は self-hosted runner の永続 workspace を汚さないよう $RUNNER_TEMP 配下
@@ -141,58 +142,54 @@ jobs:
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
 
-      # Deploy は最大 3 回。deploy-pages は失敗理由を出力しないため「成果物が一覧に無い」だけは
-      # 選別できない。固定中の v5.0.0 は page_url をデプロイ作成後・完了待ちの前に出力するので、
-      # page_url が空の失敗は作成前とみなして再試行する（SHA 更新時に要再確認）。ただし作成 API の
-      # 応答を失った・応答に page_url が無い場合も空になり、作成済みの可能性は残る。
-      # 判定は outcome で行う（conclusion は continue-on-error により success になる）。
-      # 待機は合計 80 秒。success() によりキャンセル・ジョブの timeout 後は再試行しない
-      - name: Deploy
-        id: deploy1
+      # upload 直後に成果物が一覧へ現れないことがあるため、Deploy の前に取得できるまで待つ
+      # （最大 3 回、待機は計 80 秒）。再試行は副作用のない取得だけに限り、デプロイ作成は 1 回だけ。
+      # 判定は outcome で行う（conclusion は continue-on-error により success になる）。success() に
+      # よりキャンセル・ジョブの timeout 後は進まない。3 回目は continue-on-error を付けず、
+      # 失敗ならジョブを失敗させる（fail-closed）。github-token を渡さないので actions: read は不要
+      - name: Check Pages artifact
+        id: check1
         continue-on-error: true
-        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pages-artifact-check
 
-      - name: Wait before deploy attempt 2
-        if: success() && steps.deploy1.outcome == 'failure' && steps.deploy1.outputs.page_url == ''
+      - name: Wait before check attempt 2
+        if: success() && steps.check1.outcome == 'failure'
         shell: bash
         run: |
           set -euo pipefail
-          echo "::notice::デプロイ作成前に失敗したため 20 秒待って再試行します（1/3 回目が失敗）"
+          echo "::notice::Pages 成果物を取得できないため 20 秒待って再確認します（1/3 回目が失敗）"
           sleep 20
 
-      - name: Deploy (attempt 2)
-        id: deploy2
-        if: success() && steps.deploy1.outcome == 'failure' && steps.deploy1.outputs.page_url == ''
+      - name: Check Pages artifact (attempt 2)
+        id: check2
+        if: success() && steps.check1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pages-artifact-check-2
 
-      - name: Wait before deploy attempt 3
-        if: success() && steps.deploy2.outcome == 'failure' && steps.deploy2.outputs.page_url == ''
+      - name: Wait before check attempt 3
+        if: success() && steps.check2.outcome == 'failure'
         shell: bash
         run: |
           set -euo pipefail
-          echo "::notice::デプロイ作成前に失敗したため 60 秒待って再試行します（2/3 回目が失敗）"
+          echo "::notice::Pages 成果物を取得できないため 60 秒待って再確認します（2/3 回目が失敗）"
           sleep 60
 
-      - name: Deploy (attempt 3)
-        id: deploy3
-        if: success() && steps.deploy2.outcome == 'failure' && steps.deploy2.outputs.page_url == ''
+      - name: Check Pages artifact (attempt 3)
+        id: check3
+        if: success() && steps.check2.outcome == 'failure'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pages-artifact-check-3
+
+      - name: Deploy
+        id: deployment
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
         with:
           artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
-
-      # 再試行しない失敗（page_url が非空の失敗）は continue-on-error で隠れるため、成功した試行が
-      # 1 つも無ければここでジョブを失敗させる（fail-closed）
-      - name: Verify deployment result
-        if: >-
-          success() && steps.deploy1.outcome != 'success' &&
-          steps.deploy2.outcome != 'success' && steps.deploy3.outcome != 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "::error::Pages のデプロイに失敗しました（直前の Deploy ステップのログを確認してください）"
-          exit 1

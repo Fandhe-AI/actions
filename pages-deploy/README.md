@@ -116,8 +116,8 @@ jobs:
 
 本 workflow が内部で使う外部 action（`download-artifact` / `upload-pages-artifact` /
 `deploy-pages`）の SHA を更新する場合は、タグの実コミット SHA を API で解決して使う
-（値をでっち上げない）。`deploy-pages` を更新する場合は、`page_url` がデプロイ作成後・完了待ちの前に
-出力されること（再試行の判定の前提）も再確認する:
+（値をでっち上げない）。`download-artifact` / `deploy-pages` を更新する場合は、両 action の成果物の
+検索経路（run 内の `ListArtifacts` を使い `actions: read` を要しないこと）も再確認する:
 
 ```bash
 # 例: actions/deploy-pages の v5.0.0 タグのコミット SHA を解決
@@ -135,30 +135,21 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   `Multiple artifacts named "github-pages"` で失敗する。run ごと・attempt ごとに別名にすることで、
   再実行でも重複せず、入力の成果物名とも異なる。前提として、同じ `artifact-name` で Pages artifact を
   作る呼び出しは同一 attempt に 1 つだけとする
-- **成果物が見つからない一時的な失敗と再試行**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
+- **成果物が見つからない一時的な失敗と存在確認**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
   一覧に成果物が含まれず `No artifacts named ...` で失敗することがある（上流 `actions/deploy-pages#451`。
-  GitHub 側の一覧への反映遅れと推定しているが未確認）。本 workflow は、デプロイ作成前とみなせる失敗を
-  同じ成果物名のまま 20 秒・60 秒の待機を挟んで再試行する（初回を含め最大 3 回）。この再試行で
-  上記の失敗を防げるかは未実証。3 回とも失敗した場合はジョブが失敗する。失敗ジョブの再実行
-  （Re-run failed jobs）は別名の成果物を作り直すため再試行の手段になるが、再実行でも同じ失敗が
-  続いた例がある
-  - 再試行の対象: `deploy-pages` は失敗理由を出力しないため、成果物不在の失敗だけは選別できない。
-    固定中の v5.0.0 が `page_url` をデプロイ作成後（完了待ちの前）に出力することを利用し、`page_url` が
-    空の失敗は作成前とみなして再試行する（作成済みの可能性は残る。下記「二重作成の可能性」）
-  - 待っても直らない失敗: 403（`pages: write` 不足）・404（Pages 未有効化）・400・`id-token: write` 不足・
-    成果物名の重複なども作成前の失敗として再試行されるため、失敗の確定が 80 秒余り遅れる
-  - 再試行しない失敗: `page_url` の出力後の失敗（完了待ちのタイムアウト、状態取得エラーの超過、Pages 側の
-    失敗）。再試行せずジョブが失敗する
-  - 二重作成の可能性: 作成 API の応答が失われた場合（通信エラー・5xx 等）や応答に `page_url` が無い場合は、
-    作成済みでも `page_url` が空になり、失敗すれば再試行する。成果物と `pages_build_version`（`GITHUB_SHA`）は
-    同じで、同じ内容の再デプロイの要求になる。GitHub 側が 2 回目の要求をどう扱うかは未確認で、4xx で
-    拒否されれば 1 回目が実際には配信済みでもジョブが失敗し得る。応答が失われた場合、1 回目の
-    デプロイは取り消されない
-  - 再試行で成功したジョブにも、失敗した試行のエラー注釈は残る
-  - `timeout-minutes` は待機（計 80 秒）と再試行を含むジョブ全体に効く。既定の 10 分は `deploy-pages` の
-    完了待ちの上限（`timeout` 既定 600000 ms = 10 分、デプロイ作成から起算）と同じ長さで余裕がなく、
-    再試行した場合に完了待ちへ使えるのは 10 分から待機などを除いた残りになる。完了待ちが長引くサイトでは
-    `timeout-minutes` を大きくする。ジョブの timeout・キャンセル後は再試行しない
+  原因は GitHub 側の一覧への反映遅れと推定しているが未確認）。本 workflow は `deploy-pages` の前に
+  `download-artifact` で Pages artifact を取得して存在を確認し、取得できなければ 20 秒・60 秒待って
+  再確認する（初回を含め最大 3 回。3 回とも失敗ならデプロイを作らずジョブが失敗する）。再試行は
+  副作用のない取得だけで、デプロイの作成は 1 回だけ行う
+  - 限界: 確認と `deploy-pages` は同じ API（`ListArtifacts`）を使うが、確認は名前の絞り込み
+    （`nameFilter`）付き、`deploy-pages` は全件取得のため、同じ応答になる保証はない。確認後に
+    `deploy-pages` が成果物を見つけられなければ従来どおり失敗する。防げるかは未実証
+  - 費用: 正常時でも Pages artifact を 1 回余分に取得する（時間と runner の一時領域を使う）
+  - 権限: `github-token` を渡さず run 内の成果物を取得するため、`actions: read` は不要
+  - 取得の失敗は理由によらず再確認する。再確認で成功したジョブにも、失敗した確認のエラー注釈は残る
+  - `timeout-minutes` は待機（計 80 秒）を含むジョブ全体に効く。ジョブの timeout・キャンセル後は再確認しない
+  - 失敗した場合は失敗ジョブの再実行（Re-run failed jobs）で別名の成果物を作り直せるが、再実行でも
+    同じ失敗が続いた例がある
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
