@@ -106,7 +106,7 @@ jobs:
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
 | `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
 | `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
-| `timeout-minutes` | - | `10` | deploy ジョブの timeout（分） |
+| `timeout-minutes` | - | `15` | deploy ジョブの timeout（分）。15 未満では Deploy 前の成果物の存在確認を行わない |
 
 ## 参照バージョン（`@latest`）
 
@@ -148,7 +148,8 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
     `latest: true` だけが `deploy-pages` と異なる。取得の失敗も「確認できない」として扱う
   - 限界: 読み出しのたびに同じ結果になる保証はない。待機で防げるかは未実証
   - 時間: 最悪の追加時間は約 3 分 20 秒（待機 80 秒 + 取得の上限 1 分 × 2）。ジョブ全体の
-    `timeout-minutes`（既定 10 分）に含まれるため、短くしている場合は余裕を見込む
+    `timeout-minutes`（既定 15 分）に含まれる。Deploy の時間を残すため、15 未満を渡した呼び出しでは
+    確認と待機を行わない（従来と同じ動作）
   - 費用: 正常時でも Pages artifact を 1 回余分に取得する（zip のまま保存し展開しない）。確認用のファイルは
     runner の一時領域（`runner.temp`）に残り、削除は runner の清掃に任せる
   - 権限: `github-token` を渡さず run 内の成果物を取得するため、`actions: read` は不要

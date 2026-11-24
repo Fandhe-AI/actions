@@ -68,10 +68,10 @@ on:
         required: false
         default: self-hosted
       timeout-minutes:
-        description: deploy ジョブの timeout（分）
+        description: deploy ジョブの timeout（分）。15 未満では Deploy 前の成果物の存在確認を行わない
         type: number
         required: false
-        default: 10
+        default: 15
 
 jobs:
   deploy:
@@ -145,9 +145,11 @@ jobs:
       # 待つかどうかの判断だけに使う存在確認。失敗してもジョブを失敗させず、成否は 1 回だけの Deploy が
       # 決める。artifact-ids 指定は deploy-pages と同じく絞り込みなしの一覧を読み、ID が無ければ失敗する
       # （同名を最新 1 件に畳む latest: true だけが異なる。SHA 更新時は検索経路を再確認）。
-      # キャンセル・ジョブの timeout 後は success() により進まない
+      # キャンセル・ジョブの timeout 後は success() により進まない。確認と待機は最長約 3 分 20 秒かかる
+      # ため、Deploy の時間を残せるよう timeout-minutes が 15 未満の呼び出しでは行わない（従来と同じ動作）
       - name: Check Pages artifact (attempt 1)
         id: check1
+        if: success() && inputs.timeout-minutes >= 15
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
