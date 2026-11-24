@@ -153,16 +153,16 @@ is_safe_path() {
 }
 
 # git status を比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）なしで実行する。
-# 実行ビットは、それを持たない Windows 以外で必ず比べる。警告（stderr の hint: 以外の行）は
-# 確かめられなかったものとして扱い、差分があれば dirty-worktree にする
+# 実行ビットは Windows 以外で必ず比べ、それを持たない Windows では既存の設定によらず比べない。
+# 警告（stderr の hint: 以外の行）は確かめられなかったものとして扱い、差分があれば dirty-worktree にする
 strict_status() {
-  local dir=$1 warn=0 filemode=()
+  local dir=$1 warn=0 filemode
   case "$(uname -s 2> /dev/null)" in
-    MINGW* | MSYS* | CYGWIN*) ;;
+    MINGW* | MSYS* | CYGWIN*) filemode=(-c core.fileMode=false) ;;
     *) filemode=(-c core.fileMode=true) ;;
   esac
   git -C "${dir}" --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false \
-    -c core.safecrlf=false -c advice.graftFileDeprecated=false ${filemode[@]+"${filemode[@]}"} \
+    -c core.safecrlf=false -c advice.graftFileDeprecated=false "${filemode[@]}" \
     status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none \
     > "${tree_file}" 2> "${fold_file}" || finish true diff-failed
   grep -qv '^hint:' "${fold_file}" || warn=$?

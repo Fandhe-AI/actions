@@ -155,6 +155,16 @@ glob の書式:
 `.github/workflows/move-latest-tag.yml` が付け替えるため、呼び出し側で参照を更新する作業は不要である。
 第三者の action（`actions/checkout` 等）は従来どおりコミット SHA で固定する。
 
+## テスト
+
+判定は `changed-paths/tests/test.sh` で、実際の git 履歴を使った一時リポジトリに対して検査します。
+`changed-paths/` を変更した PR と main への push では、`.github/workflows/changed-paths-test.yml` が
+ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行します。手元では次のように実行します。
+
+```bash
+bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-paths.sh
+```
+
 ## 注意事項
 
 - **必須 check の workflow に `on.paths` を付けない**: workflow ごと skip されると context が
