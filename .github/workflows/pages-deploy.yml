@@ -30,8 +30,8 @@ name: GitHub Pages deploy (reusable)
 #   run_attempt を含めるので入力の成果物名とは異なり、再実行では別名の成果物を作るので重複しない
 #   （同じ artifact-name で Pages artifact を作る呼び出しは同一 attempt に 1 つ前提）。
 # - upload 直後に成果物が一覧へ現れず失敗する事象（上流 actions/deploy-pages#451。一覧への
-#   反映遅れと推定）に備え、デプロイ作成前の失敗は待機を挟んで同じ成果物名のまま再試行する
-#   （最大 3 回）。防げるかは未実証。作成後の失敗は再試行しない（詳細は pages-deploy/README.md）
+#   反映遅れと推定）に備え、デプロイ作成前とみなせる失敗は待機を挟んで同じ成果物名のまま再試行
+#   する（最大 3 回）。防げるかは未実証。それ以外の失敗は再試行しない（詳細は pages-deploy/README.md）
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
 #   `uses:` ジョブにも同じ 2 権限の付与が必要（README のセットアップ例参照）
@@ -143,7 +143,8 @@ jobs:
 
       # Deploy は最大 3 回。deploy-pages は失敗理由を出力しないため「成果物が一覧に無い」だけは
       # 選別できない。固定中の v5.0.0 は page_url をデプロイ作成後・完了待ちの前に出力するので、
-      # page_url が空 = 作成前の失敗とみなし、その場合だけ再試行する（SHA 更新時に要再確認）。
+      # page_url が空の失敗は作成前とみなして再試行する（SHA 更新時に要再確認）。ただし作成 API の
+      # 応答を失った・応答に page_url が無い場合も空になり、作成済みの可能性は残る。
       # 判定は outcome で行う（conclusion は continue-on-error により success になる）。
       # 待機は合計 80 秒。success() によりキャンセル・ジョブの timeout 後は再試行しない
       - name: Deploy
@@ -184,7 +185,7 @@ jobs:
         with:
           artifact_name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # 再試行しない失敗（作成後の失敗）は continue-on-error で隠れるため、成功した試行が
+      # 再試行しない失敗（page_url が非空の失敗）は continue-on-error で隠れるため、成功した試行が
       # 1 つも無ければここでジョブを失敗させる（fail-closed）
       - name: Verify deployment result
         if: >-
