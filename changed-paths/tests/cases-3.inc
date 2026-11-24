@@ -185,7 +185,8 @@ TEST_PATH=$PATH
 sub_repo() {
   new_repo; SUBSRC=$ROOT/subsrc$n
   "$REAL_GIT" init -q -b main "$SUBSRC"
-  (cd "$SUBSRC" && echo one > lib.rs && echo two > b.rs && git add -A && git commit -qm s) || exit 2
+  (cd "$SUBSRC" && echo one > lib.rs && echo two > b.rs && { [ "${1:-}" != link ] || ln -s lib.rs alias.rs; } &&
+    git add -A && git commit -qm s) || exit 2
   git -c protocol.file.allow=always submodule add -q "$SUBSRC" vendor/sub > /dev/null 2>&1 || exit 2
   git commit -qm base2; BASE=$(git rev-parse HEAD)
   echo x >> .claude/a.md; commit_merge
@@ -205,3 +206,25 @@ check "submodule 内の未追跡ファイル" true dirty-worktree ""
 sub_repo; fake_cmd read-tree 'ls -a "${GIT_INDEX_FILE%/*}" > "$RUNNER_TEMP/idx.ls"; case "$GIT_INDEX_FILE" in */index.[0-9]*) ;; *) exit 9 ;; esac'
 check "一時インデックスは専用ディレクトリの中に作る" false all-skip ""
 TEST_PATH=$PATH
+
+# --- 既存のシンボリックリンクによる別名（codex 14 回目 P1）。指し先は解決せず、skip 対象で常時実行でない
+# パス以外のリンクがツリーにあれば全体実行
+link_repo() { # リンクのパス 指し先
+  new_repo; mkdir -p "$(dirname -- "$1")"; ln -s "$2" "$1"; git add -A; git commit -qm link; BASE=$(git rev-parse HEAD)
+}
+link_repo src/config.rs ../.claude/a.md; echo x >> .claude/a.md; commit_merge
+check "skip 対象を指すコードのパスのリンク" true symlink-in-tree ""
+link_repo src/config.rs ../.claude/a.md; echo x >> .claude/a.md; echo x >> src/a.rs; commit_merge
+check "リンクがあればコード変更でも一覧は出さない" true symlink-in-tree ""
+link_repo src/other.rs a.rs; echo x >> .claude/a.md; commit_merge
+check "指し先を問わずコードのパスのリンクは全体実行" true symlink-in-tree ""
+link_repo .claude/link.md ../.agents/s/b.md; echo x >> .agents/s/b.md; commit_merge
+check "skip 対象のパスのリンク（対照）" false all-skip ""
+link_repo .claude/hooks/l.sh ../../.agents/s/b.md; echo x >> .agents/s/b.md; commit_merge
+check "常時実行のパスのリンク" true symlink-in-tree ""
+link_repo src/config.rs ../.claude/a.md; git rm -q src/config.rs; echo x >> .claude/a.md; commit_merge
+check "base にだけあるリンク（PR で削除）" true symlink-change ""
+sub_repo link
+check "初期化済みの submodule の中のリンク" true symlink-in-tree ""
+sub_repo link; SKIP=$DEFAULT_SKIP$'\nvendor/**'
+check "submodule ごと skip 対象ならリンクも skip 対象（対照）" false all-skip ""

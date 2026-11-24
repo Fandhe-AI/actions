@@ -182,13 +182,43 @@ dir_is_empty() {
   [ "${n}" = 0 ]
 }
 
+# シンボリックリンクは指し先を解決しない。差分には実体のパスしか出ないので、skip 対象外（または常時実行）の
+# パスにあるリンクの指し先が skip 対象なら、実体の変更が skip されたままビルドの読む内容が変わる。
+# そのため、skip 対象で常時実行でないパスのリンクだけを許し、それ以外が 1 つでもあれば全体実行にする
+# （skip 対象のリンクの指し先が skip 対象外なら、その変更は実体のパスで元々実行される）
+link_is_safe() {
+  matches_any "$1" "${skip_res[@]}" && ! is_protected "$1"
+}
+
+# 初期化済みの submodule の commit のツリーにあるリンクを、親から見たパス（prefix 付き）で確かめる
+check_sub_links() {
+  local dir=$1 commit=$2 prefix=$3 rec ended=0
+  git -C "${dir}" ls-tree -r --full-tree -z "${commit}" > "${tree_file}" 2> /dev/null || finish true diff-failed
+  printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
+  exec 4< "${tree_file}" || finish true diff-failed
+  while IFS= read -r -d '' rec; do
+    [ "${ended}" = 0 ] || finish true diff-failed
+    if [ "${rec}" = "${END_MARK}" ]; then
+      ended=1
+      continue
+    fi
+    [[ "${rec}" == *$'\t'* ]] || finish true diff-failed
+    [ "${rec%% *}" = "${SYMLINK}" ] || continue
+    link_is_safe "${prefix}${rec#*$'\t'}" || finish true symlink-in-tree
+  done <&4
+  exec 4<&- || finish true diff-failed
+  [ "${ended}" = 1 ] || finish true diff-failed
+}
+
 # 作業ツリーとインデックスが head と一致するか確かめる。判定は commit 間の差分なので、再利用した
 # checkout に残った変更（staged・未 commit・ignore されていない未追跡）や、作業ツリーとの比較を
 # 止めるインデックスの印（assume-unchanged・skip-worktree）があれば、テストが見る内容と判定が
 # ずれる。いずれも run=false と code-files の前提にする（ignore されたファイルは対象外）。
 # 1 つのリポジトリ（作業ツリーのルートか submodule）を commit と照合し、初期化済みの submodule へ再帰する
 check_repo() {
-  local dir=$1 commit=$2 flags rc=0 rec path sha ended=0 i=0 subs=()
+  local dir=$1 commit=$2 prefix=$3 flags rc=0 rec path sha ended=0 i=0 subs=()
+  # submodule のツリーは親の ls-tree に出ないので、リンクはここで親から見たパスで確かめる
+  [ -z "${prefix}" ] || check_sub_links "${dir}" "${commit}" "${prefix}"
   strict_status "${dir}"
   # ls-files は cwd の配下だけを出すので、:/ でリポジトリ全体を指定する
   flags=$(git -C "${dir}" ls-files -v -- ':/' 2> /dev/null) || finish true diff-failed
@@ -214,7 +244,7 @@ check_repo() {
     sha=${rec#* }
     sha=${sha%% *}
     if [ -e "${path}/.git" ]; then
-      subs+=("${path}" "${sha}")
+      subs+=("${path}" "${sha}" "${prefix}${rec#*$'\t'}/")
     elif [ -d "${path}" ] && ! [ -L "${path}" ]; then
       dir_is_empty "${path}" || finish true dirty-worktree
     elif [ -e "${path}" ] || [ -L "${path}" ]; then
@@ -233,8 +263,8 @@ check_repo() {
   strict_status "${dir}"
   unset GIT_INDEX_FILE
   while [ "${i}" -lt "${#subs[@]}" ]; do
-    check_repo "${subs[i]}" "${subs[i + 1]}"
-    i=$((i + 2))
+    check_repo "${subs[i]}" "${subs[i + 1]}" "${subs[i + 2]}"
+    i=$((i + 3))
   done
 }
 
@@ -242,16 +272,17 @@ check_worktree() {
   local cdup
   cdup=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
   index_dir=$(mktemp -d "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
-  check_repo "${cdup:-.}" "${head}"
+  check_repo "${cdup:-.}" "${head}" ""
 }
 
 # base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
 # 差分に出ないパスとの衝突（skip 対象のパスと大文字小文字だけ違うコードのパスなど）は差分だけでは
 # 見えないため、ツリー全体のエントリ（ディレクトリを含む）が安全なパスで、ASCII の大文字小文字の
 # 畳み込みで重複しないことを run=false と code-files の前提にする。削除で衝突が消える場合もあるので、
-# 変更前（base）と変更後（head）の両方を確かめる
+# 変更前（base）と変更後（head）の両方を確かめる。
+# あわせて、ツリーのシンボリックリンクがすべて link_is_safe を満たすことも前提にする
 check_tree() {
-  local commit=$1 entry ended=0 dups
+  local commit=$1 entry path ended=0 dups
   # 一時ファイルは 1 回だけ作り、2 回目は上書きして使う（後片付けの対象を増やさない）
   if [ -z "${tree_file}" ]; then
     tree_file=$(mktemp "${temp_dir%/}/changed-paths-tree.XXXXXX") || finish true diff-failed
@@ -259,7 +290,7 @@ check_tree() {
   if [ -z "${fold_file}" ]; then
     fold_file=$(mktemp "${temp_dir%/}/changed-paths-fold.XXXXXX") || finish true diff-failed
   fi
-  git ls-tree -r -t --full-tree --name-only -z "${commit}" > "${tree_file}" 2> /dev/null || finish true diff-failed
+  git ls-tree -r -t --full-tree -z "${commit}" > "${tree_file}" 2> /dev/null || finish true diff-failed
   printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
   # 一覧はエントリごとに開き直さず、fd 3 で 1 回だけ開いて書く
   exec 3> "${fold_file}" || finish true diff-failed
@@ -271,8 +302,14 @@ check_tree() {
       ended=1
       continue
     fi
-    is_safe_path "${entry}" || finish true unsafe-tree
-    printf '%s\n' "${entry}" >&3 || finish true diff-failed
+    # 形式は「mode 種別 object<TAB>パス」
+    [[ "${entry}" == *$'\t'* ]] || finish true diff-failed
+    path=${entry#*$'\t'}
+    is_safe_path "${path}" || finish true unsafe-tree
+    if [ "${entry%% *}" = "${SYMLINK}" ]; then
+      link_is_safe "${path}" || finish true symlink-in-tree
+    fi
+    printf '%s\n' "${path}" >&3 || finish true diff-failed
   done <&4
   exec 4<&- || finish true diff-failed
   exec 3>&- || finish true diff-failed

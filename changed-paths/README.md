@@ -141,6 +141,7 @@ glob の書式:
 | `gitlink-change` | `true` | submodule の追加・削除 |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
 | `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
+| `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、`skip-globs` に一致しないか常時実行のパスのシンボリックリンクがある（注意事項の「シンボリックリンク」を参照） |
 | `dirty-worktree` | `true` | 作業ツリーかインデックスが `HEAD` と一致しない（前提条件を参照） |
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
@@ -188,7 +189,7 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
   `reason` は、全体実行を即決する条件（`unsafe-path`・`always-run-path`・`type-change`・`symlink-change`・
   `gitlink-change`、途中の `diff-failed`・`list-write-failed`）のうち差分の並び順で最初に見つかったものになり、
-  いずれも `run=true` です。差分を最後まで読み切った後に base と head のツリー全体（`unsafe-tree`）と作業ツリー（`dirty-worktree`）を確かめ、
+  いずれも `run=true` です。差分を最後まで読み切った後に base と head のツリー全体（`unsafe-tree`・`symlink-in-tree`）と作業ツリー（`dirty-worktree`）を確かめ、
   それも通ったときだけ `non-skip-path`（このときだけ `code-files` が入ります）か `all-skip` を返します。
   許可していない文字（日本語名や `~ ( ) [ ] # = ,` など）を含むパスや、`.` か空白で終わるセグメントが
   ツリーに 1 つでもある repo では常に `unsafe-tree` になり、skip は効きません
@@ -206,8 +207,13 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   最新の base への追従（strict）を必須にするか、merge queue を使ってください。merge queue を使うときは
   workflow の `on` に `merge_group:` を足してください（無いと queue 上の check が報告されず止まります。
   `merge_group` では常に全体実行です）。どちらも使わない場合は、マージ後の main の全体実行で検出する前提になります
-- **symlink の実体**: 既存の symlink の実体だけを変える PR は、実体のパスで判定します。
-  常時実行にしたいパスが symlink なら、`always-run-globs` に実体のパスも書いてください
+- **シンボリックリンク**: 差分には実体のパスしか出ないので、既存のリンクの実体だけを変える PR は、リンクの
+  パスから見える内容が変わっても実体のパスで判定されます。そのため、リンクの指し先は解決せず、`skip-globs` に
+  一致し、かつ常時実行でないパスにあるリンクだけを許します。それ以外のパスにリンクが 1 本でもあれば、差分に
+  かかわらず `symlink-in-tree`（全体実行・一覧は空）です。skip 対象のパスのリンクは、指し先が skip 対象外なら
+  その変更が実体のパスで実行されるので、別名にはなりません。コードの場所にあるリンク（crate ごとの
+  `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを確かめたうえで、そのリンクのパスを
+  `skip-globs` に足してください
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
   コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
   一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）
@@ -224,5 +230,7 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   ブランチ名・SHA・PR のタイトルや本文・ラベル）。commit lint・changelog・バージョンの埋め込みのように
   これらを読む step には `if` を付けないでください。(5) git が未変更とみなす書き換え。作業ツリーの一致は、
   git が比べる内容（改行の正規化や clean フィルタを適用した後）で判定します。checkout の後に追跡ファイルを、
-  正規化すると同じになる形（CRLF への変換など）に書き換えたものは見ません。永続するセルフホストランナーでは、
+  正規化すると同じになる形（CRLF への変換など）に書き換えたものは見ません。(6) この action より後の step が
+  変える内容（`git submodule update --init` で後から初期化した submodule の中身など）。submodule を使う repo は
+  `actions/checkout` の `submodules:` で、この action より前に初期化してください。永続するセルフホストランナーでは、
   (1)〜(3) と (5) をジョブ間で残さない運用にしてください

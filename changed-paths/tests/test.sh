@@ -81,10 +81,13 @@ check() { # name run reason [期待する code-files の中身（改行区切り
   local name=$1 want_run=$2 want_reason=$3 ok=1 got
   run_sut
   [ "$RC" = 0 ] && [ "$RUN" = "$want_run" ] && [ "$REASON" = "$want_reason" ] || ok=0
-  if [ "$#" -ge 4 ]; then
-    if [ -n "$FILES" ] && [ -f "$FILES" ]; then got=$(sort "$FILES"); else got=""; fi
-    [ "$got" = "$4" ] || ok=0
-  elif [ "$want_reason" != "non-skip-path" ] && [ -n "$FILES" ]; then
+  # 一覧を返すのは non-skip-path だけ。それ以外は出力値そのものが空であることを確かめる（存在しない
+  # ファイルや空のファイルを指していても、中身の比較だけでは空の一覧と区別できない）
+  if [ "$want_reason" = "non-skip-path" ]; then
+    case "$FILES" in "${RT_OVERRIDE-$TMPD}"/changed-paths.*) ;; *) ok=0 ;; esac
+    if [ -f "$FILES" ] && ! [ -L "$FILES" ]; then got=$(sort "$FILES"); else ok=0 got=""; fi
+    if [ "$#" -ge 4 ]; then [ "$got" = "$4" ] || ok=0; fi
+  elif [ -n "$FILES" ]; then
     ok=0
   fi
   if compgen -G "$TMPD/*changed-paths-diff*" > /dev/null; then ok=0; fi
