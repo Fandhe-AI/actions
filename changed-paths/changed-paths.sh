@@ -247,14 +247,13 @@ strict_status() {
 
 # ディレクトリが空か（隠しファイルを含む）。読めなければ確かめられないので diff-failed
 dir_is_empty() {
-  local n
+  local listing
   { [ -r "$1" ] && [ -x "$1" ]; } || finish true diff-failed
-  n=$(
-    shopt -s nullglob dotglob
-    set -- "$1"/*
-    echo "$#"
-  ) || finish true diff-failed
-  [ "${n}" = 0 ]
+  # glob は列挙の失敗（権限の確認の後の I/O エラーなど）を空と区別できないので、ls の終了状態で確かめる。
+  # 中身は見ず、出力が空かだけを使う。コマンド置換は末尾の改行を削るので、名前が改行だけのファイルでも
+  # 出力が空にならないよう -q で表示できない文字を `?` にする
+  listing=$(ls -qA -- "$1" 2> /dev/null) || finish true diff-failed
+  [ -z "${listing}" ]
 }
 
 # シンボリックリンクは指し先を解決しない。差分には実体のパスしか出ないので、skip 対象外（または常時実行）の

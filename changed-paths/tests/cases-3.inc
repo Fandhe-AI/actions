@@ -180,10 +180,20 @@ gitlink_repo; rm -rf vendor/sub
 check "gitlink のディレクトリが無いのは作業ツリーの欠落" true dirty-worktree ""
 gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub
 check "未初期化の submodule が空のディレクトリ（対照）" false all-skip ""
+# 権限の確認は通っても列挙そのものが失敗する（I/O エラーなど）場合は、空とみなさず diff-failed
+LSFAIL=$ROOT/lsfail; mkdir -p "$LSFAIL" || exit 2
+printf '#!/bin/sh\necho "ls: reading directory: Input/output error" >&2\nexit 2\n' > "$LSFAIL/ls" || exit 2
+chmod +x "$LSFAIL/ls" || exit 2
+gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub
+TEST_PATH=$LSFAIL:$PATH; check "未初期化の submodule の列挙に失敗したら全体実行" true diff-failed ""; TEST_PATH=$PATH
 gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub; echo left > vendor/sub/a.rs
 check "未初期化の submodule に残ったファイル" true dirty-worktree ""
 gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub; echo left > vendor/sub/.hidden
 check "未初期化の submodule に残った隠しファイル" true dirty-worktree ""
+gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub; : > "vendor/sub/"$'\n' || exit 2
+check "未初期化の submodule に残った改行だけの名前のファイル" true dirty-worktree ""
+gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub; : > "vendor/sub/"$'\n\n' || exit 2
+check "未初期化の submodule に残った改行 2 つの名前のファイル" true dirty-worktree ""
 gitlink_repo; rm -rf vendor/sub; mkdir -p vendor/sub; echo left > vendor/sub/a.rs; cd .claude/hooks || exit 2
 check "サブディレクトリから実行しても submodule の残りを見る" true dirty-worktree ""
 cd "$R" || exit 2
