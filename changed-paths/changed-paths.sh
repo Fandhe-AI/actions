@@ -411,8 +411,9 @@ is_protected() {
 }
 
 # パスの配下（ディレクトリを指すリンクの先や submodule の中）に always-run-globs の一致がありうるか。
-# 組み込みの常時実行（.github・.gitmodules・.lfsconfig・.gitattributes・.gitignore）は git と GitHub がツリー上の
-# 実際のパスでしか読まないので、リンクや submodule の配下は対象にしない
+# 組み込みの常時実行（.github・.gitmodules・.lfsconfig・.gitattributes・.gitignore）は配下には適用しない。
+# リンクの配下のものは git と GitHub が読まない。submodule の中のものは git がその submodule の checkout で読むが、
+# 効くのはその submodule の中身だけで、skip するのは中身がすべて skip 対象のときだけなので、判定は変わらない
 may_contain_protected() {
   local rc=1
   shopt -s nocasematch

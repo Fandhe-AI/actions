@@ -233,7 +233,11 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
 - **配下の常時実行**: ディレクトリを指すリンクの配下と submodule の中身は、`always-run-globs` の glob が
   一致しうるかで判定します（実際の中身は見ません）。`**/build.rs` のように `**` で始まる glob は、すべての
   ディレクトリのリンクと submodule の参照の更新を全体実行にします。組み込みの常時実行（`.github`・`.gitmodules`・
-  `.lfsconfig`・`.gitattributes`・`.gitignore`）は、git と GitHub がリンクや submodule を経由して読まないので、配下には適用しません
+  `.lfsconfig`・`.gitattributes`・`.gitignore`）は、配下には適用しません。リンクの配下のものは git と GitHub が
+  読みません。submodule の中のものは git がその submodule の checkout で読みますが、効くのはその submodule の中身
+  だけです。参照の更新を skip するのは中身がすべて `skip-globs` に含まれるときだけなので、中身の取り出し方が
+  変わっても、影響はテストやビルドが読まないと宣言したパスに限られます（中身と commit の一致は作業ツリーの
+  検証で確かめます。ignore された未追跡ファイルと、正規化で同じになる書き換えは「判定の対象外」と同じく見ません）
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
   コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。一覧にはルートの `-` という
   名前のファイルも入りうるので（`cat -- -` は標準入力を読みます）、ファイルとして開くときはリポジトリのルートから
