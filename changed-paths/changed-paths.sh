@@ -40,14 +40,16 @@ list_file=""
 diff_file=""
 tree_file=""
 fold_file=""
-index_file=""
+index_dir=""
+index_n=0
 # 後片付けはすべてベストエフォート。output を書いた後の失敗で step を落とさない
 # shellcheck disable=SC2329 # EXIT trap から呼ぶ
 cleanup() {
   local f
-  for f in "${diff_file}" "${tree_file}" "${fold_file}" "${index_file}" "${index_file:+${index_file}.lock}"; do
+  for f in "${diff_file}" "${tree_file}" "${fold_file}"; do
     [ -z "${f}" ] || rm -f -- "${f}" 2> /dev/null || true
   done
+  [ -z "${index_dir}" ] || rm -rf -- "${index_dir}" 2> /dev/null || true
 }
 trap cleanup EXIT
 
@@ -150,22 +152,17 @@ is_safe_path() {
   [[ "$1" =~ ${SAFE_PATH_RE} ]] && ! [[ "$1" =~ ${ALIAS_SEGMENT_RE} ]]
 }
 
-# 作業ツリーとインデックスが head と一致するか確かめる。判定は commit 間の差分なので、再利用した
-# checkout に残った変更（staged・未 commit・ignore されていない未追跡）や、作業ツリーとの比較を
-# 止めるインデックスの印（assume-unchanged・skip-worktree）があれば、テストが見る内容と判定が
-# ずれる。いずれも run=false と code-files の前提にする（ignore されたファイルは対象外）。
-# 比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）は使わない。実行ビットは、
-# それを持たない Windows 以外で必ず比べる
-# git status を比較を緩める設定なしで実行する。警告（stderr の hint: 以外の行）は確かめられなかった
-# ものとして扱い、差分があれば dirty-worktree にする
+# git status を比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）なしで実行する。
+# 実行ビットは、それを持たない Windows 以外で必ず比べる。警告（stderr の hint: 以外の行）は
+# 確かめられなかったものとして扱い、差分があれば dirty-worktree にする
 strict_status() {
-  local warn=0 filemode=()
+  local dir=$1 warn=0 filemode=()
   case "$(uname -s 2> /dev/null)" in
     MINGW* | MSYS* | CYGWIN*) ;;
     *) filemode=(-c core.fileMode=true) ;;
   esac
-  git --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c core.safecrlf=false \
-    -c advice.graftFileDeprecated=false ${filemode[@]+"${filemode[@]}"} \
+  git -C "${dir}" --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false \
+    -c core.safecrlf=false -c advice.graftFileDeprecated=false ${filemode[@]+"${filemode[@]}"} \
     status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none \
     > "${tree_file}" 2> "${fold_file}" || finish true diff-failed
   grep -qv '^hint:' "${fold_file}" || warn=$?
@@ -173,52 +170,79 @@ strict_status() {
   [ ! -s "${tree_file}" ] || finish true dirty-worktree
 }
 
-check_gitlinks() {
-  local rec path cdup found ended=0
-  cdup=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
-  git ls-files -s -z --full-name -- ':/' > "${tree_file}" 2> /dev/null || finish true diff-failed
-  printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
-  exec 4< "${tree_file}" || finish true diff-failed
-  while IFS= read -r -d '' rec; do
-    [ "${ended}" = 0 ] || finish true diff-failed
-    if [ "${rec}" = "${END_MARK}" ]; then ended=1; continue; fi
-    [ "${rec%% *}" = 160000 ] || continue
-    path=${cdup}${rec#*$'\t'}
-    [ ! -e "${path}/.git" ] || continue
-    if [ -d "${path}" ] && ! [ -L "${path}" ]; then
-      found=$(find "${path}" -mindepth 1 -maxdepth 1 -print -quit 2> /dev/null) || finish true diff-failed
-      [ -z "${found}" ] || finish true dirty-worktree
-    elif [ -e "${path}" ] || [ -L "${path}" ]; then
-      finish true dirty-worktree
-    fi
-  done <&4
-  exec 4<&- || finish true diff-failed
-  [ "${ended}" = 1 ] || finish true diff-failed
+# ディレクトリが空か（隠しファイルを含む）。読めなければ確かめられないので diff-failed
+dir_is_empty() {
+  local n
+  { [ -r "$1" ] && [ -x "$1" ]; } || finish true diff-failed
+  n=$(
+    shopt -s nullglob dotglob
+    set -- "$1"/*
+    echo "$#"
+  ) || finish true diff-failed
+  [ "${n}" = 0 ]
 }
 
-check_worktree() {
-  local flags rc=0
-  strict_status
+# 作業ツリーとインデックスが head と一致するか確かめる。判定は commit 間の差分なので、再利用した
+# checkout に残った変更（staged・未 commit・ignore されていない未追跡）や、作業ツリーとの比較を
+# 止めるインデックスの印（assume-unchanged・skip-worktree）があれば、テストが見る内容と判定が
+# ずれる。いずれも run=false と code-files の前提にする（ignore されたファイルは対象外）。
+# 1 つのリポジトリ（作業ツリーのルートか submodule）を commit と照合し、初期化済みの submodule へ再帰する
+check_repo() {
+  local dir=$1 commit=$2 flags rc=0 rec path sha ended=0 i=0 subs=()
+  strict_status "${dir}"
   # ls-files は cwd の配下だけを出すので、:/ でリポジトリ全体を指定する
-  flags=$(git ls-files -v -- ':/' 2> /dev/null) || finish true diff-failed
+  flags=$(git -C "${dir}" ls-files -v -- ':/' 2> /dev/null) || finish true diff-failed
   grep -q '^[a-zS] ' <<< "${flags}" || rc=$?
   case "${rc}" in
     0) finish true dirty-worktree ;;
     1) ;;
     *) finish true diff-failed ;;
   esac
-  # 未初期化の submodule（中に .git が無い gitlink のディレクトリ）に残ったファイルは status に出ない
-  # ので、gitlink のパスには何も無いか、空のディレクトリであることを確かめる
-  check_gitlinks
+  # gitlink を集める。未初期化の submodule（中に .git が無い gitlink のディレクトリ）に残ったファイルは
+  # status に出ないので、何も無いか空のディレクトリであることを確かめる
+  git -C "${dir}" ls-files -s -z --full-name -- ':/' > "${tree_file}" 2> /dev/null || finish true diff-failed
+  printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
+  exec 4< "${tree_file}" || finish true diff-failed
+  while IFS= read -r -d '' rec; do
+    [ "${ended}" = 0 ] || finish true diff-failed
+    if [ "${rec}" = "${END_MARK}" ]; then
+      ended=1
+      continue
+    fi
+    [ "${rec%% *}" = 160000 ] || continue
+    path=${dir}/${rec#*$'\t'}
+    sha=${rec#* }
+    sha=${sha%% *}
+    if [ -e "${path}/.git" ]; then
+      subs+=("${path}" "${sha}")
+    elif [ -d "${path}" ] && ! [ -L "${path}" ]; then
+      dir_is_empty "${path}" || finish true dirty-worktree
+    elif [ -e "${path}" ] || [ -L "${path}" ]; then
+      finish true dirty-worktree
+    fi
+  done <&4
+  exec 4<&- || finish true diff-failed
+  [ "${ended}" = 1 ] || finish true diff-failed
   # インデックスの stat 情報が一致すると status は内容を読み直さないので、同じサイズと時刻の別内容に
-  # 差し替えられたファイルを見落としうる。head から stat 情報の無い一時インデックスを作り、全ファイルの
-  # 内容を読み直して比べる
-  index_file=$(mktemp "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
-  # ロックは GIT_INDEX_FILE の隣に作られるので、RUNNER_TEMP が別のファイルシステムでも rename できる
-  export GIT_INDEX_FILE=${index_file}
-  git read-tree "${head}" 2> /dev/null || finish true diff-failed
-  strict_status
+  # 差し替えられたファイルを見落としうる。commit から stat 情報の無い一時インデックスを作り、全ファイルの
+  # 内容を読み直して比べる。一時インデックスは専用ディレクトリの未作成のパスに作る（空のファイルは
+  # 不正なインデックスとして拒否される版がある。ロックも同じディレクトリにでき、別の FS でも rename できる）
+  index_n=$((index_n + 1))
+  export GIT_INDEX_FILE="${index_dir}/index.${index_n}"
+  git -C "${dir}" read-tree "${commit}" 2> /dev/null || finish true diff-failed
+  strict_status "${dir}"
   unset GIT_INDEX_FILE
+  while [ "${i}" -lt "${#subs[@]}" ]; do
+    check_repo "${subs[i]}" "${subs[i + 1]}"
+    i=$((i + 2))
+  done
+}
+
+check_worktree() {
+  local cdup
+  cdup=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
+  index_dir=$(mktemp -d "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
+  check_repo "${cdup:-.}" "${head}"
 }
 
 # base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
