@@ -104,7 +104,7 @@ glob の書式:
 |---|---|---|
 | `all-skip` | `false` | 変更がすべて skip 対象 |
 | `non-skip-path` | `true` | skip 対象外の変更がある |
-| `always-run-path` | `true` | `.github/**`、`.gitmodules`、`always-run-globs` に一致 |
+| `always-run-path` | `true` | 組み込みの常時実行（`.github/**`、`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）か `always-run-globs` に一致 |
 | `type-change` | `true` | ファイルの種別が変わった（通常ファイルと symlink など） |
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
 | `gitlink-change` | `true` | submodule の追加・削除 |
@@ -131,9 +131,13 @@ glob の書式:
 - **準備の step を skip するとき**: それを使う step もすべて skip してください
 - **`continue-on-error` を付けない**: この action の失敗（`GITHUB_OUTPUT` に書けない場合など）は
   job の失敗として扱います
-- **改名は削除と追加として評価する**: コードを skip 対象へ移す PR は `run=true`（`non-skip-path`）になり、
-  `code-files` には削除された旧パスが入ります。`code-files` で検査範囲を絞る利用側は、削除されたパスも
-  変更として扱ってください（そのパスを含んでいたパッケージを対象にする、判断できなければ全体を実行する）
+- **改名は削除と追加として評価する**: コードを skip 対象へ移す PR は `run=true` になります。最終の `reason` が
+  `non-skip-path` のときは `code-files` に削除された旧パスが入るので、範囲を絞る利用側は削除されたパスも
+  変更として扱ってください（そのパスを含んでいたパッケージを対象にする、判断できなければ全体を実行する）。
+  旧パスが常時実行に一致するときなどは別の `reason` で一覧は空になり、全体を実行します
+- **組み込みの常時実行**: `.github/**`（workflow）と、blob が同じでも他のファイルの取り出し方を変える
+  git の設定ファイル（`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）は、`skip-globs` に書いても
+  常に全体実行です
 - **submodule**: 既存 gitlink の参照先の更新は、そのパスが `skip-globs` に一致すれば skip できます。
   追加・削除は常に全体実行です
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は

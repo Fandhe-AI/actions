@@ -20,8 +20,9 @@ shopt -u nocasematch
 
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 
-# 呼び出し側から上書きできない常時実行のパス
-readonly BUILTIN_RE='^(\.github(/.*)?|\.gitmodules)$'
+# 呼び出し側から上書きできない常時実行のパス。workflow と、blob が同じでも他のファイルの
+# 取り出し方を変える git の設定ファイル（属性は全階層、submodule と LFS の設定はルート）
+readonly BUILTIN_RE='^(\.github(/.*)?|\.gitmodules|\.lfsconfig|(.*/)?\.gitattributes)$'
 readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
 readonly GLOB_CHARS_RE='^[A-Za-z0-9._/+@*?-]+$'
 # 別の OS で同じファイルの別名になりうるパス（大文字小文字の畳み込みを除く）は判定しない
@@ -36,18 +37,24 @@ readonly GITLINK=160000
 
 list_file=""
 diff_file=""
-trap '[ -z "${diff_file}" ] || rm -f -- "${diff_file}"' EXIT
+# 後片付けはすべてベストエフォート。output を書いた後の失敗で step を落とさない
+# shellcheck disable=SC2329 # EXIT trap から呼ぶ
+cleanup() {
+  [ -z "${diff_file}" ] || rm -f -- "${diff_file}" 2> /dev/null || true
+}
+trap cleanup EXIT
 
+# output を最初に書き、後片付けはその後に行う。output が書けなければ step ごと失敗させる
 finish() {
-  local run=$1 reason=$2 files=""
+  local run=$1 reason=$2 files="" stale=""
   if [ "${reason}" = "non-skip-path" ]; then
     files=${list_file}
-  elif [ -n "${list_file}" ]; then
-    rm -f -- "${list_file}"
+  else
+    stale=${list_file}
   fi
-  # 書けなければ step ごと失敗させる（output が欠けたまま成功にしない）
   printf 'run=%s\nreason=%s\ncode-files=%s\n' "${run}" "${reason}" "${files}" >> "${GITHUB_OUTPUT}" || exit 1
-  printf 'changed-paths: run=%s reason=%s\n' "${run}" "${reason}"
+  printf 'changed-paths: run=%s reason=%s\n' "${run}" "${reason}" || true
+  [ -z "${stale}" ] || rm -f -- "${stale}" 2> /dev/null || true
   exit 0
 }
 
