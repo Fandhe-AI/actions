@@ -113,7 +113,7 @@ glob の書式:
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
 | `gitlink-change` | `true` | submodule の追加・削除 |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
-| `unsafe-tree` | `true` | head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
+| `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
 | `unverified-diff` | `true` | HEAD がテストマージコミットだと確認できない |
@@ -150,7 +150,7 @@ glob の書式:
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
   `reason` は、全体実行を即決する条件（`unsafe-path`・`always-run-path`・`type-change`・`symlink-change`・
   `gitlink-change`、途中の `diff-failed`・`list-write-failed`）のうち差分の並び順で最初に見つかったものになり、
-  いずれも `run=true` です。差分を最後まで読み切った後に head のツリー全体を確かめ（`unsafe-tree`）、
+  いずれも `run=true` です。差分を最後まで読み切った後に base と head のツリー全体を確かめ（`unsafe-tree`）、
   それも通ったときだけ `non-skip-path`（このときだけ `code-files` が入ります）か `all-skip` を返します。
   許可していない文字（日本語名や `~ ( ) [ ] # = ,` など）を含むパスや、`.` か空白で終わるセグメントが
   ツリーに 1 つでもある repo では常に `unsafe-tree` になり、skip は効きません

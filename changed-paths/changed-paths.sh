@@ -149,15 +149,21 @@ is_safe_path() {
   [[ "$1" =~ ${SAFE_PATH_RE} ]] && ! [[ "$1" =~ ${ALIAS_SEGMENT_RE} ]]
 }
 
-# head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
+# base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
 # 差分に出ないパスとの衝突（skip 対象のパスと大文字小文字だけ違うコードのパスなど）は差分だけでは
 # 見えないため、ツリー全体のエントリ（ディレクトリを含む）が安全なパスで、ASCII の大文字小文字の
-# 畳み込みで重複しないことを run=false と code-files の前提にする
+# 畳み込みで重複しないことを run=false と code-files の前提にする。削除で衝突が消える場合もあるので、
+# 変更前（base）と変更後（head）の両方を確かめる
 check_tree() {
-  local entry ended=0 dups
-  tree_file=$(mktemp "${temp_dir%/}/changed-paths-tree.XXXXXX") || finish true diff-failed
-  fold_file=$(mktemp "${temp_dir%/}/changed-paths-fold.XXXXXX") || finish true diff-failed
-  git ls-tree -r -t --full-tree --name-only -z "${head}" > "${tree_file}" 2> /dev/null || finish true diff-failed
+  local commit=$1 entry ended=0 dups
+  # 一時ファイルは 1 回だけ作り、2 回目は上書きして使う（後片付けの対象を増やさない）
+  if [ -z "${tree_file}" ]; then
+    tree_file=$(mktemp "${temp_dir%/}/changed-paths-tree.XXXXXX") || finish true diff-failed
+  fi
+  if [ -z "${fold_file}" ]; then
+    fold_file=$(mktemp "${temp_dir%/}/changed-paths-fold.XXXXXX") || finish true diff-failed
+  fi
+  git ls-tree -r -t --full-tree --name-only -z "${commit}" > "${tree_file}" 2> /dev/null || finish true diff-failed
   printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
   # 一覧はエントリごとに開き直さず、fd 3 で 1 回だけ開いて書く
   exec 3> "${fold_file}" || finish true diff-failed
@@ -277,6 +283,7 @@ done < "${diff_file}"
 [ "${ended}" = 1 ] || finish true diff-failed
 [ -z "${meta}" ] || finish true diff-failed
 [ "${count}" -gt 0 ] || finish true no-changes
-check_tree
+check_tree "${base}"
+check_tree "${head}"
 [ -z "${list_file}" ] || finish true non-skip-path
 finish false all-skip
