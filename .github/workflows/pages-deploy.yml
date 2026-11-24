@@ -30,7 +30,7 @@ name: GitHub Pages deploy (reusable)
 #   run_attempt を含めるので入力の成果物名とは異なり、再実行では別名の成果物を作るので重複しない
 #   （同じ artifact-name で Pages artifact を作る呼び出しは同一 attempt に 1 つ前提）。
 # - upload 直後に成果物が一覧へ現れず Deploy が失敗する事象（上流 actions/deploy-pages#451。
-#   一覧への反映遅れと推定）に備え、Deploy の前に同じ一覧を確認し、無ければ待つ（計 80 秒まで）。
+#   一覧への反映遅れと推定）に備え、Deploy の前に一覧を確認し、無ければ待つ（計 80 秒まで）。
 #   待った後でも見つからなければ従来どおり Deploy が失敗する（詳細は pages-deploy/README.md）
 # - permissions は本 workflow のジョブレベルで最小定義する（pages: write / id-token: write）。
 #   reusable workflow は呼び出し側が付与した以上の権限を持てないため、呼び出し側 wrapper の
@@ -135,15 +135,16 @@ jobs:
       # （.git / .github は本 input の値に関わらず action 側が常時除外する。
       # 呼び出し側の upload-artifact でも同 input の指定が必要な点は README 参照）
       - name: Upload Pages artifact
+        id: pages_artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           name: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pages-dist/${{ inputs.dist-dir }}
           include-hidden-files: true
 
-      # 待つかどうかの判断だけに使う存在確認。失敗・空振りしてもジョブを失敗させず、成否は 1 回だけの
-      # Deploy が決める。pattern 指定は deploy-pages と同じ絞り込みなしの一覧を使う（name 指定は
-      # 異なる。SHA 更新時は検索経路を再確認）。一致 0 件でも成功するため artifact.tar の有無で判定する。
+      # 待つかどうかの判断だけに使う存在確認。失敗してもジョブを失敗させず、成否は 1 回だけの Deploy が
+      # 決める。artifact-ids 指定は deploy-pages と同じく絞り込みなしの一覧を読み、ID が無ければ失敗する
+      # （同名を最新 1 件に畳む latest: true だけが異なる。SHA 更新時は検索経路を再確認）。
       # キャンセル・ジョブの timeout 後は success() により進まない
       - name: Check Pages artifact (attempt 1)
         id: check1
@@ -151,59 +152,38 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
-          merge-multiple: true
+          artifact-ids: ${{ steps.pages_artifact.outputs.artifact_id }}
+          skip-decompress: true
           path: ${{ runner.temp }}/pages-artifact-check-1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wait for Pages artifact (attempt 1)
-        id: found1
+        if: success() && steps.check1.outcome == 'failure'
         continue-on-error: true
         shell: bash
-        env:
-          CHECK_OUTCOME: ${{ steps.check1.outcome }}
-          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-1-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          found=false
-          if [ "${CHECK_OUTCOME}" = "success" ] && [ -f "${CHECK_DIR}/artifact.tar" ]; then
-            found=true
-          fi
-          rm -rf -- "${CHECK_DIR:?}" || true
-          echo "found=${found}" >> "${GITHUB_OUTPUT}" || true
-          if [ "${found}" != "true" ]; then
-            echo "::notice::Pages 成果物を確認できないため 20 秒待って再確認します"
-            sleep 20
-          fi
+          echo "::notice::Pages 成果物を確認できないため 20 秒待って再確認します"
+          sleep 20
 
       - name: Check Pages artifact (attempt 2)
         id: check2
-        if: success() && steps.found1.outputs.found != 'true'
+        if: success() && steps.check1.outcome == 'failure'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
-          merge-multiple: true
+          artifact-ids: ${{ steps.pages_artifact.outputs.artifact_id }}
+          skip-decompress: true
           path: ${{ runner.temp }}/pages-artifact-check-2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wait for Pages artifact (attempt 2)
-        if: success() && steps.found1.outputs.found != 'true'
+        if: success() && steps.check2.outcome == 'failure'
         continue-on-error: true
         shell: bash
-        env:
-          CHECK_OUTCOME: ${{ steps.check2.outcome }}
-          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-2-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          found=false
-          if [ "${CHECK_OUTCOME}" = "success" ] && [ -f "${CHECK_DIR}/artifact.tar" ]; then
-            found=true
-          fi
-          rm -rf -- "${CHECK_DIR:?}" || true
-          if [ "${found}" != "true" ]; then
-            echo "::notice::Pages 成果物を確認できないため 60 秒待ってデプロイに進みます"
-            sleep 60
-          fi
+          echo "::notice::Pages 成果物を確認できないため 60 秒待ってデプロイに進みます"
+          sleep 60
 
       - name: Deploy
         id: deployment

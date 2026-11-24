@@ -118,7 +118,7 @@ jobs:
 `deploy-pages`）の SHA を更新する場合は、タグの実コミット SHA を API で解決して使う
 （値をでっち上げない）。`download-artifact` / `deploy-pages` を更新する場合は、両 action の成果物の
 検索経路（どちらも run 内の絞り込みなしの `ListArtifacts` を使い `actions: read` を要しないこと）と、
-`download-artifact` の `pattern` + `merge-multiple` の展開先・一致 0 件時の挙動も再確認する:
+`download-artifact` の `artifact-ids` が該当なしで失敗することも再確認する:
 
 ```bash
 # 例: actions/deploy-pages の v5.0.0 タグのコミット SHA を解決
@@ -141,16 +141,18 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   原因は GitHub 側の一覧への反映遅れと推定しているが未確認）。本 workflow は `deploy-pages` の前に
   `download-artifact` で Pages artifact の存在を確認し、確認できれば待たずにデプロイする。確認できなければ
   20 秒待って再確認し、それでもできなければ 60 秒待ってからデプロイする。デプロイの作成は 1 回だけ行う
-  - 確認は待つかどうかの判断だけに使い、失敗・空振りしてもジョブを失敗させない（取得の上限は 1 回 1 分）。
-    成否は `deploy-pages` が決め、成果物が見つからなければ従来どおりジョブが失敗する
-  - 確認方法: `download-artifact` の `pattern` 指定は、`deploy-pages` と同じ絞り込みなしの
-    `ListArtifacts` を使う。一致が 0 件でも成功するため、取得した `artifact.tar` の有無で判定する。
-    `artifact-name` に glob として解釈される文字があると一致せず、待つだけになることがある
-  - 限界: 要求は同じでも、読み出しのたびに同じ結果になる保証はない。待機で防げるかは未実証
-  - 費用: 正常時でも Pages artifact を 1 回余分に取得する（取得したファイルは判定後に削除する）
+  - 確認は助言で、待つかどうかの判断だけに使う。確認に失敗してもジョブは失敗しない。成否は `deploy-pages` が
+    決め、成果物が見つからなければ従来どおりジョブが失敗する
+  - 確認方法: `download-artifact` に upload した成果物の ID（`artifact-ids`）を渡す。`deploy-pages` と同じく
+    run 内の絞り込みなしの `ListArtifacts` を読み、ID が無ければ失敗する。同名の成果物を最新 1 件に畳む
+    `latest: true` だけが `deploy-pages` と異なる。取得の失敗も「確認できない」として扱う
+  - 限界: 読み出しのたびに同じ結果になる保証はない。待機で防げるかは未実証
+  - 時間: 最悪の追加時間は約 3 分 20 秒（待機 80 秒 + 取得の上限 1 分 × 2）。ジョブ全体の
+    `timeout-minutes`（既定 10 分）に含まれるため、短くしている場合は余裕を見込む
+  - 費用: 正常時でも Pages artifact を 1 回余分に取得する（zip のまま保存し展開しない）。確認用のファイルは
+    runner の一時領域（`runner.temp`）に残り、削除は runner の清掃に任せる
   - 権限: `github-token` を渡さず run 内の成果物を取得するため、`actions: read` は不要
-  - 取得に失敗した確認のエラー注釈は、ジョブが成功しても残る
-  - `timeout-minutes` は待機（最大 80 秒）と取得を含むジョブ全体に効く
+  - 失敗した確認のエラー注釈は、ジョブが成功しても残る
   - 失敗した場合は失敗ジョブの再実行（Re-run failed jobs）で別名の成果物を作り直せるが、再実行でも
     同じ失敗が続いた例がある
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
