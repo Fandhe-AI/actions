@@ -41,6 +41,7 @@ permissions:
 
 jobs:
   test:
+    # public repo の例。private repo は self-hosted にする（docs/runner-policy.md）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -143,7 +144,10 @@ glob の書式:
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
   常に全体実行なので、main では全検査が動きます。PR 以外のイベントは入力の検証より先に
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
-  `reason` は最初に該当したファイルで決まるため、複数に該当する PR では並び順に左右されます（`run` は変わりません）
+  `reason` は、全体実行を即決する条件（`unsafe-path`・`always-run-path`・`type-change`・`symlink-change`・
+  `gitlink-change`、途中の `diff-failed`・`list-write-failed`）のうち差分の並び順で最初に見つかったものになり、
+  いずれも `run=true` です。`non-skip-path` は、即決する条件が無いまま差分を最後まで読み切ったときだけ返ります
+  （このときだけ `code-files` が入ります）
 - **PR の向き先**: 判定は向き先（base）との差分ですが、check-run は head の commit に付きます。
   ある向き先で `all-skip` になった check は、向き先の付け替えや、同じ head を別のブランチへ向けた PR でも、
   同じ名前の必須 check を満たしてしまいます。次のどちらかにしてください

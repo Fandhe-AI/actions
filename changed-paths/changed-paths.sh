@@ -162,6 +162,7 @@ compile_globs "${SKIP_GLOBS:-}" || {
   echo "::warning::changed-paths: skip-globs に使えない glob があるので全体実行にする"
   finish true invalid-glob
 }
+# 空配列の ${#compiled[@]} は bash 3.2 の set -u でも 0 を返す（展開 "${compiled[@]}" とは違い未束縛にならない）
 if [ "${#compiled[@]}" -eq 0 ]; then
   echo "::warning::changed-paths: skip-globs が空なので全体実行にする"
   finish true invalid-glob
