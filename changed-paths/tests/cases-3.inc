@@ -266,7 +266,9 @@ check "指し先の無いリンクでも /** で覆えば skip（対照）" fals
 bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub'
 check "gitlink だけに一致する glob では参照の更新を skip しない" true gitlink-change ""
 bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub/**'
-check "配下を覆う glob なら参照の更新を skip（対照）" false all-skip ""
+check "配下を覆う glob だけでは gitlink のパスが skip 対象外" true gitlink-change ""
+bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub\nvendor/sub/**'
+check "gitlink のパスと配下を覆えば参照の更新を skip（対照）" false all-skip ""
 bump_repo; SKIP=$DEFAULT_SKIP
 check "skip 対象外の submodule の参照の更新" true gitlink-change ""
 
@@ -288,3 +290,7 @@ check "大文字小文字違いの .gitignore も常時実行" true always-run-p
 new_repo; git rm -rq .agents; git commit -qm rm; ln -s CLAUDE.md .agents; git add -A; git commit -qm l; BASE=$(git rev-parse HEAD)
 echo x >> CLAUDE.md; SKIP=$DEFAULT_SKIP$'\nCLAUDE.md'; commit_merge
 check "cover の根にあるファイルを指すリンクは glob の一致を求める" true symlink-in-tree ""
+link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link/**'; echo x >> .agents/s/b.md; commit_merge
+check "配下を覆ってもリンクのパスが skip 対象外" true symlink-in-tree ""
+link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link\ndocs/link/**'; echo x >> .agents/s/b.md; commit_merge
+check "リンクのパスと配下を覆えば skip（対照）" false all-skip ""

@@ -229,19 +229,12 @@ dir_is_empty() {
 # （ディレクトリ・指し先なし・解決できない）、配下もすべて skip 対象で常時実行の一致がありえないことを求める。
 # 指し先の種類はツリーごとに見る（base と head で指し先の種類が変わることがあり、作業ツリーは head しか表さない）
 link_is_safe() { # 親から見たパス repo のディレクトリ commit repo 内のパス リンクの blob
-  local skip=0
+  # リンクのパス自体は、指し先の種類によらず skip 対象で常時実行でないことを求める（`P/**` の cover は P 自身も
+  # 含むが、P 自身は glob に一致しない）。配下まで覆われていれば指し先を調べない（git の呼び出しを減らす）
   ! is_protected "$1" || return 1
-  matches_any "$1" "${skip_res[@]}" && skip=1
-  # どちらの分岐でも許すなら、指し先を調べない（git の呼び出しを減らす）
-  if [ "${skip}" = 1 ] && subtree_is_skip "$1"; then
-    return 0
-  fi
-  # `P/**` の cover は P 自身も含むが、P 自身は glob に一致しないので、ファイルを指すリンクには一致を求める
-  if link_target_is_file "$2" "$3" "$4" "$5"; then
-    [ "${skip}" = 1 ]
-  else
-    subtree_is_skip "$1"
-  fi
+  matches_any "$1" "${skip_res[@]}" || return 1
+  subtree_is_skip "$1" && return 0
+  link_target_is_file "$2" "$3" "$4" "$5"
 }
 
 # commit のツリーで、リンクの指し先が通常ファイル（100644・100755）か。指し先は字句的にだけ解決し、
@@ -508,10 +501,10 @@ while IFS= read -r -d '' meta; do
     finish true gitlink-change
   fi
   # 既存の submodule の参照の更新は中身を変える。更新前の commit は取得されていないことが多く中身を比べられない
-  # ので、中身がすべて skip 対象で常時実行の一致がありえない（`vendor/sub/**` などで覆う）ときだけ skip し、
-  # それ以外は全体実行にする
+  # ので、gitlink のパスが skip 対象で、中身もすべて skip 対象で常時実行の一致がありえない（`vendor/sub` と
+  # `vendor/sub/**`、または `vendor/**` で覆う）ときだけ skip し、それ以外は全体実行にする
   if [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; then
-    subtree_is_skip "${path}" || finish true gitlink-change
+    { matches_any "${path}" "${skip_res[@]}" && subtree_is_skip "${path}"; } || finish true gitlink-change
   elif ! matches_any "${path}" "${skip_res[@]}"; then
     if [ -z "${list_file}" ]; then
       list_file=$(mktemp "${temp_dir%/}/changed-paths.XXXXXX") || {

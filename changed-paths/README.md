@@ -35,7 +35,7 @@ context が報告されないまま PR がマージ不能になることがあ�
 対象のファイルをテストやビルドが読んでいないことを、repo ごとに `git grep` で確認してください。
 標準の雛形は下の例の `skip-globs` です。**`docs/**`、`**/*.md`、`README.md`、`LICENSE*` は雛形に入れません**
 （テストやビルドが読む repo があるため、入れる場合は repo ごとに確認します）。
-submodule の参照の更新を skip させる場合は、`docs/spec/**` のように中身を覆う形で書きます（注意事項の
+submodule の参照の更新を skip させる場合は、`docs/spec` と `docs/spec/**` のようにパスと中身の両方を書きます（注意事項の
 「submodule の参照の更新」）。
 
 ### 2. ワークフローに追加する
@@ -185,8 +185,8 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   git の設定ファイル（`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）と、作業ツリーの検証や
   未追跡ファイルの列挙（`git ls-files --others --exclude-standard` など）の対象を変える全階層の `.gitignore` は、
   `skip-globs` に書いても常に全体実行です
-- **submodule**: 既存 gitlink の参照先の更新は、中身ごと `skip-globs` で覆う（`docs/spec/**` の形）ときだけ
-  skip できます（下の「submodule の参照の更新」）。追加・削除は常に全体実行です
+- **submodule**: 既存 gitlink の参照先の更新は、gitlink のパスと中身を `skip-globs` で覆う（`docs/spec` と
+  `docs/spec/**` の両方）ときだけ skip できます（下の「submodule の参照の更新」）。追加・削除は常に全体実行です
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
   常に全体実行なので、main では全検査が動きます。PR 以外のイベントは入力の検証より先に
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
@@ -212,11 +212,11 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   `merge_group` では常に全体実行です）。どちらも使わない場合は、マージ後の main の全体実行で検出する前提になります
 - **シンボリックリンク**: 差分には実体のパスしか出ないので、既存のリンクの実体だけを変える PR は、リンクの
   パスから見える内容が変わっても実体のパスで判定されます。そのため、次を満たすリンクだけを許します。それ以外のリンクが 1 本でもあれば、差分にかかわらず `symlink-in-tree`（全体実行・一覧は空）です
-  - リンクのパスが常時実行でない
-  - 指し先がそのツリーの通常ファイルなら、リンクのパスが `skip-globs` に一致する
-  - それ以外（ディレクトリ・指し先なし・分類できない）なら、リンクのパスとその配下のすべてが `skip-globs` に
-    含まれ（`.claude/**` のように末尾が `/**` の glob で覆う）、配下に `always-run-globs` の一致がありえない
-    （`.claude/hooks/**` に対する `.claude/hooks` のリンクは許しません）
+  - リンクのパスが常時実行でなく、`skip-globs` に一致する
+  - 指し先がそのツリーの通常ファイルであるか、リンクの配下のすべてが `skip-globs` に含まれ（`.claude/**` のように
+    末尾が `/**` の glob で覆う）、配下に `always-run-globs` の一致がありえない（`.claude/hooks/**` に対する
+    `.claude/hooks` のリンクは許しません）。`P/**` は `P` 自身に一致しないので、`P` にあるディレクトリのリンクは
+    `P` と `P/**` の両方（または `P` の祖先の `/**`）が要ります
 
   指し先の種類は、base と head のそれぞれのツリーで確かめます（作業ツリーは見ません）。指し先は字句的にだけ
   解決し、先頭の `../` の後に通常のセグメントだけが続く形（`../../LICENSE`、`AGENTS.md` など）だけを
@@ -227,15 +227,17 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   コードの場所にあるリンク（crate ごとの `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを
   確かめたうえで、そのリンクのパスを `skip-globs` に足してください
 - **submodule の参照の更新**: 更新前の commit は取得されていないことが多く、中身の変更を比べられません。そのため、
-  submodule のパスとその中身のすべてが `skip-globs` に含まれ（`docs/spec/**` のように末尾が `/**` の glob で
-  覆う。`docs/spec` だけの glob では覆えません）、中身に `always-run-globs` の一致がありえないときだけ skip し、
+  submodule のパスが `skip-globs` に一致し、その中身のすべても含まれ（`docs/spec` と `docs/spec/**` の両方を
+  書くか、`docs/**` のように祖先の `/**` で覆う。片方だけでは覆えません）、中身に `always-run-globs` の一致がありえないときだけ skip し、
   それ以外は `gitlink-change`（全体実行・一覧は空）です
 - **配下の常時実行**: ディレクトリを指すリンクの配下と submodule の中身は、`always-run-globs` の glob が
   一致しうるかで判定します（実際の中身は見ません）。`**/build.rs` のように `**` で始まる glob は、すべての
   ディレクトリのリンクと submodule の参照の更新を全体実行にします。組み込みの常時実行（`.github`・`.gitmodules`・
   `.lfsconfig`・`.gitattributes`・`.gitignore`）は、git と GitHub がリンクや submodule を経由して読まないので、配下には適用しません
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
-  コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
+  コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。一覧にはルートの `-` という
+  名前のファイルも入りうるので（`cat -- -` は標準入力を読みます）、ファイルとして開くときはリポジトリのルートから
+  `cat -- "./${path}"` のように `./` を付けて渡してください。
   一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）
 - **信頼境界**: `pull_request` の workflow と glob は PR のマージ結果から読まれます。PR の作成者は、
   fork の PR（実行が許可されたもの）を含め、対象 repo への push 権限が無くても workflow や glob を変えて
