@@ -9,9 +9,10 @@ context が報告されないまま PR がマージ不能になることがあ�
 
 ## 前提条件
 
-- `actions/checkout` を **`fetch-depth: 2`** で実行していること（テストマージコミットと両親が要る）。
-  checkout の `ref` と `path` は変えないこと。深さが足りない、または `ref` や `path` を変えた場合は
-  常に `run=true` になり、skip が効きません
+- 作業ディレクトリ（既定は `GITHUB_WORKSPACE`）の git リポジトリで、`HEAD` が `github.sha`
+  （テストマージコミット）であり、その両親が読めて、第 2 親が PR の head であること。満たさない場合は常に `run=true`（`unverified-diff`）に
+  なり、skip が効きません。推奨は、`actions/checkout` を **`fetch-depth: 2`** で実行し、`ref` と `path` は
+  既定のままにすることです（`fetch-depth: 1` では親が無いので満たしません）
 - bash と git のみを使います（jq / Python / `gh` は不要。bash 3.2 でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
 
@@ -26,33 +27,44 @@ context が報告されないまま PR がマージ不能になることがあ�
 ### 2. ワークフローに追加する
 
 ```yaml
+name: CI
+
 on:
   pull_request:
     branches: [main] # 保護ブランチに絞る（注意事項の「PR の向き先」）
+  push:
+    branches: [main] # main は常に全体実行（not-pull-request）
+  merge_group: # merge queue を使う場合に必要（常に全体実行）
 
-steps:
-  - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-    with:
-      fetch-depth: 2
-      persist-credentials: false
+permissions:
+  contents: read
 
-  - name: Detect changed paths
-    id: paths
-    uses: Fandhe-AI/actions/changed-paths@latest
-    with:
-      skip-globs: |
-        .agents/**
-        .claude/**
-        skills-lock.json
-        CLAUDE.md
-        AGENTS.md
-      always-run-globs: |
-        .claude/hooks/**
-        .claude/settings*.json
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
-  - name: Test
-    if: steps.paths.outputs.run != 'false'
-    run: cargo test --workspace
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: |
+            .agents/**
+            .claude/**
+            skills-lock.json
+            CLAUDE.md
+            AGENTS.md
+          always-run-globs: |
+            .claude/hooks/**
+            .claude/settings*.json
+
+      - name: Test
+        if: steps.paths.outputs.run != 'false'
+        run: cargo test --workspace
 ```
 
 消費側は必ず **`!= 'false'`** で判定してください（`== 'true'` だと、出力が欠けたときに skip されます）。
@@ -136,6 +148,12 @@ glob の書式:
     `${{ github.base_ref }}` を含め、ruleset ごとにその名前を必須にする）。付け替え先の名前の check は、
     head に新しい commit を push するまで報告されません。job レベルの `if` で向き先ごとの job に分けると、
     skip された job が必須 check を満たしてしまうので使わないでください
+- **base の更新**: 判定はその時点の base との差分です。base が進んだ後も、以前の `all-skip` の check が
+  必須 check を満たし続けます（たとえば base に後から skip 対象のファイルを読むテストが入り、PR の変更が
+  そのテストを壊しても、PR では検査されません）。PR の時点で最新の base との照合を保証するには、ruleset で
+  最新の base への追従（strict）を必須にするか、merge queue を使ってください。merge queue を使うときは
+  workflow の `on` に `merge_group:` を足してください（無いと queue 上の check が報告されず止まります。
+  `merge_group` では常に全体実行です）。どちらも使わない場合は、マージ後の main の全体実行で検出する前提になります
 - **symlink の実体**: 既存の symlink の実体だけを変える PR は、実体のパスで判定します。
   常時実行にしたいパスが symlink なら、`always-run-globs` に実体のパスも書いてください
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
