@@ -188,8 +188,9 @@ check_worktree() {
   # 差し替えられたファイルを見落としうる。head から stat 情報の無い一時インデックスを作り、全ファイルの
   # 内容を読み直して比べる
   index_file=$(mktemp "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
-  git read-tree --index-output="${index_file}" "${head}" 2> /dev/null || finish true diff-failed
+  # ロックは GIT_INDEX_FILE の隣に作られるので、RUNNER_TEMP が別のファイルシステムでも rename できる
   export GIT_INDEX_FILE=${index_file}
+  git read-tree "${head}" 2> /dev/null || finish true diff-failed
   strict_status
   unset GIT_INDEX_FILE
 }
