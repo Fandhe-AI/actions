@@ -143,7 +143,7 @@ glob の書式:
 | `gitlink-change` | `true` | submodule の追加・削除か、中身のすべてを `skip-globs` で覆えない（または中身に常時実行の一致がありうる）submodule の参照の更新（注意事項を参照） |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
 | `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
-| `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、`skip-globs` に一致しないか常時実行のパスのシンボリックリンクがある（注意事項の「シンボリックリンク」を参照） |
+| `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、注意事項の「シンボリックリンク」の許可条件を満たさないリンクがある（常時実行のパス・skip 対象外のパス・配下を skip 対象で覆えないか配下に常時実行の一致がありうるディレクトリのリンクなど） |
 | `dirty-worktree` | `true` | 作業ツリーかインデックスが `HEAD` と一致しない（前提条件を参照） |
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
