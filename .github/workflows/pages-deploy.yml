@@ -153,7 +153,7 @@ jobs:
         with:
           pattern: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
           merge-multiple: true
-          path: ${{ runner.temp }}/pages-artifact-check-1
+          path: ${{ runner.temp }}/pages-artifact-check-1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wait for Pages artifact (attempt 1)
         id: found1
@@ -161,7 +161,7 @@ jobs:
         shell: bash
         env:
           CHECK_OUTCOME: ${{ steps.check1.outcome }}
-          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-1
+          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-1-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           found=false
@@ -184,7 +184,7 @@ jobs:
         with:
           pattern: ${{ inputs.artifact-name }}-pages-${{ github.run_id }}-${{ github.run_attempt }}
           merge-multiple: true
-          path: ${{ runner.temp }}/pages-artifact-check-2
+          path: ${{ runner.temp }}/pages-artifact-check-2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wait for Pages artifact (attempt 2)
         if: success() && steps.found1.outputs.found != 'true'
@@ -192,7 +192,7 @@ jobs:
         shell: bash
         env:
           CHECK_OUTCOME: ${{ steps.check2.outcome }}
-          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-2
+          CHECK_DIR: ${{ runner.temp }}/pages-artifact-check-2-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           found=false
