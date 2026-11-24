@@ -253,7 +253,12 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   判定を書き換えられます。この action はうっかり skip する事故を防ぐものです。判定をマージ条件として
   信頼するには、PR から変えられない ruleset の required workflows などを併用してください。
   同じ job の前の step は信頼する前提です。`$GITHUB_ENV`・`$GITHUB_PATH`（`BASH_ENV` や `PATH`）を変えられる
-  step の後では判定を偽装できるので、**この action は checkout の直後、PR のコードを実行する前に置いてください**
+  step の後では判定を偽装できるので、**この action は checkout の直後、PR のコードを実行する前に置いてください**。
+  ランナーの git の設定（システム・グローバル・`.git/config`）も信頼する環境の一部です。作業ツリーの照合は
+  `git status` で行うので、その設定に登録され `.gitattributes` で選ばれた clean フィルタ（LFS など）は判定の前に
+  動きます。同じフィルタは checkout（smudge）や後の step の `git status`・`git diff`・`git add` でも動くので、
+  この action が新たに実行させる種類のものではありません。作業ツリーのファイルを実行するフィルタは、`pull_request` の job が PR のコードを実行するのと
+  同じ扱いです。PR のコードを判定の前に一切動かせない環境では、そうしたフィルタをランナーに登録しないでください
 - **判定の対象外**: 次はテストに影響しうるものの、判定では見ません。(1) ignore されたファイル（キャッシュ・
   ビルド成果物。`.gitignore` のほか `.git/info/exclude`・グローバルな `core.excludesFile` で除外したものを
   含む）と空の未追跡ディレクトリ。(2) 同じ job の前の step が作った環境（環境変数・`PATH`・ツールの導入・
