@@ -34,6 +34,7 @@ readonly META_RE="^:${MODES} ${MODES} ${OID} ${OID} ([AMDT])\$"
 readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
 readonly SYMLINK=120000
 readonly GITLINK=160000
+readonly END_MARK='changed-paths:end'
 
 list_file=""
 diff_file=""
@@ -187,10 +188,21 @@ fi
 diff_file=$(mktemp "${temp_dir%/}/changed-paths-diff.XXXXXX") || finish true diff-failed
 git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
   "${base}" "${head}" -- > "${diff_file}" 2> /dev/null || finish true diff-failed
+# read は EOF と読み取りエラーを区別できないので、終端マーカーまで読めたときだけ読み切ったとみなす。
+# マーカーは meta の位置にだけ現れ、git の meta（`:` 始まり）と取り違えない
+printf '%s\0' "${END_MARK}" >> "${diff_file}" || finish true diff-failed
 
 count=0
 meta=""
+ended=0
 while IFS= read -r -d '' meta; do
+  # マーカーの後ろにデータがあれば、形式が想定と違うので信用しない
+  [ "${ended}" = 0 ] || finish true diff-failed
+  if [ "${meta}" = "${END_MARK}" ]; then
+    ended=1
+    meta=""
+    continue
+  fi
   IFS= read -r -d '' path || finish true diff-failed
   [[ "${meta}" =~ ${META_RE} ]] || finish true diff-failed
   old_mode=${BASH_REMATCH[1]}
@@ -223,7 +235,8 @@ while IFS= read -r -d '' meta; do
   meta=""
 done < "${diff_file}"
 
-# 途中で切れた出力は読み切れていないので信用しない
+# 終端マーカーまで読めていない、または途中で切れた出力は信用しない
+[ "${ended}" = 1 ] || finish true diff-failed
 [ -z "${meta}" ] || finish true diff-failed
 [ "${count}" -gt 0 ] || finish true no-changes
 [ -z "${list_file}" ] || finish true non-skip-path
