@@ -106,7 +106,7 @@ jobs:
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
 | `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
 | `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
-| `timeout-minutes` | - | `10` | deploy ジョブの timeout（分） |
+| `timeout-minutes` | - | `15` | deploy ジョブの timeout（分）。15 未満では Deploy 前の成果物の存在確認を行わない |
 
 ## 参照バージョン（`@latest`）
 
@@ -116,7 +116,9 @@ jobs:
 
 本 workflow が内部で使う外部 action（`download-artifact` / `upload-pages-artifact` /
 `deploy-pages`）の SHA を更新する場合は、タグの実コミット SHA を API で解決して使う
-（値をでっち上げない）:
+（値をでっち上げない）。`download-artifact` / `deploy-pages` を更新する場合は、両 action の成果物の
+検索経路（どちらも run 内の絞り込みなしの `ListArtifacts` を使い `actions: read` を要しないこと）と、
+`download-artifact` の `artifact-ids` が該当なしで失敗することも再確認する:
 
 ```bash
 # 例: actions/deploy-pages の v5.0.0 タグのコミット SHA を解決
@@ -134,9 +136,26 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   `Multiple artifacts named "github-pages"` で失敗する。run ごと・attempt ごとに別名にすることで、
   再実行でも重複せず、入力の成果物名とも異なる。前提として、同じ `artifact-name` で Pages artifact を
   作る呼び出しは同一 attempt に 1 つだけとする
-- **初回に成果物が見つからない一時的な失敗**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
-  一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。本 workflow はこれを
-  防げない。失敗ジョブの再実行（Re-run failed jobs）は別名の成果物を作り直すため、復旧できる見込み
+- **成果物が見つからない一時的な失敗と存在確認**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
+  一覧に成果物が含まれず `No artifacts named ...` で失敗することがある（上流 `actions/deploy-pages#451`。
+  原因は GitHub 側の一覧への反映遅れと推定しているが未確認）。本 workflow は `deploy-pages` の前に
+  `download-artifact` で Pages artifact の存在を確認し、確認できれば待たずにデプロイする。確認できなければ
+  20 秒待って再確認し、それでもできなければ 60 秒待ってからデプロイする。デプロイの作成は 1 回だけ行う
+  - 確認は助言で、待つかどうかの判断だけに使う。確認に失敗してもジョブは失敗しない。成否は `deploy-pages` が
+    決め、成果物が見つからなければ従来どおりジョブが失敗する
+  - 確認方法: `download-artifact` に upload した成果物の ID（`artifact-ids`）を渡す。`deploy-pages` と同じく
+    run 内の絞り込みなしの `ListArtifacts` を読み、ID が無ければ失敗する。同名の成果物を最新 1 件に畳む
+    `latest: true` だけが `deploy-pages` と異なる。取得の失敗も「確認できない」として扱う
+  - 限界: 読み出しのたびに同じ結果になる保証はない。待機で防げるかは未実証
+  - 時間: 最悪の追加時間は約 3 分 20 秒（待機 80 秒 + 取得の上限 1 分 × 2）。ジョブ全体の
+    `timeout-minutes`（既定 15 分）に含まれる。Deploy の時間を残すため、15 未満を渡した呼び出しでは
+    確認と待機を行わない（従来と同じ動作）
+  - 費用: 正常時でも Pages artifact を 1 回余分に取得する（zip のまま保存し展開しない）。確認用のファイルは
+    runner の一時領域（`runner.temp`）に残り、削除は runner の清掃に任せる
+  - 権限: `github-token` を渡さず run 内の成果物を取得するため、`actions: read` は不要
+  - 失敗した確認のエラー注釈は、ジョブが成功しても残る
+  - 失敗した場合は失敗ジョブの再実行（Re-run failed jobs）で別名の成果物を作り直せるが、再実行でも
+    同じ失敗が続いた例がある
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
