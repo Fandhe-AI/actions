@@ -203,7 +203,9 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   - 複数のブランチで必須にする場合は、向き先ごとに別の名前の check にする（job の `name` に
     `${{ github.base_ref }}` を含め、ruleset ごとにその名前を必須にする）。付け替え先の名前の check は、
     head に新しい commit を push するまで報告されません。job レベルの `if` で向き先ごとの job に分けると、
-    skip された job が必須 check を満たしてしまうので使わないでください
+    skip された job が必須 check を満たしてしまうので使わないでください。この方式は merge queue と
+    併用できません（`merge_group` では `github.base_ref` が空なので、向き先ごとの名前の check が報告されません）。
+    merge queue を使う repo は前者（必須にするブランチを 1 本にする）にしてください
 - **base の更新**: 判定はその時点の base との差分です。base が進んだ後も、以前の `all-skip` の check が
   必須 check を満たし続けます（たとえば base に後から skip 対象のファイルを読むテストが入り、PR の変更が
   そのテストを壊しても、PR では検査されません）。PR の時点で最新の base との照合を保証するには、ruleset で
