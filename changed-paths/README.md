@@ -78,6 +78,18 @@ jobs:
 
 消費側は必ず **`!= 'false'`** で判定してください（`== 'true'` だと、出力が欠けたときに skip されます）。
 
+### 3. 必須チェックにする場合は base への追従を必須にする
+
+この job を ruleset の必須チェックにする場合は、次のどちらかも同じ ruleset で設定してください。設定しないと、
+base が進んだ後（skip 対象のファイルを読むテストが base に入った後など）も、古い `all-skip` の成功で
+マージできます（詳細は注意事項の「base の更新」）。
+
+- **strict**: 必須チェックの `strict_required_status_checks_policy: true`（ブランチを最新の base に追従させる）
+- **merge queue**: ruleset の `merge_queue` を有効にし、workflow の `on` に `merge_group:` を入れる
+  （上の例は入れてあります。`merge_group` では常に全体実行です）
+
+必須にするブランチは `branches` と同じ 1 本にしてください（注意事項の「PR の向き先」）。
+
 ## Inputs
 
 | 名前 | 必須 | デフォルト | 説明 |

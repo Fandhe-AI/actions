@@ -198,6 +198,8 @@ check_tree() {
   printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
   # 一覧はエントリごとに開き直さず、fd 3 で 1 回だけ開いて書く
   exec 3> "${fold_file}" || finish true diff-failed
+  # 入力も fd で明示的に開く（ループへのリダイレクトの失敗は set -e で output 無しに終わるため）
+  exec 4< "${tree_file}" || finish true diff-failed
   while IFS= read -r -d '' entry; do
     [ "${ended}" = 0 ] || finish true diff-failed
     if [ "${entry}" = "${END_MARK}" ]; then
@@ -206,7 +208,8 @@ check_tree() {
     fi
     is_safe_path "${entry}" || finish true unsafe-tree
     printf '%s\n' "${entry}" >&3 || finish true diff-failed
-  done < "${tree_file}"
+  done <&4
+  exec 4<&- || finish true diff-failed
   exec 3>&- || finish true diff-failed
   [ "${ended}" = 1 ] || finish true diff-failed
   # エントリは安全なパス（改行を含まない ASCII）なので、行単位で畳み込みの重複を数えられる
@@ -272,6 +275,8 @@ printf '%s\0' "${END_MARK}" >> "${diff_file}" || finish true diff-failed
 count=0
 meta=""
 ended=0
+# 入力は fd で明示的に開く（ループへのリダイレクトの失敗は set -e で output 無しに終わるため）
+exec 4< "${diff_file}" || finish true diff-failed
 while IFS= read -r -d '' meta; do
   # マーカーの後ろにデータがあれば、形式が想定と違うので信用しない
   [ "${ended}" = 0 ] || finish true diff-failed
@@ -308,7 +313,8 @@ while IFS= read -r -d '' meta; do
     printf '%s\n' "${path}" >> "${list_file}" || finish true list-write-failed
   fi
   meta=""
-done < "${diff_file}"
+done <&4
+exec 4<&- || finish true diff-failed
 
 # 終端マーカーまで読めていない、または途中で切れた出力は信用しない
 [ "${ended}" = 1 ] || finish true diff-failed
