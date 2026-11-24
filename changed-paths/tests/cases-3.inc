@@ -321,6 +321,13 @@ link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link/**'; echo x >>
 check "配下を覆ってもリンクのパスが skip 対象外" true symlink-in-tree ""
 link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link\ndocs/link/**'; echo x >> .agents/s/b.md; commit_merge
 check "リンクのパスと配下を覆えば skip（対照）" false all-skip ""
+# リンクの blob の NUL はコマンド置換で消える。git は NUL までを指し先にするので、`../.agents` の後ろに
+# NUL と `/s/b.md` を続けると、判定には通常ファイル、作業ツリーではディレクトリへのリンクになりうる（codex 27 回目 P1）
+new_repo; LBLOB=$(printf '../.agents\000/s/b.md' | git hash-object -w --stdin) || exit 2
+git update-index --add --cacheinfo "120000,$LBLOB,docs/l.md" || exit 2
+git commit -qm l || exit 2; BASE=$(git rev-parse HEAD) || exit 2
+echo x >> .agents/s/b.md; git add .agents/s/b.md || exit 2; SKIP=$DEFAULT_SKIP$'\ndocs/l.md'; commit_merge index
+check_output_only "NUL を含むリンクの指し先は通常ファイルと見なさない" true symlink-in-tree
 
 # --- submodule の中のリンクのパスの安全性（codex 21 回目 P1）
 sub_repo unilink; SKIP=$DEFAULT_SKIP$'\nvendor/**'

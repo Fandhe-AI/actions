@@ -276,9 +276,14 @@ link_is_safe() { # 親から見たパス repo のディレクトリ commit repo 
 # 先頭の `../` の後は通常のセグメントだけを許す（絶対パス・途中の `.`・`..`・空のセグメント・ルートの外・
 # 改行を含むものは偽）。途中のセグメントがリンクや submodule なら ls-tree が通常ファイルを返さないので偽
 link_target_is_file() { # repo のディレクトリ commit repo 内のパス リンクの blob
-  local dir=$1 commit=$2 path=$3 oid=$4 target base out rec
-  target=$(git -C "${dir}" cat-file blob "${oid}" 2> /dev/null && printf x) || finish true diff-failed
+  local dir=$1 commit=$2 path=$3 oid=$4 target base out rec size
+  # bash 5 の「ignored null byte」の警告は展開中に出るので、代入ごと囲んで捨てる
+  { target=$(git -C "${dir}" cat-file blob "${oid}" 2> /dev/null && printf x); } 2> /dev/null || finish true diff-failed
   target=${target%x}
+  # コマンド置換は NUL を落とすが、git は NUL までを指し先にする。読んだ長さ（LC_ALL=C なのでバイト数）が
+  # blob の大きさと違えば、判定と作業ツリーで指し先がずれうるので通常ファイルとは見なさない
+  size=$(git -C "${dir}" cat-file -s "${oid}" 2> /dev/null) || finish true diff-failed
+  [ "${size}" = "${#target}" ] || return 1
   case "${target}" in
     '' | /* | *$'\n'*) return 1 ;;
   esac

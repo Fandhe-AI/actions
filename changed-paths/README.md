@@ -24,7 +24,7 @@ context が報告されないまま PR がマージ不能になることがあ�
   インデックスの stat 情報に頼らず全ファイルの内容を `HEAD` と照合し（キャッシュ復元などで同じサイズと時刻の
   別内容に差し替えられたファイルも見つけます。追跡しているファイルをすべて読むので、大きな repo では
   数秒かかります）、読めないディレクトリなどの警告も `diff-failed` にします
-- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`）だけを使います（jq / Python / `gh` は不要。
+- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`・`ls`）だけを使います（jq / Python / `gh` は不要。
   bash 3.2 と Windows の Git Bash でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
 
