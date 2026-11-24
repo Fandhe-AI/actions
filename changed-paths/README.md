@@ -13,7 +13,14 @@ context が報告されないまま PR がマージ不能になることがあ�
   （テストマージコミット）であり、その両親が読めて、第 2 親が PR の head であること。満たさない場合は常に `run=true`（`unverified-diff`）に
   なり、skip が効きません。推奨は、`actions/checkout` を **`fetch-depth: 2`** で実行し、`ref` と `path` は
   既定のままにすることです（`fetch-depth: 1` では親が無いので満たしません）
-- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`）だけを使います（jq / Python / `gh` は不要。
+- 作業ツリーとインデックスが `HEAD` と一致していること（未 commit・staged の変更、ignore されていない
+  未追跡のファイル、assume-unchanged / skip-worktree の印が無い）。満たさない場合は `run=true`
+  （`dirty-worktree`）です。判定は commit 間の差分なので、再利用した checkout に残った変更はテストに
+  見えても判定には見えないためです。`actions/checkout` の直後に置けば満たします（既定の `clean: true`）。
+  前の step が ignore されていないファイルを作ると、毎回全体実行になります。`actions/checkout` の
+  `sparse-checkout:` を使う repo も skip-worktree の印が付くので常に全体実行です。実行ビットは Windows 以外で
+  必ず比べ（`core.fileMode` の設定を使わない。Windows では実行ビットの変更を比べません）、読めないディレクトリなどの警告も `diff-failed` にします
+- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`）だけを使います（jq / Python / `gh` は不要。
   bash 3.2 と Windows の Git Bash でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
 
@@ -114,6 +121,7 @@ glob の書式:
 | `gitlink-change` | `true` | submodule の追加・削除 |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
 | `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
+| `dirty-worktree` | `true` | 作業ツリーかインデックスが `HEAD` と一致しない（前提条件を参照） |
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
 | `unverified-diff` | `true` | HEAD がテストマージコミットだと確認できない |
@@ -150,7 +158,7 @@ glob の書式:
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
   `reason` は、全体実行を即決する条件（`unsafe-path`・`always-run-path`・`type-change`・`symlink-change`・
   `gitlink-change`、途中の `diff-failed`・`list-write-failed`）のうち差分の並び順で最初に見つかったものになり、
-  いずれも `run=true` です。差分を最後まで読み切った後に base と head のツリー全体を確かめ（`unsafe-tree`）、
+  いずれも `run=true` です。差分を最後まで読み切った後に base と head のツリー全体（`unsafe-tree`）と作業ツリー（`dirty-worktree`）を確かめ、
   それも通ったときだけ `non-skip-path`（このときだけ `code-files` が入ります）か `all-skip` を返します。
   許可していない文字（日本語名や `~ ( ) [ ] # = ,` など）を含むパスや、`.` か空白で終わるセグメントが
   ツリーに 1 つでもある repo では常に `unsafe-tree` になり、skip は効きません
@@ -179,3 +187,10 @@ glob の書式:
   信頼するには、PR から変えられない ruleset の required workflows などを併用してください。
   同じ job の前の step は信頼する前提です。`$GITHUB_ENV`・`$GITHUB_PATH`（`BASH_ENV` や `PATH`）を変えられる
   step の後では判定を偽装できるので、**この action は checkout の直後、PR のコードを実行する前に置いてください**
+- **判定の対象外**: 次はテストに影響しうるものの、判定では見ません。(1) ignore されたファイル（キャッシュ・
+  ビルド成果物。`.gitignore` のほか `.git/info/exclude`・グローバルな `core.excludesFile` で除外したものを
+  含む）と空の未追跡ディレクトリ。(2) 同じ job の前の step が作った環境（環境変数・`PATH`・ツールの導入・
+  `.git` の設定）。(3) checkout の外にあるファイル。(4) git とイベントのメタデータ（commit メッセージ・タグ・
+  ブランチ名・SHA・PR のタイトルや本文・ラベル）。commit lint・changelog・バージョンの埋め込みのように
+  これらを読む step には `if` を付けないでください。永続するセルフホストランナーでは、(1)〜(3) をジョブ間で
+  残さない運用にしてください

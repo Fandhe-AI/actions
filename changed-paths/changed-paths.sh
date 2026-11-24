@@ -149,6 +149,37 @@ is_safe_path() {
   [[ "$1" =~ ${SAFE_PATH_RE} ]] && ! [[ "$1" =~ ${ALIAS_SEGMENT_RE} ]]
 }
 
+# 作業ツリーとインデックスが head と一致するか確かめる。判定は commit 間の差分なので、再利用した
+# checkout に残った変更（staged・未 commit・ignore されていない未追跡）や、作業ツリーとの比較を
+# 止めるインデックスの印（assume-unchanged・skip-worktree）があれば、テストが見る内容と判定が
+# ずれる。いずれも run=false と code-files の前提にする（ignore されたファイルは対象外）。
+# 比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）は使わず、読めないディレクトリ
+# などの警告（stderr の hint: 以外の行）も確かめられなかったものとして扱う。実行ビットは、それを持たない Windows
+# 以外で必ず比べる
+check_worktree() {
+  local flags rc=0 warn=0 filemode=()
+  case "$(uname -s 2> /dev/null)" in
+    MINGW* | MSYS* | CYGWIN*) ;;
+    *) filemode=(-c core.fileMode=true) ;;
+  esac
+  git --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c core.safecrlf=false \
+    -c advice.graftFileDeprecated=false \
+    ${filemode[@]+"${filemode[@]}"} \
+    status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none \
+    > "${tree_file}" 2> "${fold_file}" || finish true diff-failed
+  grep -qv '^hint:' "${fold_file}" || warn=$?
+  [ "${warn}" = 1 ] || finish true diff-failed
+  [ ! -s "${tree_file}" ] || finish true dirty-worktree
+  # ls-files は cwd の配下だけを出すので、:/ でリポジトリ全体を指定する
+  flags=$(git ls-files -v -- ':/' 2> /dev/null) || finish true diff-failed
+  grep -q '^[a-zS] ' <<< "${flags}" || rc=$?
+  case "${rc}" in
+    0) finish true dirty-worktree ;;
+    1) ;;
+    *) finish true diff-failed ;;
+  esac
+}
+
 # base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
 # 差分に出ないパスとの衝突（skip 対象のパスと大文字小文字だけ違うコードのパスなど）は差分だけでは
 # 見えないため、ツリー全体のエントリ（ディレクトリを含む）が安全なパスで、ASCII の大文字小文字の
@@ -285,5 +316,6 @@ done < "${diff_file}"
 [ "${count}" -gt 0 ] || finish true no-changes
 check_tree "${base}"
 check_tree "${head}"
+check_worktree
 [ -z "${list_file}" ] || finish true non-skip-path
 finish false all-skip
