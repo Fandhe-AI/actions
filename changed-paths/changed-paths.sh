@@ -160,35 +160,53 @@ compile_globs() {
       '' | '#'*) continue ;;
     esac
     regex=$(glob_to_regex "${line}") || return 1
+    regex_ok "${regex}" || return 1
     compiled[${#compiled[@]}]=${regex}
     dir_regex=$(glob_to_dir_regex "${line}") || return 1
+    [ -z "${dir_regex}" ] || regex_ok "${dir_regex}" || return 1
     [ -z "${dir_regex}" ] || compiled_dirs[${#compiled_dirs[@]}]=${dir_regex}
     case "${line}" in
       */'**')
         # `P/**` は P の下の全パスに一致する（P 自身には一致しない）ので、P か P の下のパスの配下はすべて覆う
         regex=$(glob_to_regex "${line%/\*\*}") || return 1
         regex=${regex#^}
+        regex_ok "^(${regex%\$})(/.*)?\$" || return 1
         compiled_covers[${#compiled_covers[@]}]="^(${regex%\$})(/.*)?\$"
         ;;
     esac
   done
 }
 
+# 正規表現を評価できない（`=~` が 2 を返す）ときは、不一致と区別して全体実行にする
 matches_any() {
-  local path=$1 regex
+  local path=$1 regex rc
   shift
   for regex in "$@"; do
-    if [[ "${path}" =~ ${regex} ]]; then
-      return 0
-    fi
+    # [[ ]] の終了状態そのもの（0 一致・1 不一致・2 評価できない）を使う
+    # shellcheck disable=SC2319
+    if [[ "${path}" =~ ${regex} ]]; then rc=0; else rc=$?; fi
+    case "${rc}" in
+      0) return 0 ;;
+      1) ;;
+      *) finish true invalid-glob ;;
+    esac
   done
   return 1
+}
+
+# 変換した正規表現を bash が評価できるか（評価できない glob は判定に使わず invalid-glob にする）
+regex_ok() {
+  local rc
+  # shellcheck disable=SC2319
+  if [[ "" =~ $1 ]]; then rc=0; else rc=$?; fi
+  [ "${rc}" -le 1 ]
 }
 
 # 判定してよいパス（差分のパスとツリーのエントリで共通の定義）。ASCII の許可した文字だけで、
 # 別の OS で同じファイルの別名になりうるセグメント（`.` か空白で終わる）を含まない
 is_safe_path() {
-  [[ "$1" =~ ${SAFE_PATH_RE} ]] && ! [[ "$1" =~ ${ALIAS_SEGMENT_RE} ]]
+  # 否定する照合で評価エラーを不一致（安全）と取り違えないよう、matches_any で評価エラーを区別する
+  matches_any "$1" "${SAFE_PATH_RE}" && ! matches_any "$1" "${ALIAS_SEGMENT_RE}"
 }
 
 # git status を比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）なしで実行する。
@@ -406,7 +424,7 @@ check_tree() {
 is_protected() {
   local path=$1 rc=1
   shopt -s nocasematch
-  if [[ "${path}" =~ ${BUILTIN_RE} ]] || matches_any "${path}" ${always_res[@]+"${always_res[@]}"}; then
+  if matches_any "${path}" "${BUILTIN_RE}" ${always_res[@]+"${always_res[@]}"}; then
     rc=0
   fi
   shopt -u nocasematch

@@ -148,7 +148,7 @@ glob の書式:
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
 | `unverified-diff` | `true` | HEAD がテストマージコミットだと確認できない |
-| `invalid-glob` | `true` | glob が不正、または `skip-globs` が空 |
+| `invalid-glob` | `true` | glob が不正、`skip-globs` が空、または glob から変換した正規表現を bash が評価できない（判定の途中を含む） |
 | `diff-failed` | `true` | 差分の取得または解析に失敗 |
 | `list-write-failed` | `true` | `RUNNER_TEMP` が使えない、または一覧ファイルを書けない |
 

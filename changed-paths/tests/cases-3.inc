@@ -301,3 +301,11 @@ sub_repo unilink; SKIP=$DEFAULT_SKIP$'\nvendor/**'
 check "submodule の中の ASCII 以外のパスのリンク" true unsafe-tree ""
 sub_repo uni; SKIP=$DEFAULT_SKIP$'\nvendor/**'
 check "submodule の中の ASCII 以外のファイル名は許す（対照）" false all-skip ""
+
+# --- 正規表現を評価できないときは不一致と区別する（codex 22 回目 P1）。glob からは評価できない正規表現を作れない
+# ので、関数を取り出して直接確かめる
+FUNCS=$(sed -n -e '/^matches_any() {/,/^}/p' -e '/^regex_ok() {/,/^}/p' "$SUT")
+unit=$("$SUT_BASH" -c 'set -euo pipefail; finish() { printf "finish %s\n" "$*"; exit 0; }; eval "$1"
+  regex_ok "(" && echo "regex_ok passed"; matches_any x "^y$" "(" ; echo "no finish"' _ "$FUNCS" 2> /dev/null)
+if [ "$unit" = "finish true invalid-glob" ]; then pass=$((pass + 1)); else
+  fail=$((fail + 1)); printf 'FAIL 評価できない正規表現は invalid-glob: %s\n' "$unit"; fi

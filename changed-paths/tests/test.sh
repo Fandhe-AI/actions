@@ -10,7 +10,8 @@ SUT_BASH=$1
 # 各テストは一時リポジトリへ cd するので、検査対象と読み込むファイルは絶対パスにしておく
 SUT=$(cd "$(dirname -- "$2")" && pwd)/$(basename -- "$2")
 HERE=$(cd "$(dirname -- "$0")" && pwd)
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/cp-test.XXXXXX")
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/cp-test.XXXXXX") || exit 2
+[ -d "$ROOT" ] || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 REAL_GIT=$(command -v git)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -25,50 +26,46 @@ SKIP=$DEFAULT_SKIP ALWAYS=$DEFAULT_ALWAYS EVENT=pull_request EXP="" PRH="" TEST_
 new_repo() {
   n=$((n + 1))
   R=$ROOT/r$n
-  "$REAL_GIT" init -q -b main "$R"
+  # 準備の失敗は検査の失敗と区別できないので、その場でテスト全体を止める
+  "$REAL_GIT" init -q -b main "$R" || exit 2
   cd "$R" || exit 2
-  mkdir -p src .claude/hooks .agents/s docs a/x/y
-  echo code > src/a.rs
-  echo doc > .claude/a.md
-  echo doc > .agents/s/b.md
-  echo doc > CLAUDE.md
-  echo doc > docs/CLAUDE.md
-  echo '{}' > skills-lock.json
-  echo hook > .claude/hooks/h.sh
-  echo s > .claude/settings.json
-  git add -A
-  git commit -qm base
-  BASE=$(git rev-parse HEAD)
-  git checkout -q -b pr
+  mkdir -p src .claude/hooks .agents/s docs a/x/y || exit 2
+  { echo code > src/a.rs && echo doc > .claude/a.md && echo doc > .agents/s/b.md && echo doc > CLAUDE.md &&
+    echo doc > docs/CLAUDE.md && echo '{}' > skills-lock.json && echo hook > .claude/hooks/h.sh &&
+    echo s > .claude/settings.json; } || exit 2
+  git add -A || exit 2
+  git commit -qm base || exit 2
+  BASE=$(git rev-parse HEAD) || exit 2
+  git checkout -q -b pr || exit 2
   SKIP=$DEFAULT_SKIP ALWAYS=$DEFAULT_ALWAYS EVENT=pull_request TEST_PATH=$PATH
 }
 
 commit_merge() {
   if [ "${1:-add}" = index ]; then
     # 作業ツリーに作れないパス（gitlink・不正な UTF-8）は index だけで merge commit を作る
-    git commit -q --allow-empty -m change
-    PR=$(git rev-parse HEAD)
-    MERGE=$(git commit-tree "$(git rev-parse "HEAD^{tree}")" -p "$BASE" -p "$PR" -m merge)
-    git update-ref --no-deref HEAD "$MERGE"
+    git commit -q --allow-empty -m change || exit 2
+    PR=$(git rev-parse HEAD) || exit 2
+    MERGE=$(git commit-tree "$(git rev-parse "HEAD^{tree}")" -p "$BASE" -p "$PR" -m merge) || exit 2
+    git update-ref --no-deref HEAD "$MERGE" || exit 2
     # 作れるパスは作業ツリーへ書き出して HEAD と揃える（作れないパスの期待値は unsafe-* で先に決まる）
     git checkout-index -a -f 2> /dev/null || true
     EXP=$MERGE PRH=$PR
     return
   fi
-  git add -A
-  git commit -q --allow-empty -m change
-  PR=$(git rev-parse HEAD)
-  git checkout -q --detach "$BASE"
-  git merge -q --no-ff --no-edit "$PR"
-  MERGE=$(git rev-parse HEAD)
+  git add -A || exit 2
+  git commit -q --allow-empty -m change || exit 2
+  PR=$(git rev-parse HEAD) || exit 2
+  git checkout -q --detach "$BASE" || exit 2
+  git merge -q --no-ff --no-edit "$PR" || exit 2
+  MERGE=$(git rev-parse HEAD) || exit 2
   EXP=$MERGE PRH=$PR
 }
 
 run_sut() {
   OUT=$ROOT/out.$n.$((pass + fail))
   TMPD=$ROOT/tmp.$n.$((pass + fail))
-  : > "$OUT"
-  mkdir -p "$TMPD"
+  : > "$OUT" || exit 2
+  mkdir -p "$TMPD" || exit 2
   LOG=$(PATH=$TEST_PATH GITHUB_OUTPUT=$OUT RUNNER_TEMP=${RT_OVERRIDE-$TMPD} SKIP_GLOBS=$SKIP ALWAYS_RUN_GLOBS=$ALWAYS \
     EVENT_NAME=$EVENT EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH "$SUT_BASH" "$SUT" 2>&1)
   RC=$?
