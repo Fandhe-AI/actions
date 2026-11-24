@@ -142,7 +142,7 @@ glob の書式:
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
 | `gitlink-change` | `true` | submodule の追加・削除か、gitlink のパスが `skip-globs` に一致しない・中身のすべてを `skip-globs` で覆えない・中身に常時実行の一致がありうる submodule の参照の更新（注意事項の「submodule の参照の更新」を参照） |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
-| `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
+| `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。または、head の初期化済みの submodule の中に `unsafe-path` と同じ条件のパスのシンボリックリンクがある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
 | `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、注意事項の「シンボリックリンク」の許可条件を満たさないリンクがある（常時実行のパス・skip 対象外のパス・配下を skip 対象で覆えないか配下に常時実行の一致がありうるディレクトリのリンクなど） |
 | `dirty-worktree` | `true` | 作業ツリーかインデックスが `HEAD` と一致しない（前提条件を参照） |
 | `no-changes` | `true` | 差分が 0 件 |
@@ -222,6 +222,11 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   解決し、先頭の `../` の後に通常のセグメントだけが続く形（`../../LICENSE`、`AGENTS.md` など）だけを
   通常ファイルと確かめられます。絶対パス・途中の `.` や `..`・ルートの外・途中にリンクや submodule がある指し先は、
   配下まで覆われている必要があります
+
+  初期化済みの submodule の中のリンクも、親から見たパスで同じ条件を確かめ、パスが `unsafe-path` と同じ条件なら
+  `unsafe-tree` です。submodule の中のリンク以外のファイル名は確かめません（ASCII 以外の名前の仕様書なども
+  許します）。中身は参照の更新でしか変わらず、配下に常時実行の一致がありうれば綴りによらず `gitlink-change`
+  になるためです
 
   skip 対象のパスのリンクは、指し先が skip 対象外ならその変更が実体のパスで実行されるので、別名にはなりません。
   コードの場所にあるリンク（crate ごとの `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを

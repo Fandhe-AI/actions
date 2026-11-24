@@ -283,6 +283,9 @@ check_sub_links() {
     fi
     [[ "${rec}" == *$'\t'* ]] || finish true diff-failed
     [ "${rec%% *}" = "${SYMLINK}" ] || continue
+    # リンクのパスは親と同じく別名になりうる綴りを拒む。リンク以外は参照の更新でしか変わらず、配下に常時実行の
+    # 一致がありうれば綴りによらず gitlink-change になるので、ASCII 以外のファイル名（日本語の仕様書など）は許す
+    is_safe_path "${prefix}${rec#*$'\t'}" || finish true unsafe-tree
     oid=${rec#* * }
     link_is_safe "${prefix}${rec#*$'\t'}" "${dir}" "${commit}" "${rec#*$'\t'}" "${oid%%$'\t'*}" ||
       finish true symlink-in-tree

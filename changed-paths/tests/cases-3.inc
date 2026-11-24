@@ -186,6 +186,7 @@ sub_repo() {
   new_repo; SUBSRC=$ROOT/subsrc$n
   "$REAL_GIT" init -q -b main "$SUBSRC"
   (cd "$SUBSRC" && echo one > lib.rs && echo two > b.rs && { [ "${1:-}" != link ] || ln -s lib.rs alias.rs; } &&
+    { [ "${1:-}" != unilink ] || ln -s lib.rs $'\xc3\xa9.rs'; } && { [ "${1:-}" != uni ] || echo s > $'\xe4\xbb\x95.md'; } &&
     git add -A && git commit -qm s) || exit 2
   git -c protocol.file.allow=always submodule add -q "$SUBSRC" vendor/sub > /dev/null 2>&1 || exit 2
   git commit -qm base2; BASE=$(git rev-parse HEAD)
@@ -294,3 +295,9 @@ link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link/**'; echo x >>
 check "配下を覆ってもリンクのパスが skip 対象外" true symlink-in-tree ""
 link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/link\ndocs/link/**'; echo x >> .agents/s/b.md; commit_merge
 check "リンクのパスと配下を覆えば skip（対照）" false all-skip ""
+
+# --- submodule の中のリンクのパスの安全性（codex 21 回目 P1）
+sub_repo unilink; SKIP=$DEFAULT_SKIP$'\nvendor/**'
+check "submodule の中の ASCII 以外のパスのリンク" true unsafe-tree ""
+sub_repo uni; SKIP=$DEFAULT_SKIP$'\nvendor/**'
+check "submodule の中の ASCII 以外のファイル名は許す（対照）" false all-skip ""
