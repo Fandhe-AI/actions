@@ -285,3 +285,6 @@ new_repo; echo tmp > .agents/s/.gitignore; commit_merge
 check "skip 対象の下の .gitignore も常時実行" true always-run-path
 new_repo; echo tmp > .GitIgnore; commit_merge
 check "大文字小文字違いの .gitignore も常時実行" true always-run-path
+new_repo; git rm -rq .agents; git commit -qm rm; ln -s CLAUDE.md .agents; git add -A; git commit -qm l; BASE=$(git rev-parse HEAD)
+echo x >> CLAUDE.md; SKIP=$DEFAULT_SKIP$'\nCLAUDE.md'; commit_merge
+check "cover の根にあるファイルを指すリンクは glob の一致を求める" true symlink-in-tree ""
