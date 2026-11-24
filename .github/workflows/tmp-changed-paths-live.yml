@@ -1,0 +1,54 @@
+# 一時的な実機確認用（確認後にブランチごと削除する）。main には入れない。
+name: tmp changed-paths live
+
+on:
+  pull_request:
+    branches: [tmp/cp-live-base]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@tmp/cp-live-head
+        with:
+          skip-globs: |
+            .agents/**
+            .claude/**
+            skills-lock.json
+            CLAUDE.md
+            AGENTS.md
+          always-run-globs: |
+            .claude/hooks/**
+            .claude/settings*.json
+
+      - name: Show result
+        shell: bash
+        env:
+          RUN: ${{ steps.paths.outputs.run }}
+          REASON: ${{ steps.paths.outputs.reason }}
+          FILES: ${{ steps.paths.outputs.code-files }}
+        run: |
+          set -euo pipefail
+          echo "live-result run=${RUN} reason=${REASON} bash=${BASH_VERSION}"
+          if [ -n "${FILES}" ]; then
+            echo "live-result code-files lines=$(wc -l < "${FILES}" | tr -d ' ')"
+          fi
+
+      - name: Heavy step
+        if: steps.paths.outputs.run != 'false'
+        shell: bash
+        run: echo "live-result heavy-ran"
