@@ -140,7 +140,7 @@ glob の書式:
 | `always-run-path` | `true` | 組み込みの常時実行（`.github/**`、`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`・`.gitignore`）か `always-run-globs` に一致 |
 | `type-change` | `true` | ファイルの種別が変わった（通常ファイルと symlink など） |
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
-| `gitlink-change` | `true` | submodule の追加・削除か、中身のすべてを `skip-globs` で覆えない（または中身に常時実行の一致がありうる）submodule の参照の更新（注意事項を参照） |
+| `gitlink-change` | `true` | submodule の追加・削除か、gitlink のパスが `skip-globs` に一致しない・中身のすべてを `skip-globs` で覆えない・中身に常時実行の一致がありうる submodule の参照の更新（注意事項の「submodule の参照の更新」を参照） |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
 | `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
 | `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、注意事項の「シンボリックリンク」の許可条件を満たさないリンクがある（常時実行のパス・skip 対象外のパス・配下を skip 対象で覆えないか配下に常時実行の一致がありうるディレクトリのリンクなど） |
