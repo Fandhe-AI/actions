@@ -253,3 +253,19 @@ bump_repo; ALWAYS=$DEFAULT_ALWAYS$'\nvendor/sub/build.rs'
 check "中身に常時実行がありうる submodule の参照の更新" true gitlink-change ""
 bump_repo; ALWAYS=$DEFAULT_ALWAYS$'\n**/build.rs'
 check "** で始まる常時実行は submodule の中にも及ぶ" true gitlink-change ""
+
+# --- リンクと submodule の配下がすべて skip 対象か（codex 16 回目 P1）
+link_repo docs/link ../.agents/s; SKIP=$DEFAULT_SKIP$'\ndocs/*'; echo x >> .agents/s/b.md; commit_merge
+check "配下を覆わない glob に一致するディレクトリのリンク" true symlink-in-tree ""
+link_repo docs/link.md ../.agents/s/b.md; SKIP=$DEFAULT_SKIP$'\ndocs/link.md'; echo x >> .agents/s/b.md; commit_merge
+check "ファイルを指すリンクは完全一致の glob でよい（対照）" false all-skip ""
+link_repo docs/gone ../nowhere; SKIP=$DEFAULT_SKIP$'\ndocs/*'; echo x >> .agents/s/b.md; commit_merge
+check "指し先の無いリンクは配下も覆う glob を求める" true symlink-in-tree ""
+link_repo .claude/gone ../nowhere; echo x >> .agents/s/b.md; commit_merge
+check "指し先の無いリンクでも /** で覆えば skip（対照）" false all-skip ""
+bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub'
+check "gitlink だけに一致する glob では参照の更新を skip しない" true gitlink-change ""
+bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub/**'
+check "配下を覆う glob なら参照の更新を skip（対照）" false all-skip ""
+bump_repo; SKIP=$DEFAULT_SKIP
+check "skip 対象外の submodule の参照の更新" true gitlink-change ""

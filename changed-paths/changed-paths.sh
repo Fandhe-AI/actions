@@ -138,11 +138,13 @@ glob_to_dir_regex() {
 }
 
 # 改行区切りの glob を compiled 配列の正規表現にし、配下に一致を持ちうるディレクトリの正規表現を
-# compiled_dirs 配列にする。空行と `#` で始まる行は無視する
+# compiled_dirs 配列に、配下を必ず覆うパスの正規表現（末尾が `/**` の glob の `/**` より前と、その下）を
+# compiled_covers 配列にする。空行と `#` で始まる行は無視する
 compile_globs() {
   local line regex dir_regex lines=() saved_ifs=${IFS}
   compiled=()
   compiled_dirs=()
+  compiled_covers=()
   set -f
   IFS=$'\n'
   # shellcheck disable=SC2206 # 改行で分割する（glob 展開は set -f で止めている）
@@ -160,6 +162,14 @@ compile_globs() {
     compiled[${#compiled[@]}]=${regex}
     dir_regex=$(glob_to_dir_regex "${line}") || return 1
     [ -z "${dir_regex}" ] || compiled_dirs[${#compiled_dirs[@]}]=${dir_regex}
+    case "${line}" in
+      */'**')
+        # `P/**` は P の下の全パスに一致する（P 自身には一致しない）ので、P か P の下のパスの配下はすべて覆う
+        regex=$(glob_to_regex "${line%/\*\*}") || return 1
+        regex=${regex#^}
+        compiled_covers[${#compiled_covers[@]}]="^(${regex%\$})(/.*)?\$"
+        ;;
+    esac
   done
 }
 
@@ -213,9 +223,21 @@ dir_is_empty() {
 # シンボリックリンクは指し先を解決しない。差分には実体のパスしか出ないので、skip 対象外（または常時実行）の
 # パスにあるリンクの指し先が skip 対象なら、実体の変更が skip されたままビルドの読む内容が変わる。
 # そのため、skip 対象で常時実行でないパスのリンクだけを許し、それ以外が 1 つでもあれば全体実行にする
-# （skip 対象のリンクの指し先が skip 対象外なら、その変更は実体のパスで元々実行される）
-link_is_safe() {
-  matches_any "$1" "${skip_res[@]}" && ! is_protected "$1" && ! may_contain_protected "$1"
+# （skip 対象のリンクの指し先が skip 対象外なら、その変更は実体のパスで元々実行される）。
+# ディレクトリを指すリンクは配下のパスも生むので、作業ツリー上で指し先が通常ファイルでなければ
+# （ディレクトリ・指し先なし）、配下もすべて skip 対象で常時実行の一致がありえないことを求める
+link_is_safe() { # ツリー上のパス 作業ツリー上のパス
+  ! is_protected "$1" || return 1
+  if [ -f "$2" ] && ! [ -d "$2" ]; then
+    matches_any "$1" "${skip_res[@]}"
+  else
+    subtree_is_skip "$1"
+  fi
+}
+
+# パスとその配下のすべてが skip 対象で、配下に always-run-globs の一致がありえないか
+subtree_is_skip() {
+  matches_any "$1" ${skip_cover_res[@]+"${skip_cover_res[@]}"} && ! may_contain_protected "$1"
 }
 
 # 初期化済みの submodule の commit のツリーにあるリンクを、親から見たパス（prefix 付き）で確かめる
@@ -232,7 +254,7 @@ check_sub_links() {
     fi
     [[ "${rec}" == *$'\t'* ]] || finish true diff-failed
     [ "${rec%% *}" = "${SYMLINK}" ] || continue
-    link_is_safe "${prefix}${rec#*$'\t'}" || finish true symlink-in-tree
+    link_is_safe "${prefix}${rec#*$'\t'}" "${dir}/${rec#*$'\t'}" || finish true symlink-in-tree
   done <&4
   exec 4<&- || finish true diff-failed
   [ "${ended}" = 1 ] || finish true diff-failed
@@ -297,10 +319,8 @@ check_repo() {
 }
 
 check_worktree() {
-  local cdup
-  cdup=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
   index_dir=$(mktemp -d "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
-  check_repo "${cdup:-.}" "${head}" ""
+  check_repo "${root_dir}" "${head}" ""
 }
 
 # base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
@@ -335,7 +355,7 @@ check_tree() {
     path=${entry#*$'\t'}
     is_safe_path "${path}" || finish true unsafe-tree
     if [ "${entry%% *}" = "${SYMLINK}" ]; then
-      link_is_safe "${path}" || finish true symlink-in-tree
+      link_is_safe "${path}" "${root_dir}/${path}" || finish true symlink-in-tree
     fi
     printf '%s\n' "${path}" >&3 || finish true diff-failed
   done <&4
@@ -390,6 +410,7 @@ if [ "${#compiled[@]}" -eq 0 ]; then
   finish true invalid-glob
 fi
 skip_res=("${compiled[@]}")
+skip_cover_res=(${compiled_covers[@]+"${compiled_covers[@]}"})
 compile_globs "${ALWAYS_RUN_GLOBS:-}" || {
   echo "::warning::changed-paths: always-run-globs に使えない glob があるので全体実行にする"
   finish true invalid-glob
@@ -447,11 +468,12 @@ while IFS= read -r -d '' meta; do
   if [ "${status}" != "M" ] && { [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; }; then
     finish true gitlink-change
   fi
-  # 既存の submodule の参照の更新は中身を変える。中身に always-run-globs の一致がありうるなら全体実行
-  if { [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; } && may_contain_protected "${path}"; then
-    finish true gitlink-change
-  fi
-  if ! matches_any "${path}" "${skip_res[@]}"; then
+  # 既存の submodule の参照の更新は中身を変える。更新前の commit は取得されていないことが多く中身を比べられない
+  # ので、中身がすべて skip 対象で常時実行の一致がありえない（`vendor/sub/**` などで覆う）ときだけ skip し、
+  # それ以外は全体実行にする
+  if [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; then
+    subtree_is_skip "${path}" || finish true gitlink-change
+  elif ! matches_any "${path}" "${skip_res[@]}"; then
     if [ -z "${list_file}" ]; then
       list_file=$(mktemp "${temp_dir%/}/changed-paths.XXXXXX") || {
         list_file=""
@@ -468,6 +490,9 @@ exec 4<&- || finish true diff-failed
 [ "${ended}" = 1 ] || finish true diff-failed
 [ -z "${meta}" ] || finish true diff-failed
 [ "${count}" -gt 0 ] || finish true no-changes
+# ツリーのパスは repo のルートからの相対なので、作業ツリーを見るときはルートを付ける
+root_dir=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
+root_dir=${root_dir:-.}
 check_tree "${base}"
 check_tree "${head}"
 check_worktree
