@@ -138,7 +138,7 @@ glob の書式:
 | `always-run-path` | `true` | 組み込みの常時実行（`.github/**`、`.gitmodules`、`.lfsconfig`、全階層の `.gitattributes`）か `always-run-globs` に一致 |
 | `type-change` | `true` | ファイルの種別が変わった（通常ファイルと symlink など） |
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
-| `gitlink-change` | `true` | submodule の追加・削除 |
+| `gitlink-change` | `true` | submodule の追加・削除か、中身に `always-run-globs` の一致がありうる submodule の参照の更新 |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
 | `unsafe-tree` | `true` | base か head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
 | `symlink-in-tree` | `true` | base か head のツリー（head の初期化済みの submodule の中を含む）に、`skip-globs` に一致しないか常時実行のパスのシンボリックリンクがある（注意事項の「シンボリックリンク」を参照） |
@@ -209,11 +209,16 @@ bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-path
   `merge_group` では常に全体実行です）。どちらも使わない場合は、マージ後の main の全体実行で検出する前提になります
 - **シンボリックリンク**: 差分には実体のパスしか出ないので、既存のリンクの実体だけを変える PR は、リンクの
   パスから見える内容が変わっても実体のパスで判定されます。そのため、リンクの指し先は解決せず、`skip-globs` に
-  一致し、かつ常時実行でないパスにあるリンクだけを許します。それ以外のパスにリンクが 1 本でもあれば、差分に
+  一致し、かつ常時実行でないパスにあるリンクだけを許します。ディレクトリを指すリンクもあるので、リンクの配下に
+  `always-run-globs` の一致がありうる場合（`.claude/hooks/**` に対する `.claude/hooks` のリンクなど）も許しません。それ以外のパスにリンクが 1 本でもあれば、差分に
   かかわらず `symlink-in-tree`（全体実行・一覧は空）です。skip 対象のパスのリンクは、指し先が skip 対象外なら
   その変更が実体のパスで実行されるので、別名にはなりません。コードの場所にあるリンク（crate ごとの
   `LICENSE` など）でも skip を効かせたい場合は、ビルドが読まないことを確かめたうえで、そのリンクのパスを
   `skip-globs` に足してください
+- **配下の常時実行**: ディレクトリを指すリンクの配下と submodule の中身は、`always-run-globs` の glob が
+  一致しうるかで判定します（実際の中身は見ません）。`**/build.rs` のように `**` で始まる glob は、すべての
+  リンクと submodule の参照の更新を全体実行にします。組み込みの常時実行（`.github`・`.gitmodules`・`.lfsconfig`・
+  `.gitattributes`）は、git と GitHub がリンクや submodule を経由して読まないので、配下には適用しません
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
   コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
   一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）

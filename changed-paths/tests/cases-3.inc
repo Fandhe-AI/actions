@@ -228,3 +228,28 @@ sub_repo link
 check "初期化済みの submodule の中のリンク" true symlink-in-tree ""
 sub_repo link; SKIP=$DEFAULT_SKIP$'\nvendor/**'
 check "submodule ごと skip 対象ならリンクも skip 対象（対照）" false all-skip ""
+
+# --- ディレクトリを指すリンクの配下・submodule の中の常時実行（codex 15 回目 P1）
+link_repo .claude/rules ../.agents/s; ALWAYS=$DEFAULT_ALWAYS$'\n.claude/rules/**'; echo x >> .agents/s/b.md; commit_merge
+check "配下が常時実行になるディレクトリのリンク" true symlink-in-tree ""
+link_repo .claude/skills/s ../../.agents/s; echo x >> .agents/s/b.md; commit_merge
+check "配下に常時実行の無いディレクトリのリンク（対照）" false all-skip ""
+link_repo .claude/rules ../.agents/s; ALWAYS=$DEFAULT_ALWAYS$'\n.CLAUDE/RULES/x.md'; echo x >> .agents/s/b.md; commit_merge
+check "配下の常時実行は大文字小文字を区別しない" true symlink-in-tree ""
+bump_repo() { # submodule の参照を進める PR
+  new_repo; SUBSRC=$ROOT/subsrc$n
+  "$REAL_GIT" init -q -b main "$SUBSRC"
+  (cd "$SUBSRC" && echo one > lib.rs && git add -A && git commit -qm s) || exit 2
+  git -c protocol.file.allow=always submodule add -q "$SUBSRC" vendor/sub > /dev/null 2>&1 || exit 2
+  git commit -qm base2; BASE=$(git rev-parse HEAD)
+  (cd vendor/sub && echo two > build.rs && git add -A && git commit -qm bump) || exit 2
+  git add vendor/sub; commit_merge
+  git -c protocol.file.allow=always submodule update -q --init > /dev/null 2>&1 || exit 2
+  SKIP=$DEFAULT_SKIP$'\nvendor/**'
+}
+bump_repo
+check "skip 対象の submodule の参照の更新（対照）" false all-skip ""
+bump_repo; ALWAYS=$DEFAULT_ALWAYS$'\nvendor/sub/build.rs'
+check "中身に常時実行がありうる submodule の参照の更新" true gitlink-change ""
+bump_repo; ALWAYS=$DEFAULT_ALWAYS$'\n**/build.rs'
+check "** で始まる常時実行は submodule の中にも及ぶ" true gitlink-change ""

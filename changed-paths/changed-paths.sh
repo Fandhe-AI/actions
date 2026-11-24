@@ -113,10 +113,36 @@ glob_to_regex() {
   printf '^%s$' "${out}"
 }
 
-# 改行区切りの glob を compiled 配列の正規表現にする。空行と `#` で始まる行は無視する
+# glob に一致するパスを配下に持ちうるディレクトリの正規表現にする（glob_to_regex が通した glob だけを渡す）。
+# 先頭から k セグメント（最後のセグメントの手前まで）に一致するパスと、`**` に達したらその下の全パスが該当する。
+# 該当するディレクトリが無い（1 セグメントの glob）ときは空を返す
+glob_to_dir_regex() {
+  local rest="$1/" seg part out="" alts=() joined="" alt
+  while [ -n "${rest}" ]; do
+    seg=${rest%%/*}
+    rest=${rest#*/}
+    if [ "${seg}" = '**' ]; then
+      alts+=("${out}.+")
+      break
+    fi
+    [ -n "${rest}" ] || break
+    part=$(segment_to_regex "${seg}") || return 1
+    out="${out}${part}"
+    alts+=("${out}")
+    out="${out}/"
+  done
+  for alt in ${alts[@]+"${alts[@]}"}; do
+    joined="${joined:+${joined}|}${alt}"
+  done
+  [ -z "${joined}" ] || printf '^(%s)$' "${joined}"
+}
+
+# 改行区切りの glob を compiled 配列の正規表現にし、配下に一致を持ちうるディレクトリの正規表現を
+# compiled_dirs 配列にする。空行と `#` で始まる行は無視する
 compile_globs() {
-  local line regex lines=() saved_ifs=${IFS}
+  local line regex dir_regex lines=() saved_ifs=${IFS}
   compiled=()
+  compiled_dirs=()
   set -f
   IFS=$'\n'
   # shellcheck disable=SC2206 # 改行で分割する（glob 展開は set -f で止めている）
@@ -132,6 +158,8 @@ compile_globs() {
     esac
     regex=$(glob_to_regex "${line}") || return 1
     compiled[${#compiled[@]}]=${regex}
+    dir_regex=$(glob_to_dir_regex "${line}") || return 1
+    [ -z "${dir_regex}" ] || compiled_dirs[${#compiled_dirs[@]}]=${dir_regex}
   done
 }
 
@@ -187,7 +215,7 @@ dir_is_empty() {
 # そのため、skip 対象で常時実行でないパスのリンクだけを許し、それ以外が 1 つでもあれば全体実行にする
 # （skip 対象のリンクの指し先が skip 対象外なら、その変更は実体のパスで元々実行される）
 link_is_safe() {
-  matches_any "$1" "${skip_res[@]}" && ! is_protected "$1"
+  matches_any "$1" "${skip_res[@]}" && ! is_protected "$1" && ! may_contain_protected "$1"
 }
 
 # 初期化済みの submodule の commit のツリーにあるリンクを、親から見たパス（prefix 付き）で確かめる
@@ -330,6 +358,19 @@ is_protected() {
   return "${rc}"
 }
 
+# パスの配下（ディレクトリを指すリンクの先や submodule の中）に always-run-globs の一致がありうるか。
+# 組み込みの常時実行（.github・.gitmodules・.lfsconfig・.gitattributes）は git と GitHub がツリー上の
+# 実際のパスでしか読まないので、リンクや submodule の配下は対象にしない
+may_contain_protected() {
+  local rc=1
+  shopt -s nocasematch
+  if matches_any "$1" ${always_dir_res[@]+"${always_dir_res[@]}"}; then
+    rc=0
+  fi
+  shopt -u nocasematch
+  return "${rc}"
+}
+
 # 差分の基準は pull_request のテストマージコミットだけ。それ以外は入力の検証より先に全体実行で返す
 [ "${EVENT_NAME:-}" = "pull_request" ] || finish true not-pull-request
 
@@ -354,6 +395,7 @@ compile_globs "${ALWAYS_RUN_GLOBS:-}" || {
   finish true invalid-glob
 }
 always_res=(${compiled[@]+"${compiled[@]}"})
+always_dir_res=(${compiled_dirs[@]+"${compiled_dirs[@]}"})
 
 [[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
 [[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
@@ -403,6 +445,10 @@ while IFS= read -r -d '' meta; do
     finish true symlink-change
   fi
   if [ "${status}" != "M" ] && { [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; }; then
+    finish true gitlink-change
+  fi
+  # 既存の submodule の参照の更新は中身を変える。中身に always-run-globs の一致がありうるなら全体実行
+  if { [ "${old_mode}" = "${GITLINK}" ] || [ "${new_mode}" = "${GITLINK}" ]; } && may_contain_protected "${path}"; then
     finish true gitlink-change
   fi
   if ! matches_any "${path}" "${skip_res[@]}"; then
