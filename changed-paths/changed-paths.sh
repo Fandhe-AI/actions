@@ -38,10 +38,15 @@ readonly END_MARK='changed-paths:end'
 
 list_file=""
 diff_file=""
+tree_file=""
+fold_file=""
 # 後片付けはすべてベストエフォート。output を書いた後の失敗で step を落とさない
 # shellcheck disable=SC2329 # EXIT trap から呼ぶ
 cleanup() {
-  [ -z "${diff_file}" ] || rm -f -- "${diff_file}" 2> /dev/null || true
+  local f
+  for f in "${diff_file}" "${tree_file}" "${fold_file}"; do
+    [ -z "${f}" ] || rm -f -- "${f}" 2> /dev/null || true
+  done
 }
 trap cleanup EXIT
 
@@ -138,6 +143,40 @@ matches_any() {
   return 1
 }
 
+# 判定してよいパス（差分のパスとツリーのエントリで共通の定義）。ASCII の許可した文字だけで、
+# 別の OS で同じファイルの別名になりうるセグメント（`.` か空白で終わる）を含まない
+is_safe_path() {
+  [[ "$1" =~ ${SAFE_PATH_RE} ]] && ! [[ "$1" =~ ${ALIAS_SEGMENT_RE} ]]
+}
+
+# head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
+# 差分に出ないパスとの衝突（skip 対象のパスと大文字小文字だけ違うコードのパスなど）は差分だけでは
+# 見えないため、ツリー全体のエントリ（ディレクトリを含む）が安全なパスで、ASCII の大文字小文字の
+# 畳み込みで重複しないことを run=false と code-files の前提にする
+check_tree() {
+  local entry ended=0 dups
+  tree_file=$(mktemp "${temp_dir%/}/changed-paths-tree.XXXXXX") || finish true diff-failed
+  fold_file=$(mktemp "${temp_dir%/}/changed-paths-fold.XXXXXX") || finish true diff-failed
+  git ls-tree -r -t --full-tree --name-only -z "${head}" > "${tree_file}" 2> /dev/null || finish true diff-failed
+  printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
+  # 一覧はエントリごとに開き直さず、fd 3 で 1 回だけ開いて書く
+  exec 3> "${fold_file}" || finish true diff-failed
+  while IFS= read -r -d '' entry; do
+    [ "${ended}" = 0 ] || finish true diff-failed
+    if [ "${entry}" = "${END_MARK}" ]; then
+      ended=1
+      continue
+    fi
+    is_safe_path "${entry}" || finish true unsafe-tree
+    printf '%s\n' "${entry}" >&3 || finish true diff-failed
+  done < "${tree_file}"
+  exec 3>&- || finish true diff-failed
+  [ "${ended}" = 1 ] || finish true diff-failed
+  # エントリは安全なパス（改行を含まない ASCII）なので、行単位で畳み込みの重複を数えられる
+  dups=$(tr '[:upper:]' '[:lower:]' < "${fold_file}" | sort | uniq -d) || finish true diff-failed
+  [ -z "${dups}" ] || finish true unsafe-tree
+}
+
 # 常時実行の判定は大文字小文字を区別しない（区別しない FS では同じファイルになる）
 is_protected() {
   local path=$1 rc=1
@@ -211,9 +250,7 @@ while IFS= read -r -d '' meta; do
   status=${BASH_REMATCH[3]}
   count=$((count + 1))
 
-  if ! [[ "${path}" =~ ${SAFE_PATH_RE} ]] || [[ "${path}" =~ ${ALIAS_SEGMENT_RE} ]]; then
-    finish true unsafe-path
-  fi
+  is_safe_path "${path}" || finish true unsafe-path
   if is_protected "${path}"; then
     finish true always-run-path
   fi
@@ -240,5 +277,6 @@ done < "${diff_file}"
 [ "${ended}" = 1 ] || finish true diff-failed
 [ -z "${meta}" ] || finish true diff-failed
 [ "${count}" -gt 0 ] || finish true no-changes
+check_tree
 [ -z "${list_file}" ] || finish true non-skip-path
 finish false all-skip

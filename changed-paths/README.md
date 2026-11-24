@@ -13,7 +13,8 @@ context が報告されないまま PR がマージ不能になることがあ�
   （テストマージコミット）であり、その両親が読めて、第 2 親が PR の head であること。満たさない場合は常に `run=true`（`unverified-diff`）に
   なり、skip が効きません。推奨は、`actions/checkout` を **`fetch-depth: 2`** で実行し、`ref` と `path` は
   既定のままにすることです（`fetch-depth: 1` では親が無いので満たしません）
-- bash と git のみを使います（jq / Python / `gh` は不要。bash 3.2 でも動作します）
+- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`）だけを使います（jq / Python / `gh` は不要。
+  bash 3.2 と Windows の Git Bash でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
 
 ## セットアップ
@@ -92,6 +93,8 @@ glob の書式:
 `**/*e*` のように形式は正しくても広く一致する glob は検出できないので、呼び出し側で範囲を確認してください。
 
 `always-run-globs` と組み込みの常時実行は大文字小文字を区別せず、`skip-globs` は区別します。
+大文字小文字を区別しない FS で別のパスと同じファイルになる変更は、`skip-globs` に一致しても skip しません
+（`unsafe-tree`）。
 
 ## Outputs
 
@@ -110,6 +113,7 @@ glob の書式:
 | `symlink-change` | `true` | symlink の追加・変更・削除 |
 | `gitlink-change` | `true` | submodule の追加・削除 |
 | `unsafe-path` | `true` | ASCII の英数字と `. _ / + @ -`、空白以外を含むパス（日本語名を含む）、または `.` か空白で終わるセグメントを含むパス |
+| `unsafe-tree` | `true` | head のツリー（差分に出ないファイルとディレクトリを含む）に、`unsafe-path` と同じ条件のパスか、大文字小文字だけが違うパスの組がある。大文字小文字を区別しない FS では差分に出ないファイルの中身も変わりうるため、skip も一覧の確定もしない |
 | `no-changes` | `true` | 差分が 0 件 |
 | `not-pull-request` | `true` | `pull_request` 以外のイベント |
 | `unverified-diff` | `true` | HEAD がテストマージコミットだと確認できない |
@@ -146,8 +150,10 @@ glob の書式:
   `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
   `reason` は、全体実行を即決する条件（`unsafe-path`・`always-run-path`・`type-change`・`symlink-change`・
   `gitlink-change`、途中の `diff-failed`・`list-write-failed`）のうち差分の並び順で最初に見つかったものになり、
-  いずれも `run=true` です。`non-skip-path` は、即決する条件が無いまま差分を最後まで読み切ったときだけ返ります
-  （このときだけ `code-files` が入ります）
+  いずれも `run=true` です。差分を最後まで読み切った後に head のツリー全体を確かめ（`unsafe-tree`）、
+  それも通ったときだけ `non-skip-path`（このときだけ `code-files` が入ります）か `all-skip` を返します。
+  許可していない文字（日本語名や `~ ( ) [ ] # = ,` など）を含むパスや、`.` か空白で終わるセグメントが
+  ツリーに 1 つでもある repo では常に `unsafe-tree` になり、skip は効きません
 - **PR の向き先**: 判定は向き先（base）との差分ですが、check-run は head の commit に付きます。
   ある向き先で `all-skip` になった check は、向き先の付け替えや、同じ head を別のブランチへ向けた PR でも、
   同じ名前の必須 check を満たしてしまいます。次のどちらかにしてください
