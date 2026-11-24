@@ -134,9 +134,26 @@ gh api repos/actions/deploy-pages/git/tags/<tag-object-sha> --jq '.object.sha'
   `Multiple artifacts named "github-pages"` で失敗する。run ごと・attempt ごとに別名にすることで、
   再実行でも重複せず、入力の成果物名とも異なる。前提として、同じ `artifact-name` で Pages artifact を
   作る呼び出しは同一 attempt に 1 つだけとする
-- **初回に成果物が見つからない一時的な失敗**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
-  一覧に成果物が含まれず失敗することがある（上流 `actions/deploy-pages#451`）。本 workflow はこれを
-  防げない。失敗ジョブの再実行（Re-run failed jobs）は別名の成果物を作り直すため、復旧できる見込み
+- **成果物が見つからない一時的な失敗と再試行**: upload 直後に `deploy-pages` が成果物一覧を読んだ際、
+  一覧に成果物が含まれず `No artifacts named ...` で失敗することがある（上流 `actions/deploy-pages#451`。
+  GitHub 側の一覧への反映遅れと推定しているが未確認）。本 workflow は、デプロイ作成前の失敗を
+  同じ成果物名のまま 20 秒・60 秒の待機を挟んで再試行する（初回を含め最大 3 回）。この再試行で
+  上記の失敗を防げるかは未実証。3 回とも失敗した場合はジョブが失敗する。失敗ジョブの再実行
+  （Re-run failed jobs）は別名の成果物を作り直すため再試行の手段になるが、再実行でも同じ失敗が
+  続いた例がある
+  - 再試行の対象: `deploy-pages` は失敗理由を出力しないため、成果物不在の失敗だけは選別できない。
+    固定中の v5.0.0 が `page_url` をデプロイ作成後（完了待ちの前）に出力することを利用し、`page_url` が
+    空の失敗（作成前の失敗）だけを再試行する。`id-token` 権限不足・Pages 未有効化・成果物名の重複
+    なども作成前の失敗のため、失敗が確定するまで 80 秒余り長くかかる
+  - 再試行しない失敗: デプロイ作成後の失敗（完了待ちのタイムアウト、状態取得エラーの超過、Pages 側の
+    失敗）。再試行せずジョブが失敗する
+  - 二重作成の可能性: 作成 API の応答だけが失われた場合（通信エラー・5xx 等）は作成済みでも再試行する。
+    このときも成果物と `pages_build_version`（`GITHUB_SHA`）は同じで、同じ内容の再デプロイの要求になる。
+    GitHub 側が 2 回目の要求をどう扱うかは `deploy-pages` のソースからは分からず未確認
+  - 再試行で成功したジョブにも、失敗した試行のエラー注釈は残る
+  - `timeout-minutes` は待機と再試行を含むジョブ全体に効く（再試行 2 回の待機は計 80 秒）。既定の 10 分は
+    `deploy-pages` の完了待ちの上限（`timeout` 既定 600000 ms = 10 分、デプロイ作成から起算）と同じ長さの
+    ため、完了待ちが長引く場合はジョブの timeout が先に来る。ジョブの timeout・キャンセル後は再試行しない
 - **`concurrency` は呼び出し側で設定する**（reusable workflow のトップレベル concurrency は
   機能しない）。Pages のデプロイ中断は中途半端な公開状態を招くため
   `cancel-in-progress: false` を推奨
