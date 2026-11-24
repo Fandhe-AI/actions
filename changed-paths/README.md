@@ -14,7 +14,8 @@ context が報告されないまま PR がマージ不能になることがあ�
   なり、skip が効きません。推奨は、`actions/checkout` を **`fetch-depth: 2`** で実行し、`ref` と `path` は
   既定のままにすることです（`fetch-depth: 1` では親が無いので満たしません）
 - 作業ツリーとインデックスが `HEAD` と一致していること（未 commit・staged の変更、ignore されていない
-  未追跡のファイル、assume-unchanged / skip-worktree の印が無い）。満たさない場合は `run=true`
+  未追跡のファイル、assume-unchanged / skip-worktree の印、初期化していない submodule のディレクトリに残った
+  ファイルが無い）。満たさない場合は `run=true`
   （`dirty-worktree`）です。判定は commit 間の差分なので、再利用した checkout に残った変更はテストに
   見えても判定には見えないためです。`actions/checkout` の直後に置けば満たします（既定の `clean: true`）。
   前の step が ignore されていないファイルを作ると、毎回全体実行になります。`actions/checkout` の
@@ -23,7 +24,7 @@ context が報告されないまま PR がマージ不能になることがあ�
   インデックスの stat 情報に頼らず全ファイルの内容を `HEAD` と照合し（キャッシュ復元などで同じサイズと時刻の
   別内容に差し替えられたファイルも見つけます。追跡しているファイルをすべて読むので、大きな repo では
   数秒かかります）、読めないディレクトリなどの警告も `diff-failed` にします
-- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`）だけを使います（jq / Python / `gh` は不要。
+- bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`・`-quit` に対応した `find`）だけを使います（jq / Python / `gh` は不要。
   bash 3.2 と Windows の Git Bash でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
 

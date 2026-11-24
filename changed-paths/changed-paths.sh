@@ -173,6 +173,29 @@ strict_status() {
   [ ! -s "${tree_file}" ] || finish true dirty-worktree
 }
 
+check_gitlinks() {
+  local rec path cdup found ended=0
+  cdup=$(git rev-parse --show-cdup 2> /dev/null) || finish true diff-failed
+  git ls-files -s -z --full-name -- ':/' > "${tree_file}" 2> /dev/null || finish true diff-failed
+  printf '%s\0' "${END_MARK}" >> "${tree_file}" || finish true diff-failed
+  exec 4< "${tree_file}" || finish true diff-failed
+  while IFS= read -r -d '' rec; do
+    [ "${ended}" = 0 ] || finish true diff-failed
+    if [ "${rec}" = "${END_MARK}" ]; then ended=1; continue; fi
+    [ "${rec%% *}" = 160000 ] || continue
+    path=${cdup}${rec#*$'\t'}
+    [ ! -e "${path}/.git" ] || continue
+    if [ -d "${path}" ] && ! [ -L "${path}" ]; then
+      found=$(find "${path}" -mindepth 1 -maxdepth 1 -print -quit 2> /dev/null) || finish true diff-failed
+      [ -z "${found}" ] || finish true dirty-worktree
+    elif [ -e "${path}" ] || [ -L "${path}" ]; then
+      finish true dirty-worktree
+    fi
+  done <&4
+  exec 4<&- || finish true diff-failed
+  [ "${ended}" = 1 ] || finish true diff-failed
+}
+
 check_worktree() {
   local flags rc=0
   strict_status
@@ -184,6 +207,9 @@ check_worktree() {
     1) ;;
     *) finish true diff-failed ;;
   esac
+  # 未初期化の submodule（中に .git が無い gitlink のディレクトリ）に残ったファイルは status に出ない
+  # ので、gitlink のパスには何も無いか、空のディレクトリであることを確かめる
+  check_gitlinks
   # インデックスの stat 情報が一致すると status は内容を読み直さないので、同じサイズと時刻の別内容に
   # 差し替えられたファイルを見落としうる。head から stat 情報の無い一時インデックスを作り、全ファイルの
   # 内容を読み直して比べる
