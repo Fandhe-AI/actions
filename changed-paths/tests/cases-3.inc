@@ -270,6 +270,10 @@ bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub/**'
 check "配下を覆う glob だけでは gitlink のパスが skip 対象外" true gitlink-change ""
 bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub\nvendor/sub/**'
 check "gitlink のパスと配下を覆えば参照の更新を skip（対照）" false all-skip ""
+bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub\nvendor/sub/**/**'
+check "連続する ** で配下を覆っても参照の更新を skip" false all-skip ""
+bump_repo; SKIP=$DEFAULT_SKIP$'\nvendor/sub\nvendor/**/**/sub/**'
+check "途中の連続する ** も 1 つの ** と同じに扱う" false all-skip ""
 bump_repo; SKIP=$DEFAULT_SKIP
 check "skip 対象外の submodule の参照の更新" true gitlink-change ""
 
@@ -309,3 +313,9 @@ unit=$("$SUT_BASH" -c 'set -euo pipefail; finish() { printf "finish %s\n" "$*"; 
   regex_ok "(" && echo "regex_ok passed"; matches_any x "^y$" "(" ; echo "no finish"' _ "$FUNCS" 2> /dev/null)
 if [ "$unit" = "finish true invalid-glob" ]; then pass=$((pass + 1)); else
   fail=$((fail + 1)); printf 'FAIL 評価できない正規表現は invalid-glob: %s\n' "$unit"; fi
+# 連続する ** をまとめても、空のセグメント（先頭・末尾の /、//）は残して glob_to_regex に拒否させる
+FUNCS=$(sed -n -e '/^collapse_globstar() {/,/^}/p' "$SUT")
+unit=$("$SUT_BASH" -c 'set -euo pipefail; eval "$1"
+  for g in "a/**/**" "**/**/a" "a/**/**/**/b" "/a" "a/" "a//b" "a/**/b/**"; do printf "%s|" "$(collapse_globstar "$g")"; done' _ "$FUNCS" 2> /dev/null)
+if [ "$unit" = "a/**|**/a|a/**/b|/a|a/|a//b|a/**/b/**|" ]; then pass=$((pass + 1)); else
+  fail=$((fail + 1)); printf 'FAIL 連続する ** のまとめ: %s\n' "$unit"; fi

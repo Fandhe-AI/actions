@@ -138,6 +138,23 @@ glob_to_dir_regex() {
   [ -z "${joined}" ] || printf '^(%s)$' "${joined}"
 }
 
+# 連続する `**` のセグメントを 1 つにまとめる（`a/**/**/b` は `a/**/b` と同じパスに一致する）。
+# 以降の変換（パス・配下のディレクトリ・被覆）がすべて同じ形の glob を見るように、変換の前に 1 回だけ行う
+collapse_globstar() {
+  # 空のセグメント（先頭・末尾の `/`、`//`）も残し、glob_to_regex がそのまま拒否できるようにする
+  local rest="$1/" seg out="" prev="" first=1
+  while [ -n "${rest}" ]; do
+    seg=${rest%%/*}
+    rest=${rest#*/}
+    if [ "${seg}" = '**' ] && [ "${prev}" = '**' ]; then
+      continue
+    fi
+    if [ "${first}" = 1 ]; then out=${seg}; first=0; else out="${out}/${seg}"; fi
+    prev=${seg}
+  done
+  printf '%s' "${out}"
+}
+
 # 改行区切りの glob を compiled 配列の正規表現にし、配下に一致を持ちうるディレクトリの正規表現を
 # compiled_dirs 配列に、配下を必ず覆うパスの正規表現（末尾が `/**` の glob の `/**` より前と、その下）を
 # compiled_covers 配列にする。空行と `#` で始まる行は無視する
@@ -159,6 +176,7 @@ compile_globs() {
     case "${line}" in
       '' | '#'*) continue ;;
     esac
+    line=$(collapse_globstar "${line}")
     regex=$(glob_to_regex "${line}") || return 1
     regex_ok "${regex}" || return 1
     compiled[${#compiled[@]}]=${regex}
