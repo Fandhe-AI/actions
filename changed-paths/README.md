@@ -19,7 +19,10 @@ context が報告されないまま PR がマージ不能になることがあ�
   見えても判定には見えないためです。`actions/checkout` の直後に置けば満たします（既定の `clean: true`）。
   前の step が ignore されていないファイルを作ると、毎回全体実行になります。`actions/checkout` の
   `sparse-checkout:` を使う repo も skip-worktree の印が付くので常に全体実行です。実行ビットは Windows 以外で
-  必ず比べ（`core.fileMode` の設定を使わない。Windows では実行ビットの変更を比べません）、読めないディレクトリなどの警告も `diff-failed` にします
+  必ず比べ（`core.fileMode` の設定を使わない。Windows では実行ビットの変更を比べません）、
+  インデックスの stat 情報に頼らず全ファイルの内容を `HEAD` と照合し（キャッシュ復元などで同じサイズと時刻の
+  別内容に差し替えられたファイルも見つけます。追跡しているファイルをすべて読むので、大きな repo では
+  数秒かかります）、読めないディレクトリなどの警告も `diff-failed` にします
 - bash・git と基本コマンド（`mktemp`・`rm`・`tr`・`sort`・`uniq`・`grep`・`uname`）だけを使います（jq / Python / `gh` は不要。
   bash 3.2 と Windows の Git Bash でも動作します）
 - Secrets と追加の permissions は不要です（`contents: read` で動作します）
@@ -88,7 +91,8 @@ base が進んだ後（skip 対象のファイルを読むテストが base に�
 - **merge queue**: ruleset の `merge_queue` を有効にし、workflow の `on` に `merge_group:` を入れる
   （上の例は入れてあります。`merge_group` では常に全体実行です）
 
-必須にするブランチは `branches` と同じ 1 本にしてください（注意事項の「PR の向き先」）。
+strict は確実ですが、base が進むたびに各 PR の更新と再実行が要ります。PR が多い repo では merge queue が
+向いています。必須にするブランチは `branches` と同じ 1 本にしてください（注意事項の「PR の向き先」）。
 
 ## Inputs
 

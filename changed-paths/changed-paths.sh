@@ -40,11 +40,12 @@ list_file=""
 diff_file=""
 tree_file=""
 fold_file=""
+index_file=""
 # 後片付けはすべてベストエフォート。output を書いた後の失敗で step を落とさない
 # shellcheck disable=SC2329 # EXIT trap から呼ぶ
 cleanup() {
   local f
-  for f in "${diff_file}" "${tree_file}" "${fold_file}"; do
+  for f in "${diff_file}" "${tree_file}" "${fold_file}" "${index_file}" "${index_file:+${index_file}.lock}"; do
     [ -z "${f}" ] || rm -f -- "${f}" 2> /dev/null || true
   done
 }
@@ -153,23 +154,28 @@ is_safe_path() {
 # checkout に残った変更（staged・未 commit・ignore されていない未追跡）や、作業ツリーとの比較を
 # 止めるインデックスの印（assume-unchanged・skip-worktree）があれば、テストが見る内容と判定が
 # ずれる。いずれも run=false と code-files の前提にする（ignore されたファイルは対象外）。
-# 比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）は使わず、読めないディレクトリ
-# などの警告（stderr の hint: 以外の行）も確かめられなかったものとして扱う。実行ビットは、それを持たない Windows
-# 以外で必ず比べる
-check_worktree() {
-  local flags rc=0 warn=0 filemode=()
+# 比較を緩める設定（fsmonitor・untracked cache・実行ビットの無視）は使わない。実行ビットは、
+# それを持たない Windows 以外で必ず比べる
+# git status を比較を緩める設定なしで実行する。警告（stderr の hint: 以外の行）は確かめられなかった
+# ものとして扱い、差分があれば dirty-worktree にする
+strict_status() {
+  local warn=0 filemode=()
   case "$(uname -s 2> /dev/null)" in
     MINGW* | MSYS* | CYGWIN*) ;;
     *) filemode=(-c core.fileMode=true) ;;
   esac
   git --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c core.safecrlf=false \
-    -c advice.graftFileDeprecated=false \
-    ${filemode[@]+"${filemode[@]}"} \
+    -c advice.graftFileDeprecated=false ${filemode[@]+"${filemode[@]}"} \
     status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none \
     > "${tree_file}" 2> "${fold_file}" || finish true diff-failed
   grep -qv '^hint:' "${fold_file}" || warn=$?
   [ "${warn}" = 1 ] || finish true diff-failed
   [ ! -s "${tree_file}" ] || finish true dirty-worktree
+}
+
+check_worktree() {
+  local flags rc=0
+  strict_status
   # ls-files は cwd の配下だけを出すので、:/ でリポジトリ全体を指定する
   flags=$(git ls-files -v -- ':/' 2> /dev/null) || finish true diff-failed
   grep -q '^[a-zS] ' <<< "${flags}" || rc=$?
@@ -178,6 +184,14 @@ check_worktree() {
     1) ;;
     *) finish true diff-failed ;;
   esac
+  # インデックスの stat 情報が一致すると status は内容を読み直さないので、同じサイズと時刻の別内容に
+  # 差し替えられたファイルを見落としうる。head から stat 情報の無い一時インデックスを作り、全ファイルの
+  # 内容を読み直して比べる
+  index_file=$(mktemp "${temp_dir%/}/changed-paths-index.XXXXXX") || finish true diff-failed
+  git read-tree --index-output="${index_file}" "${head}" 2> /dev/null || finish true diff-failed
+  export GIT_INDEX_FILE=${index_file}
+  strict_status
+  unset GIT_INDEX_FILE
 }
 
 # base と head のツリー全体が、大文字小文字を区別しない FS でも 1 エントリ 1 ファイルになるか確かめる。
