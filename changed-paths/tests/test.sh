@@ -13,8 +13,33 @@ HERE=$(cd "$(dirname -- "$0")" && pwd)
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/cp-test.XXXXXX") || exit 2
 [ -d "$ROOT" ] || exit 2
 trap 'rm -rf "$ROOT"' EXIT
-REAL_GIT=$(command -v git)
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# 各テストは cd するので、相対の TMPDIR でも以降のパスが解決できるよう絶対パスにする
+ROOT=$(cd "$ROOT" && pwd -P) || exit 2
+# 呼び出し元の GIT_*（GIT_TEMPLATE_DIR・GIT_CONFIG_COUNT など）がフィクスチャの作成に効かないようにする
+for name in $(compgen -e); do
+  case "$name" in GIT_*) unset "$name" ;; esac
+done
+GIT_BIN=$(command -v git) || exit 2
+# ラッパーへ埋め込むので、引用の要らない絶対パスに限る（相対・名前だけだとラッパー自身を再帰で呼ぶ）
+[[ "$GIT_BIN" =~ ^/[A-Za-z0-9._/+-]+$ ]] || { echo "git のパスを扱えない: $GIT_BIN" >&2; exit 2; }
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+# 検査対象は起動時に GIT_* を消すので、上の隔離はテスト対象の中の git には届かない。実 git を呼ぶ直前に
+# システム・グローバルの設定と属性を隔離するラッパーを PATH の先頭に置き、以降の git（偽の git が呼ぶ先を含む）は
+# すべてこれを通す。検査対象から呼ばれたとき（CP_TEST_SUT=1）は、検査対象が自分で設定するもの以外の
+# GIT_* が残っていれば記録し、run_sut が失敗にする（起動時の GIT_* の初期化の検証）
+mkdir -p "$ROOT/bin" || exit 2
+{
+  printf '#!/bin/sh\n'
+  printf 'if [ "${CP_TEST_SUT:-}" = 1 ]; then\n'
+  printf '  env | grep "^GIT_" | grep -v -e "^GIT_NO_REPLACE_OBJECTS=" -e "^GIT_GRAFT_FILE=" -e "^GIT_INDEX_FILE=" >> "$CP_TEST_LEAK"\n'
+  printf 'fi\n'
+  printf 'GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1\n'
+  printf 'export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_ATTR_NOSYSTEM\n'
+  printf 'exec "%s" "$@"\n' "$GIT_BIN"
+} > "$ROOT/bin/git" || exit 2
+chmod +x "$ROOT/bin/git" || exit 2
+REAL_GIT=$ROOT/bin/git
+export PATH="$ROOT/bin:$PATH"
 export HOME=$ROOT/home XDG_CONFIG_HOME=$ROOT/xdg
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 
@@ -66,10 +91,14 @@ run_sut() {
   TMPD=$ROOT/tmp.$n.$((pass + fail))
   : > "$OUT" || exit 2
   mkdir -p "$TMPD" || exit 2
+  LEAK=$ROOT/leak.$n.$((pass + fail))
+  : > "$LEAK" || exit 2
   LOG=$(PATH=$TEST_PATH GITHUB_OUTPUT=$OUT RUNNER_TEMP=${RT_OVERRIDE-$TMPD} SKIP_GLOBS=$SKIP ALWAYS_RUN_GLOBS=$ALWAYS \
-    EVENT_NAME=$EVENT EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH "$SUT_BASH" "$SUT" 2>&1)
+    EVENT_NAME=$EVENT EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH CP_TEST_SUT=1 CP_TEST_LEAK=$LEAK "$SUT_BASH" "$SUT" 2>&1)
   RC=$?
   RUN=$(sed -n 's/^run=//p' "$OUT")
+  # 検査対象の git に GIT_* が残っていたら、期待値と一致しない値にして失敗させる
+  if [ -s "$LEAK" ]; then RUN="git-env-leak:$(cut -d= -f1 "$LEAK" | sort -u | tr '\n' ' ')"; fi
   REASON=$(sed -n 's/^reason=//p' "$OUT")
   FILES=$(sed -n 's/^code-files=//p' "$OUT")
 }

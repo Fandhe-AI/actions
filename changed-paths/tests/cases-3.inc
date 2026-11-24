@@ -28,6 +28,18 @@ env_case "GIT_SHALLOW_FILE で親を消せない" true non-skip-path "src/a.rs" 
 new_repo; echo x >> .claude/a.md; commit_merge
 env_case "GIT_DIR があっても skip の判定は同じ" false all-skip "" GIT_DIR=/nonexistent
 env_case "GITHUB_* は消さない" false all-skip "" GITHUB_REPOSITORY=o/r
+# GIT_* の初期化を外した検査対象では、テスト用の git ラッパーが残った GIT_*（test.sh が export する
+# GIT_CONFIG_NOSYSTEM など）を検出して失敗にする（検出の対照）
+MUTANT=$ROOT/mutant-no-git-env-reset.sh
+sed 's/GIT_\*) unset "\${name}" ;;/GIT_*) : ;;/' "$SUT" > "$MUTANT" || exit 2
+grep -q 'GIT_\*) : ;;' "$MUTANT" || exit 2
+SAVE_SUT=$SUT SUT=$MUTANT
+run_sut
+case "$RUN" in
+  git-env-leak:*GIT_CONFIG_NOSYSTEM*) pass=$((pass + 1)) ;;
+  *) fail=$((fail + 1)); printf 'FAIL GIT_* の初期化を外すと検出される: run=%s\n' "$RUN" ;;
+esac
+SUT=$SAVE_SUT
 
 # --- PR 以外のイベントは入力の検証より先に not-pull-request（codex P2）
 new_repo; echo x >> .claude/a.md; commit_merge
