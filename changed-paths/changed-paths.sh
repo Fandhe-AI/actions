@@ -141,6 +141,9 @@ is_protected() {
   return "${rc}"
 }
 
+# 差分の基準は pull_request のテストマージコミットだけ。それ以外は入力の検証より先に全体実行で返す
+[ "${EVENT_NAME:-}" = "pull_request" ] || finish true not-pull-request
+
 temp_dir=${RUNNER_TEMP:-}
 if [ -z "${temp_dir}" ] || [ ! -d "${temp_dir}" ] || [[ "${temp_dir}" == *[[:cntrl:]]* ]]; then
   finish true list-write-failed
@@ -162,8 +165,6 @@ compile_globs "${ALWAYS_RUN_GLOBS:-}" || {
 }
 always_res=(${compiled[@]+"${compiled[@]}"})
 
-# 差分の基準は pull_request のテストマージコミットだけ。それ以外は常に全体実行
-[ "${EVENT_NAME:-}" = "pull_request" ] || finish true not-pull-request
 [[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
 [[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish true unverified-diff
 

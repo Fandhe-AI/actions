@@ -26,6 +26,10 @@ context が報告されないまま PR がマージ不能になることがあ�
 ### 2. ワークフローに追加する
 
 ```yaml
+on:
+  pull_request:
+    branches: [main] # 保護ブランチに絞る（注意事項の「PR の向き先」）
+
 steps:
   - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
     with:
@@ -115,21 +119,31 @@ glob の書式:
 - **準備の step を skip するとき**: それを使う step もすべて skip してください
 - **`continue-on-error` を付けない**: この action の失敗（`GITHUB_OUTPUT` に書けない場合など）は
   job の失敗として扱います
-- **改名は新旧両方を評価する**: コードを skip 対象へ移す PR は全体実行になります
+- **改名は削除と追加として評価する**: コードを skip 対象へ移す PR は `run=true`（`non-skip-path`）になり、
+  `code-files` には削除された旧パスが入ります。`code-files` で検査範囲を絞る利用側は、削除されたパスも
+  変更として扱ってください（そのパスを含んでいたパッケージを対象にする、判断できなければ全体を実行する）
 - **submodule**: 既存 gitlink の参照先の更新は、そのパスが `skip-globs` に一致すれば skip できます。
   追加・削除は常に全体実行です
 - **判定の範囲**: PR の差分だけを見ます。push・schedule・`workflow_dispatch`・`merge_group` は
-  常に全体実行なので、main では全検査が動きます。`reason` は最初に該当したファイルで決まるため、
-  複数に該当する PR では並び順に左右されます（`run` は変わりません）
-- **PR の向き先を限定する**: `on.pull_request.branches` を保護ブランチに絞ってください。
-  別のブランチ向けに `all-skip` になった head を保護ブランチへ付け替えると、既定の `types` では再実行されません
+  常に全体実行なので、main では全検査が動きます。PR 以外のイベントは入力の検証より先に
+  `not-pull-request` を返します（glob の誤りは PR の run で `invalid-glob` として見つかります）。
+  `reason` は最初に該当したファイルで決まるため、複数に該当する PR では並び順に左右されます（`run` は変わりません）
+- **PR の向き先**: 判定は向き先（base）との差分ですが、check-run は head の commit に付きます。
+  ある向き先で `all-skip` になった check は、向き先の付け替えや、同じ head を別のブランチへ向けた PR でも、
+  同じ名前の必須 check を満たしてしまいます。次のどちらかにしてください
+  - この check を必須にするブランチ（ruleset の対象）を 1 本にし、`on.pull_request.branches` も同じ 1 本に絞る
+  - 複数のブランチで必須にする場合は、向き先ごとに別の名前の check にする（job の `name` に
+    `${{ github.base_ref }}` を含め、ruleset ごとにその名前を必須にする）。付け替え先の名前の check は、
+    head に新しい commit を push するまで報告されません。job レベルの `if` で向き先ごとの job に分けると、
+    skip された job が必須 check を満たしてしまうので使わないでください
 - **symlink の実体**: 既存の symlink の実体だけを変える PR は、実体のパスで判定します。
   常時実行にしたいパスが symlink なら、`always-run-globs` に実体のパスも書いてください
 - **`code-files` はデータとして扱う**: 中身は PR の作成者が決められます。`while IFS= read -r` で読み、
   コマンドへ渡すときは `--` を付け、ログや `$GITHUB_OUTPUT` へ展開しないでください。
   一覧ファイルは `RUNNER_TEMP` に残ります（runner が job ごとに掃除する前提です）
-- **信頼境界**: `pull_request` の workflow と glob は PR のマージ結果から読まれるため、この action は
-  うっかり skip する事故を防ぐものです。push できる主体による書き換えは防げません。必須 check を
-  書き換えから守るには、ruleset の required workflows などを併用してください。
+- **信頼境界**: `pull_request` の workflow と glob は PR のマージ結果から読まれます。PR の作成者は、
+  fork の PR（実行が許可されたもの）を含め、対象 repo への push 権限が無くても workflow や glob を変えて
+  判定を書き換えられます。この action はうっかり skip する事故を防ぐものです。判定をマージ条件として
+  信頼するには、PR から変えられない ruleset の required workflows などを併用してください。
   同じ job の前の step は信頼する前提です。`$GITHUB_ENV`・`$GITHUB_PATH`（`BASH_ENV` や `PATH`）を変えられる
   step の後では判定を偽装できるので、**この action は checkout の直後、PR のコードを実行する前に置いてください**
