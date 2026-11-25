@@ -41,6 +41,7 @@ dest=$(mktemp -d "${base%/}/actionlint-${VERSION}.XXXXXX")
 tarball="${dest}/${asset}"
 
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
+  --connect-timeout 15 --max-time 120 \
   -o "${tarball}" \
   "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${asset}"
 

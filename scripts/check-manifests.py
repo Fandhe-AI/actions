@@ -27,8 +27,11 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import unicodedata
+import warnings
 
 from ruamel.yaml import YAML
+from ruamel.yaml.nodes import MappingNode, SequenceNode
 
 # リポジトリ直下の運用ディレクトリ（skill の資料など）は検査しない
 OPERATIONAL_DIRS = {".agents", ".claude", ".codex"}
@@ -37,14 +40,17 @@ MANIFEST_NAMES = ("action.yml", "action.yaml")
 WORKFLOW_DIR = os.path.join(".github", "workflows")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
 REF_RE = re.compile(r"(?ai:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
-# 自己参照かどうかは緩く判定し、形式は元の文字列を REF_RE で厳密に検査する
-SELF_REF_RE = re.compile(r"\s*(?ai:Fandhe-AI/actions(?:/.*)?@latest)\s*", re.DOTALL)
 # alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
 TOOL_TIMEOUT_SECONDS = 120
 # 大きな候補でメモリや一時ディスクが枯渇する前に、理由を出して失敗にする（現状は最大 104 KB、計 500 KB 未満）
 MAX_FILE_BYTES = 512 * 1024
 MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_FILES = 500
+# alias とマージキーを展開した大きさ（ノード数 + スカラーの文字数）。alias の無いファイルは MAX_FILE_BYTES で
+# 収まる。展開で時間・メモリ・診断が膨らむ入力を、組み立てる前に失敗にする
+MAX_EXPANDED = 2 * MAX_FILE_BYTES
+MAX_PRINTED_ERRORS = 200
+MAX_ERROR_CHARS = 2000
 # actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml と
@@ -56,8 +62,12 @@ errors = []
 
 
 def err(path, msg):
-    errors.append(f"{path}: {msg}")
-    print(f"error: {path}: {msg}", flush=True)
+    errors.append(None)
+    if len(errors) <= MAX_PRINTED_ERRORS:
+        line = f"error: {path}: {msg}"
+        print(line if len(line) <= MAX_ERROR_CHARS else line[:MAX_ERROR_CHARS] + "…", flush=True)
+    elif len(errors) == MAX_PRINTED_ERRORS + 1:
+        print("error: 以降の診断は省略する", flush=True)
 
 
 def _raise(exc):
@@ -115,27 +125,24 @@ def find_manifests(root):
 
     利用側へ配布する workflow テンプレート（`<action>/templates/*.yml`）も workflow として扱う。
     """
-    actions, templates = [], []
+    actions, workflows, templates = [], [], []
     for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
         reldir = os.path.normpath(os.path.relpath(dirpath, root))
         dirnames[:] = sorted(d for d in dirnames if reldir != "." or d not in ROOT_SKIP_DIRS)
         for name in dirnames:
             rel = os.path.normpath(os.path.join(reldir, name))
-            if name in MANIFEST_NAMES or is_template(rel.split(os.sep)):
+            workflow = reldir == WORKFLOW_DIR and name.endswith((".yml", ".yaml"))
+            if workflow or name in MANIFEST_NAMES or is_template(rel.split(os.sep)):
                 err(rel, "manifest またはテンプレートが通常のファイルではない")
         for name in sorted(filenames):
             rel = os.path.normpath(os.path.join(reldir, name))
             if reldir == WORKFLOW_DIR:  # action.yml という名前でも workflow として扱う
-                continue
-            if name in MANIFEST_NAMES:
+                if name.endswith((".yml", ".yaml")):
+                    workflows.append(rel)
+            elif name in MANIFEST_NAMES:
                 actions.append(rel)
             elif is_template(rel.split(os.sep)):
                 templates.append(rel)
-    workflows = sorted(
-        os.path.join(WORKFLOW_DIR, name)
-        for name in os.listdir(os.path.join(root, WORKFLOW_DIR))
-        if name.endswith((".yml", ".yaml"))
-    )
     return actions, workflows, templates
 
 
@@ -154,6 +161,26 @@ def read_regular(path):
         os.close(fd)
 
 
+def expanded_size(node, sizes):
+    """共有されたノード（alias）を出現のたびに数える。同じノードは 1 度だけ辿るので、元の大きさで終わる。"""
+    if node is None:
+        return 0
+    key = id(node)
+    if key not in sizes:
+        sizes[key] = None  # 辿っている途中
+        if isinstance(node, MappingNode):
+            children = [child for pair in node.value for child in pair]
+        elif isinstance(node, SequenceNode):
+            children = node.value
+        else:
+            children = []
+        size = 1 if children or not isinstance(node.value, str) else 1 + len(node.value)
+        sizes[key] = size + sum(expanded_size(child, sizes) for child in children)
+    if sizes[key] is None:
+        raise ValueError("自分自身を含む alias がある")
+    return sizes[key]
+
+
 def load(root, rel, snapshot):
     """対象を 1 度だけ読み、外部ツールに渡す写しを snapshot の同じ相対パスに置いて解析する。"""
     try:
@@ -163,14 +190,15 @@ def load(root, rel, snapshot):
         return None
     copy = os.path.join(snapshot, rel)
     os.makedirs(os.path.dirname(copy), exist_ok=True)
+    with open(copy, "xb") as f:
+        f.write(data)
     try:
-        with open(copy, "xb") as f:
-            f.write(data)
-    except FileExistsError:
-        err(rel, "大文字小文字だけが違う名前がある")
-        return None
-    try:
-        return YAML(typ="safe", pure=True).load(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # anchor の再定義の警告は件数の上限が効かない
+            if expanded_size(YAML(typ="safe", pure=True).compose(text), {}) > MAX_EXPANDED:
+                raise ValueError("alias を展開した大きさが上限を超えている")
+            return YAML(typ="safe", pure=True).load(text)
     except Exception as e:  # ruamel は不正なタグの値で ValueError なども出す
         err(rel, f"YAML として解析できない: {e}")
         return None
@@ -214,41 +242,49 @@ def iter_refs(doc):
                 yield "action", step["uses"]
 
 
-def check_refs(root, docs, actions):
-    real_root = os.path.realpath(root)
+def is_self_ref(use):
+    """runner の解釈（`/` と `\\` で区切り、空の要素を除く）に合わせて緩く判定する。形式は REF_RE で厳密に検査する。"""
+    name, _, ref = use.rpartition("@")
+    parts = [part.strip() for part in re.split(r"[/\\]", name)]
+    return ref.strip().casefold() == "latest" and [part.casefold() for part in parts if part][:2] == ["fandhe-ai", "actions"]
+
+
+def check_workflow_target(rel, use, target, docs, workflows):
+    if target not in workflows:
+        err(rel, f"参照先が無い: {use}")
+    elif not declares_workflow_call(docs[target]):
+        err(rel, f"参照先が workflow_call を宣言していない: {use}")
+
+
+def check_refs(docs, actions, workflows):
+    """参照先を、列挙済みのリポジトリ相対パスとの完全一致だけで判定する（ファイルシステムで解決しない）。
+
+    絶対パス、`..`・`.`・`//` を含む表記、末尾の `/` は一覧に無いので失敗になる。
+    """
     count = 0
+    seen = set()
     for rel, doc in docs.items():
         for kind, use in iter_refs(doc):
+            if (rel, kind, use) in seen:
+                continue
+            seen.add((rel, kind, use))
             # job の `./` は同じ commit の workflow を指す。step の `./` は実行時の checkout、テンプレートの
             # `./` は利用側を指すので、どちらも見ない
-            if kind == "workflow" and use.startswith("./") and os.path.dirname(rel) == WORKFLOW_DIR:
-                target = use[2:]
-                if os.path.dirname(target) != WORKFLOW_DIR or target not in docs:
-                    err(rel, f"参照先が無い: {use}")
-                elif not declares_workflow_call(docs[target]):
-                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
+            if kind == "workflow" and use.startswith("./") and rel in workflows:
+                check_workflow_target(rel, use, use[2:], docs, workflows)
                 continue
-            if not SELF_REF_RE.fullmatch(use):
+            if not is_self_ref(use):
                 continue
             count += 1
             match = REF_RE.fullmatch(use)
             if not match:
                 err(rel, f"参照の形式が不正（空白や余分な @）: {use!r}")
-                continue
-            raw = match.group("path") or "."
-            target = os.path.normpath(raw)
-            real = os.path.realpath(os.path.join(root, target))
-            if real != real_root and not real.startswith(real_root + os.sep):
-                err(rel, f"参照先がリポジトリの外: {use}")
-            elif raw != target:
-                err(rel, f"参照先のパスが正規形でない（.. や // など）: {use}")
             elif kind == "workflow":
-                if not target.startswith(WORKFLOW_DIR + os.sep) or target not in docs:
+                check_workflow_target(rel, use, match.group("path"), docs, workflows)
+            else:
+                prefix = "" if match.group("path") is None else match.group("path") + "/"
+                if not any(prefix + name in actions for name in MANIFEST_NAMES):
                     err(rel, f"参照先が無い: {use}")
-                elif not declares_workflow_call(docs[target]):
-                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
-            elif not any(os.path.normpath(os.path.join(target, n)) in actions for n in MANIFEST_NAMES):
-                err(rel, f"参照先が無い: {use}")
     return count
 
 
@@ -290,6 +326,12 @@ def validate(root, actionlint, snapshot):
         err(".", f"検査対象が {MAX_FILES} 件を超えている")
     elif sum(os.lstat(os.path.join(root, rel)).st_size for rel in candidates) > MAX_TOTAL_BYTES:
         err(".", f"検査対象の合計が {MAX_TOTAL_BYTES} バイトを超えている")
+    # 写しを置く側や利用側のファイルシステムによらず同じ判定にする
+    folded = {}
+    for rel in candidates:
+        key = unicodedata.normalize("NFD", unicodedata.normalize("NFD", rel).casefold())
+        if folded.setdefault(key, rel) != rel:
+            err(rel, f"大文字小文字や合成文字の表し方だけが {folded[key]} と違う")
     if errors:
         return
     docs = {rel: load(root, rel, snapshot) for rel in actions + workflows}
@@ -304,10 +346,10 @@ def validate(root, actionlint, snapshot):
 
     if errors:  # 読めないものを外部ツールに渡さない
         return
-    schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
+    schema_tool = [sys.executable, "-I", "-m", "check_jsonschema"]
     for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows + templates)):
         copies = [os.path.join(".", f) for f in files]  # 診断に相対パスで出す
-        if copies and run_tool([schema_tool, "--builtin-schema", schema, *copies], snapshot):
+        if copies and run_tool([*schema_tool, "--builtin-schema", schema, *copies], snapshot):
             err(schema, "スキーマ検証に失敗した")
 
     # テンプレートは利用側の runner ラベルやローカル参照を含むので actionlint に渡さない
@@ -323,7 +365,7 @@ def validate(root, actionlint, snapshot):
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
-    print(f"@latest 参照: {check_refs(root, docs, actions)} 件", flush=True)
+    print(f"@latest 参照: {check_refs(docs, set(actions), set(workflows))} 種", flush=True)
 
 
 def main():

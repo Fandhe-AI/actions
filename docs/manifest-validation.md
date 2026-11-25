@@ -15,13 +15,13 @@
 | symlink を辿らせないこと | 同上。運用ディレクトリの中に閉じる相対リンク（`..` は先頭だけ）だけを許し、それ以外は読む前に失敗にする |
 | commit の中身を検査すること | workflow の取得の step が `.git/info/attributes` で `.gitattributes` の変換（改行、`ident`、`filter`、`working-tree-encoding`）を無効にする |
 | 通常ファイルだけを読むこと | `scripts/check-manifests.py`。manifest は開いた後に種類を確かめ、FIFO やデバイスなら読まずに失敗にする。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない |
-| 大きさ | 同上。1 件 512 KiB、合計 4 MiB、500 件を超えると失敗にする |
+| 大きさ | 同上。1 件 512 KiB、合計 4 MiB、500 件、alias を展開した大きさ（ノード数と文字数の和）1 Mi を超えると失敗にする |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
 ## 検証しないこと
 
-- action の入口の制限（`Dockerfile`、大文字違い、深い階層）、配布物（`git archive`）と blob の照合、action manifest の anchor / alias / マージキー / 明示タグ / キーの重複、composite の step id の形式と重複。後続の PR で足す。
+- action の入口の制限（`Dockerfile`、大文字違い、深い階層）、配布物（`git archive`）と blob の照合、action manifest の anchor / alias / マージキー / 明示タグ / キーの重複（alias の展開の大きさだけは制限する）、composite の step id の形式と重複。後続の PR で足す。
 - composite action の式の中身（構文、使える context）、step のキーの組み合わせ、`with` の値の型。runner の読み込み処理の再現はしない。
 - `@latest` 以外の自己参照（`@latest` の後ろに文字が続く表記を含む）、step の `./` の参照先の存在、`./` の参照先の `inputs`・`secrets`・`outputs` の照合（actionlint には写しだけを渡すので参照先を読まない）、composite action の `with` と宣言の照合、action のディレクトリの外を指すパス。
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
@@ -30,7 +30,7 @@
 - リポジトリ直下の `.agents` / `.claude` / `.codex` の中身。
 - `<action>/templates/` 直下以外の YAML と、`jobs` を持たない YAML（workflow として扱わない）。`docs/*/templates/` も対象外。`templates/` 直下で YAML として読めないもの、`jobs` を持つのに workflow でないものは失敗にする。
 - 検証側（ruamel）と runner の YAML パーサの解釈の差。存在しない日付の形の値（`2026-02-30`）は解析できず失敗するので、引用符で囲む。
-- `a/` と `A/` のように大文字小文字だけが違うディレクトリ。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない。
+- `a/` と `A/` のように大文字小文字だけが違うディレクトリで、manifest のパスが重ならないもの。大文字小文字を区別しないファイルシステムの runner では衝突しうるので作らない（manifest のパスが重なるものは失敗にする）。
 - composite 以外の action の `main` / `image` の参照先と、空の `steps`。
 - `.YML` のような大文字の拡張子の workflow と、`Jobs:` と書いた template。
 - 検証後に `main` が進んだときの組み合わせは検証器では見ない。`main-protection` の strict で、最新の `main` とのマージ結果の検証を必須にして防ぐ（初回の有効化の手順 1）。
@@ -42,6 +42,8 @@
 
 - actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）と未対応の新しい構文（`concurrency.queue` など）。使うときは先に検証器を更新する。
 - スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）。該当するときは文字列で書く。
+- `@latest` の自己参照のパスの末尾の `/`、`//`、`\`、`.`。runner は受け付けるものがあるが、一覧の表記どおりに書く。
+- alias を多用し、展開した大きさが上限を超えるもの。
 
 ## 初回の有効化
 
@@ -85,6 +87,6 @@
 
 修正 PR も固定中の検証器で止まるので、組織のオーナーが次を行う。無効にしている間は検証が働かないので、修正 PR 以外をマージしない。
 
-1. ruleset の `enforcement` を一時的に `disabled` にする。
+1. `main-protection` に `validate manifests` を足しているときは先に外す（`disabled` の間は check が出ず、修正 PR をマージできないため）。その後、ruleset の `enforcement` を一時的に `disabled` にする。
 2. 修正 PR をマージする。
-3. 「検証器の更新」の手順 2 と 3 を済ませ、ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。止まっていた PR のマージ結果が新しい検証器で通ることも確かめる。確認に失敗したら、`sha` を変えずに `active` に戻し、この節の手順 1 からやり直す。
+3. 「検証器の更新」の手順 2 と 3 を済ませ、ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。手順 1 で外した check は、次の PR で `validate manifests` が通ることを確認した後に足し直す。止まっていた PR のマージ結果が新しい検証器で通ることも確かめる。確認に失敗したら、`sha` を変えずに `active` に戻し、この節の手順 1 からやり直す。
