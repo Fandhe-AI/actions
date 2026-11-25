@@ -480,6 +480,13 @@ fake_git_diff "printf ':100644 100644 %s %s M\\0a/x\\0:100644 100644 %s %s M\\0a
 full "全差分: 偽の diff の除外された Rust のソース" skipped-source
 TEST_PATH=$FAKE:$REAL_PATH
 
+# member の中の symlink が、skip-globs で除外されたファイルを指す
+json_repo a:a: 'b:b:n>a' z:z: y:y:
+mkdir -p docs && echo x > docs/x.md && ln -s ../docs/x.md a/README.md && git add -A || exit 2
+changed z/x; scoped "全差分: 除外されたファイルを指す symlink の対照" "-p z" 1/4
+SKIPPED=docs/x.md; scoped "全差分: 除外されたファイルを指す symlink" "-p a -p b -p z" 3/4
+SKIPPED=""
+
 # --- 依存の差し替え（[patch]・[replace]・paths）
 override_case() { # 名前 期待（scoped か理由） 書くファイル 中身
   json_repo a:a: z:z:
@@ -637,7 +644,9 @@ fake_tool git 'echo relative'; full "ルートが相対パス" repo-root-failed
 fake_tool git 'echo /nonexistent'; full "ルートが無い" repo-root-failed
 fake_tool git 'echo'; full "ルートが空" repo-root-failed
 fake_tool git 'echo /'; full "ルートが /" invalid-manifest-path
-fake_tool git 'case "$*" in *ls-files*) exit 1 ;; esac; echo "$RA_TEST_ROOT"'; full "ls-files が失敗" repo-root-failed
+export REAL_GIT_BIN; REAL_GIT_BIN=$(PATH=$REAL_PATH command -v git)
+# shellcheck disable=SC2016
+fake_tool git 'case "$*" in *ls-files*) exit 1 ;; esac; exec "$REAL_GIT_BIN" "$@"'; full "ls-files が失敗" repo-root-failed
 fake_tool grep 'exit 2'; full "grep が失敗" internal-error
 export REAL_JQ; REAL_JQ=$(PATH=$REAL_PATH command -v jq)
 fake_tool jq 'echo "::error::x" >&2; exit 5'; full "jq が失敗（最初の呼び出しはルートの往復）" repo-root-failed

@@ -77,7 +77,7 @@
 #     安定版（1.100）では無視される
 #   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
 #     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
-#   - [patch] / [replace] / paths などの差し替えは、Cargo.lock に現れる辺だけを見る
+#   - 呼び出し側の cargo test の --config による差し替えと、ignore されたファイル（設定を含む）。#254 の契約で禁じる
 #   - Windows（cargo が返すパスの形が違うので metadata-invalid などになり、常に全体実行）
 set -euo pipefail
 export LC_ALL=C
@@ -277,7 +277,6 @@ done
 exec 4< "${work_dir}/list" || finish internal-error
 exec 5> "${work_dir}/changed" || finish internal-error
 ended=0
-paths=()
 while IFS= read -r path <&4; do
   [ "${ended}" = 0 ] || finish internal-error
   if [ "${path}" = "${END_MARK}" ]; then
@@ -295,12 +294,74 @@ while IFS= read -r path <&4; do
     finish special-file
   fi
   find_nearest_manifest "${path}"
-  paths[${#paths[@]}]=${path}
   printf '%s\t%s\n' "${nearest}" "${path}" >&5 || finish internal-error
 done
 exec 4<&- || finish internal-error
 exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
+
+# skip-globs で除外される前の全差分を、changed-paths と同じ基準で求める（テストマージコミットの両親の間）。
+# HEAD が github.sha でない、親が 2 つでない、第 2 親が PR の head でないときは確かめられないので全体実行にする
+[ "${EVENT_NAME:-}" = pull_request ] || finish not-pull-request
+[[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] && [[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish unverified-diff
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || finish unverified-diff
+[ "${head}" = "${EXPECTED_SHA}" ] || finish unverified-diff
+parents=$(git rev-list --parents -n 1 "${head}" -- 2> /dev/null) || finish unverified-diff
+[[ "${parents}" =~ ${PARENTS_RE} ]] || finish unverified-diff
+base=${BASH_REMATCH[2]}
+[ "${BASH_REMATCH[1]}" = "${head}" ] && [ "${BASH_REMATCH[3]}" = "${PR_HEAD_SHA}" ] || finish unverified-diff
+git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
+  "${base}" "${head}" -- > "${work_dir}/diff" 2> /dev/null || finish diff-failed
+printf '%s\0' "${END_MARK}" >> "${work_dir}/diff" || finish internal-error
+exec 4< "${work_dir}/diff" || finish internal-error
+exec 5> "${work_dir}/all" || finish internal-error
+ended=0
+meta=""
+all_paths=()
+while IFS= read -r -d '' meta <&4; do
+  [ "${ended}" = 0 ] || finish diff-failed
+  if [ "${meta}" = "${END_MARK}" ]; then
+    ended=1
+    meta=""
+    continue
+  fi
+  IFS= read -r -d '' path <&4 || finish diff-failed
+  [[ "${meta}" =~ ${META_RE} ]] || finish diff-failed
+  old_mode=${BASH_REMATCH[1]}
+  new_mode=${BASH_REMATCH[2]}
+  status=${BASH_REMATCH[3]}
+  [[ "${path}" =~ ${SAFE_PATH_RE} ]] || finish unsafe-path
+  case "/${path}/" in
+    *//* | *./* | *' /'*) finish unsafe-path ;;
+  esac
+  classify_path "${path}"
+  [ -z "${path_reason}" ] || finish "${path_reason}"
+  [ "${status}" != T ] || finish special-file
+  case "${old_mode}:${new_mode}" in
+    120000:* | *:120000 | 160000:* | *:160000) finish special-file ;;
+  esac
+  printf '%s\n' "${path}" >&5 || finish internal-error
+  all_paths[${#all_paths[@]}]=${path}
+  meta=""
+done
+exec 4<&- || finish internal-error
+exec 5>&- || finish internal-error
+[ "${ended}" = 1 ] && [ -z "${meta}" ] || finish diff-failed
+# 一覧は全差分の部分集合でなければならない。全差分から一覧を除いたもの（skip-globs で除外された変更）は、Rust の
+# ソースなら全体実行にする（除外されると、その crate の変更が範囲に現れない）
+sed '$d' "${work_dir}/list" | sort -u > "${work_dir}/code.sorted" || finish internal-error
+sort -u "${work_dir}/all" > "${work_dir}/all.sorted" || finish internal-error
+comm -23 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/extra" || finish internal-error
+[ ! -s "${work_dir}/extra" ] || finish code-files-mismatch
+comm -13 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/skipped" || finish internal-error
+rc=0
+grep -iq '\.rs$' "${work_dir}/skipped" || rc=$?
+case "${rc}" in
+  0) finish skipped-source ;;
+  1) ;;
+  *) finish internal-error ;;
+esac
 
 # 追跡している symlink と submodule（mode 120000 / 160000）のうち、先の変更が一覧のパスからは分からないものを集め、
 # 追跡している .cargo/config(.toml) を集める。名前は NUL 区切りのまま扱い、置き換えた値で検査しない
@@ -344,10 +405,11 @@ while IFS= read -r -d '' entry <&4; do
     elif [ -d "${root}/${name}" ]; then
       finish symlinked-path
     fi
-    # 指し先が通常ファイルなら、それが一覧にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
+    # 指し先が通常ファイルなら、それが差分にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
+    # 比べるのは全差分（skip-globs で除外された変更を含む）。除外されたファイルを指すリンクも見落とさない
     if [ -f "${root}/${name}" ]; then
       hit=0
-      for path in "${paths[@]}"; do
+      for path in ${all_paths[@]+"${all_paths[@]}"}; do
         if [ "${root}/${name}" -ef "${root}/${path}" ]; then
           hit=1
           break
@@ -363,67 +425,6 @@ done
 exec 4<&- || finish internal-error
 exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
-
-# skip-globs で除外される前の全差分を、changed-paths と同じ基準で求める（テストマージコミットの両親の間）。
-# HEAD が github.sha でない、親が 2 つでない、第 2 親が PR の head でないときは確かめられないので全体実行にする
-[ "${EVENT_NAME:-}" = pull_request ] || finish not-pull-request
-[[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] && [[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish unverified-diff
-export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
-head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || finish unverified-diff
-[ "${head}" = "${EXPECTED_SHA}" ] || finish unverified-diff
-parents=$(git rev-list --parents -n 1 "${head}" -- 2> /dev/null) || finish unverified-diff
-[[ "${parents}" =~ ${PARENTS_RE} ]] || finish unverified-diff
-base=${BASH_REMATCH[2]}
-[ "${BASH_REMATCH[1]}" = "${head}" ] && [ "${BASH_REMATCH[3]}" = "${PR_HEAD_SHA}" ] || finish unverified-diff
-git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
-  "${base}" "${head}" -- > "${work_dir}/diff" 2> /dev/null || finish diff-failed
-printf '%s\0' "${END_MARK}" >> "${work_dir}/diff" || finish internal-error
-exec 4< "${work_dir}/diff" || finish internal-error
-exec 5> "${work_dir}/all" || finish internal-error
-ended=0
-meta=""
-while IFS= read -r -d '' meta <&4; do
-  [ "${ended}" = 0 ] || finish diff-failed
-  if [ "${meta}" = "${END_MARK}" ]; then
-    ended=1
-    meta=""
-    continue
-  fi
-  IFS= read -r -d '' path <&4 || finish diff-failed
-  [[ "${meta}" =~ ${META_RE} ]] || finish diff-failed
-  old_mode=${BASH_REMATCH[1]}
-  new_mode=${BASH_REMATCH[2]}
-  status=${BASH_REMATCH[3]}
-  [[ "${path}" =~ ${SAFE_PATH_RE} ]] || finish unsafe-path
-  case "/${path}/" in
-    *//* | *./* | *' /'*) finish unsafe-path ;;
-  esac
-  classify_path "${path}"
-  [ -z "${path_reason}" ] || finish "${path_reason}"
-  [ "${status}" != T ] || finish special-file
-  case "${old_mode}:${new_mode}" in
-    120000:* | *:120000 | 160000:* | *:160000) finish special-file ;;
-  esac
-  printf '%s\n' "${path}" >&5 || finish internal-error
-  meta=""
-done
-exec 4<&- || finish internal-error
-exec 5>&- || finish internal-error
-[ "${ended}" = 1 ] && [ -z "${meta}" ] || finish diff-failed
-# 一覧は全差分の部分集合でなければならない。全差分から一覧を除いたもの（skip-globs で除外された変更）は、Rust の
-# ソースなら全体実行にする（除外されると、その crate の変更が範囲に現れない）
-sed '$d' "${work_dir}/list" | sort -u > "${work_dir}/code.sorted" || finish internal-error
-sort -u "${work_dir}/all" > "${work_dir}/all.sorted" || finish internal-error
-comm -23 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/extra" || finish internal-error
-[ ! -s "${work_dir}/extra" ] || finish code-files-mismatch
-comm -13 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/skipped" || finish internal-error
-rc=0
-grep -iq '\.rs$' "${work_dir}/skipped" || rc=$?
-case "${rc}" in
-  0) finish skipped-source ;;
-  1) ;;
-  *) finish internal-error ;;
-esac
 
 # --no-deps を外さない。外すと依存の解決のために rustc が起動し、.cargo/config.toml の rustc-wrapper などで PR の
 # コードが動きうる（レジストリの取得も要る）。/ で起動するのは、rustup が cwd の祖先の rust-toolchain（path は任意の
