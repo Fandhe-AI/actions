@@ -6,8 +6,10 @@
 1. action manifest と workflow の形式: check-jsonschema の組み込みスキーマ
 2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
 3. `Fandhe-AI/actions/<path>@latest` の形式、参照先の存在と workflow_call の宣言
+4. workflow の job が `./` で参照する workflow の存在と workflow_call の宣言
 
 symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする。
+対象のファイルは read_regular だけが読む。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない。
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
 `::stop-commands::` の内側へ出し、外側には固定の文言だけを出す。
@@ -20,6 +22,7 @@ import argparse
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -108,10 +111,35 @@ def find_manifests(root):
     return actions, workflows, templates
 
 
-def load(root, rel):
+def read_regular(path):
+    """通常ファイルだけを読む。FIFO やデバイスで待ち続けないよう、開いた fd の種類を読む前に確かめる。"""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY)
     try:
-        with open(os.path.join(root, rel), encoding="utf-8") as f:
-            return YAML(typ="safe", pure=True).load(f)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("通常のファイルではない")
+        with open(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def load(root, rel, snapshot):
+    """対象を 1 度だけ読み、外部ツールに渡す写しを snapshot の同じ相対パスに置いて解析する。"""
+    try:
+        data = read_regular(os.path.join(root, rel))
+    except OSError as e:
+        err(rel, f"読み取れない: {e}")
+        return None
+    copy = os.path.join(snapshot, rel)
+    os.makedirs(os.path.dirname(copy), exist_ok=True)
+    try:
+        with open(copy, "xb") as f:
+            f.write(data)
+    except FileExistsError:  # .github/workflows/action.yml や、写しの側で大文字小文字が衝突する名前
+        err(rel, "action manifest と workflow の両方に当たるか、大文字小文字だけが違う名前がある")
+        return None
+    try:
+        return YAML(typ="safe", pure=True).load(data.decode("utf-8"))
     except Exception as e:  # ruamel は不正なタグの値で ValueError なども出す
         err(rel, f"YAML として解析できない: {e}")
         return None
@@ -160,6 +188,15 @@ def check_refs(root, docs):
     count = 0
     for rel, doc in docs.items():
         for kind, use in iter_refs(doc):
+            # job の `./` は同じ commit の workflow を指す。step の `./` は実行時の checkout、テンプレートの
+            # `./` は利用側を指すので、どちらも見ない
+            if kind == "workflow" and use.startswith("./") and os.path.dirname(rel) == WORKFLOW_DIR:
+                target = use[2:]
+                if os.path.dirname(target) != WORKFLOW_DIR or target not in docs:
+                    err(rel, f"参照先が無い: {use}")
+                elif not declares_workflow_call(docs[target]):
+                    err(rel, f"参照先が workflow_call を宣言していない: {use}")
+                continue
             if not SELF_REF_RE.fullmatch(use):
                 continue
             count += 1
@@ -195,26 +232,44 @@ def run_tool(argv, cwd):
         return 1
 
 
-def validate(root, actionlint):
+def inside_git(path):
+    path = os.path.realpath(path)
+    while not os.path.lexists(os.path.join(path, ".git")):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True
+
+
+def validate(root, actionlint, snapshot):
+    # actionlint は親を辿って .git のある project を探し、`./` の参照先を開く。写しからは見つからないようにする
+    # （1.7.12 で確認。版を上げるときに見直す）
+    if inside_git(snapshot):
+        err(snapshot, "一時ディレクトリが git のリポジトリの中にある（TMPDIR を外へ向ける）")
+        return
     reject_links(root)
     if errors:  # リンク先を読まない
         return
     actions, workflows, template_candidates = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
-    docs = {rel: load(root, rel) for rel in actions + workflows}
+    docs = {rel: load(root, rel, snapshot) for rel in actions + workflows}
     # templates/ の workflow 以外の YAML（設定の雛形など）は検査しない
     templates = []
     for rel in template_candidates:
-        doc = load(root, rel)  # YAML として読めないものは load がエラーにする
+        doc = load(root, rel, snapshot)  # YAML として読めないものは load がエラーにする
         if isinstance(doc, dict) and "jobs" in doc:
             docs[rel] = doc
             templates.append(rel)
     print(f"manifest: action {len(actions)} / workflow {len(workflows)} / template {len(templates)}", flush=True)
 
+    if errors:  # 読めないものを外部ツールに渡さない
+        return
     schema_tool = os.path.join(os.path.dirname(sys.executable), "check-jsonschema")
     for schema, files in (("vendor.github-actions", actions), ("vendor.github-workflows", workflows + templates)):
-        if files and run_tool([schema_tool, "--builtin-schema", schema, *[os.path.join(root, f) for f in files]], root):
+        copies = [os.path.join(".", f) for f in files]  # 診断に相対パスで出す
+        if copies and run_tool([schema_tool, "--builtin-schema", schema, *copies], snapshot):
             err(schema, "スキーマ検証に失敗した")
 
     # テンプレートは利用側の runner ラベルやローカル参照を含むので actionlint に渡さない
@@ -226,7 +281,7 @@ def validate(root, actionlint):
             if run_tool(
                 [actionlint, "-color=false", "-config-file", config.name, "-shellcheck=", "-pyflakes=",
                  "-ignore", ACTIONLINT_IGNORE, "--", *workflows],
-                root,
+                snapshot,
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
@@ -249,7 +304,8 @@ def main():
         print(f"::stop-commands::{token}", flush=True)
     crashed = False
     try:
-        validate(os.path.abspath(args.candidate), args.actionlint)
+        with tempfile.TemporaryDirectory() as snapshot:
+            validate(os.path.abspath(args.candidate), args.actionlint, snapshot)
     except Exception:  # 対象の内容に関わらず、詳細は stop-commands の内側に留める
         crashed = True
         traceback.print_exc(file=sys.stdout)

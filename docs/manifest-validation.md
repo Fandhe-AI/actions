@@ -11,15 +11,17 @@
 | action manifest と workflow の形式 | `check-jsonschema` の組み込みスキーマ（版と hash を固定） |
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
+| workflow の job が `./` で参照する workflow | 同上。存在と `workflow_call` の宣言を確認する |
 | symlink を辿らせないこと | 同上。運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする |
+| 通常ファイルだけを読むこと | 同上。manifest は開いた後に種類を確かめ、FIFO やデバイスなら読まずに失敗にする。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない |
 
-手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容。
+手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
 ## 検証しないこと
 
 - action の入口の制限（`Dockerfile`、大文字違い、深い階層）、配布物（`git archive`）と blob の照合、action manifest の anchor / alias / マージキー / 明示タグ / キーの重複、composite の step id の形式と重複。後続の PR で足す。
 - composite action の式の中身（構文、使える context）、step のキーの組み合わせ、`with` の値の型。runner の読み込み処理の再現はしない。
-- `@latest` 以外の自己参照（`@latest` の後ろに文字が続く表記を含む）、`./` の参照先の存在、composite action の `with` と宣言の照合、action のディレクトリの外を指すパス。
+- `@latest` 以外の自己参照（`@latest` の後ろに文字が続く表記を含む）、step の `./` の参照先の存在、`./` の参照先の `inputs`・`secrets`・`outputs` の照合（actionlint には写しだけを渡すので参照先を読まない）、composite action の `with` と宣言の照合、action のディレクトリの外を指すパス。
 - `templates/` の workflow の actionlint（利用側の runner ラベルやローカル参照を含むため。スキーマと `@latest` の参照先は検査する）。
 - merge queue。`merge_group` では動かないので、有効にするときは本 workflow の trigger を見直す。
 - 公開インターフェースの互換性（action の削除や改名、input の削除や必須化など）。AI レビューが `AGENTS.md` の後方互換性の基準で審査する。
@@ -45,7 +47,7 @@
 
 1. 本リポジトリの `main-protection` の `required_status_checks`（必須 check が登録されていること）で `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
 2. 組織の ruleset を作る。対象は本リポジトリの既定ブランチだけにする（検査は本リポジトリの構成を前提にする）。bypass は空にする。
-3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。検証器は固定先が `main` にあるかを自分では確かめないので、指定する前に `git merge-base --is-ancestor <sha> origin/main` で確認する。
+3. `workflows` ルールに、本リポジトリ・`.github/workflows/validate-manifests.yml`・マージ commit の SHA を指定する。検証器は固定先が `main` にあるかを自分では確かめないので、指定する前に `git merge-base --is-ancestor <sha> origin/main` で確認し、「検証器の更新」の手順 3 の動作確認も済ませる。
 4. 検証用の PR で次を実機で確認する。
    - `validate manifests` が実行されて通り、ログの `validator:` が ruleset の SHA と一致する。
    - 壊れた manifest の PR がマージできない。
@@ -66,8 +68,16 @@
 検証器を変える PR は、固定中の検証器で検証される。マージしただけでは有効にならない。
 
 1. 検証器を変える PR をマージする。
-2. 組織のオーナーが、新しい SHA が `main` の祖先であることと、旧 SHA からの `validate-manifests.yml`・`scripts/`・`requirements-validate.txt` の差分（hash の増減を含む）を確認し、ruleset の `sha` をマージ commit へ更新する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
-3. 次の PR で `validate manifests` が通ることを確認する。
+2. 組織のオーナーが、新しい SHA が `main` の祖先であることと、旧 SHA からの `validate-manifests.yml`・`scripts/`・`requirements-validate.txt` の差分（hash の増減を含む）を確認する。旧版の検証器は検証を弱める変更を止められないので、この確認がゲートになる。
+3. 固定先を切り替える前に、新しい SHA の検証器が動くことを確かめる。CI と同じ OS と Python（Ubuntu 24.04 / Python 3.12）の使い捨ての環境で、新しい SHA を checkout して次を実行する。対象には、正常と分かっている `main` の checkout を使う（固定中の検証器を通ったもの。初回の有効化ではその時点の `main`、検証器の不具合で止めているときは修正 PR の直前の `main`）。0 で終わらなければ固定先を更新しない。
+
+   ```bash
+   bash <新しい SHA の checkout>/scripts/validate-repo.sh <main の checkout>
+   ```
+
+   `runs:` を消した `action.yml` を置いた checkout と、`action.yml` を FIFO に置き換えた checkout の両方で、待ち続けずに 0 以外で終わることも確かめる。`validate-manifests.yml` の取得の step はこの手順では動かないので、差分があるときは手順 2 で特に確認する。
+4. ruleset の `sha` をマージ commit へ更新する。
+5. 次の PR で `validate manifests` が通ることを確認する。
 
 ## 検証器の不具合で正しい PR が止まるとき
 
@@ -75,4 +85,4 @@
 
 1. ruleset の `enforcement` を一時的に `disabled` にする。
 2. 修正 PR をマージする。
-3. ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。
+3. 「検証器の更新」の手順 2 と 3 を済ませ、ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。止まっていた PR のマージ結果が新しい検証器で通ることも確かめる。確認に失敗したら、`sha` を変えずに `active` に戻し、この節の手順 1 からやり直す。
