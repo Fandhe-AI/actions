@@ -25,11 +25,12 @@ for name in git jq; do
   command -v "$name" > /dev/null || { echo "$name が無い" >&2; exit 2; }
 done
 [ "$NO_CARGO" = 1 ] || command -v cargo > /dev/null || { echo "cargo が無い" >&2; exit 2; }
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://127.0.0.1:9 CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
 
-n=0 pass=0 fail=0
+n=0 pass=0 fail=0 HIST_N=0
 # 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）
-MIN_JSON=499 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=111
+MIN_JSON=615 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=127
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
@@ -40,6 +41,7 @@ new_repo() {
   git init -q "$R" || exit 2
   cd "$R" || exit 2
   MANIFEST=Cargo.toml PERCENT=100 FEAT="" TEST_PATH=$REAL_PATH
+  EVENT=pull_request HIST=auto HIST_KEY="" SKIPPED="" DIFF_LINKS="" DIFF_GITLINKS="" EXP_FORCE="" PRH_FORCE=""
   RT=$ROOT/rt$n
   mkdir -p "$RT" || exit 2
 }
@@ -50,8 +52,49 @@ changed() {
   printf '%s\n' "$@" > "$LIST" || exit 2
 }
 
+# 判定の基準になる履歴（テストマージコミット）を作り、EVENT_NAME・EXPECTED_SHA・PR_HEAD_SHA を渡す。
+# 作業ツリーとインデックスには触れず、HEAD だけを付け替える。差分は「一覧の各パス」と SKIPPED（skip-globs で除外された
+# 変更の代わり）の変更で、DIFF_LINKS は通常ファイルから symlink への変更（T）、DIFF_GITLINKS は submodule の追加（A）。
+# HIST=manual のテストは EXP と PRH を自分で決める。作れないパス（一覧の検証で先に止まるもの）は基準を作らない
+ensure_hist() {
+  local key p blob_a blob_b blob_l base_tree head_tree base pr merge idx
+  export EVENT_NAME=$EVENT
+  if [ "$HIST" = manual ]; then
+    export EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH
+    return 0
+  fi
+  key="$R|$(if [ -f "${LIST:-}" ]; then cksum < "$LIST"; fi)|$SKIPPED|$DIFF_LINKS|$DIFF_GITLINKS"
+  if [ "$key" != "$HIST_KEY" ]; then
+    HIST_KEY=$key EXP="" PRH="" HIST_N=$((HIST_N + 1))
+    blob_a=$(printf a | git -C "$R" hash-object -w --stdin 2> /dev/null) &&
+      blob_b=$(printf b | git -C "$R" hash-object -w --stdin 2> /dev/null) &&
+      blob_l=$(printf target | git -C "$R" hash-object -w --stdin 2> /dev/null) && {
+      {
+        if [ -f "${LIST:-}" ]; then cat < "$LIST"; echo; fi
+        printf '%s\n' "$SKIPPED"
+      } > "$ROOT/hist-paths"
+      idx=$ROOT/hist-index.$HIST_N.base
+      { while IFS= read -r p; do [ -z "$p" ] || printf '100644 %s\t%s\0' "$blob_a" "$p"; done < "$ROOT/hist-paths"
+        while IFS= read -r p; do [ -z "$p" ] || printf '100644 %s\t%s\0' "$blob_a" "$p"; done <<< "$DIFF_LINKS"; } |
+        GIT_INDEX_FILE=$idx git -C "$R" update-index -z --add --index-info 2> /dev/null &&
+        base_tree=$(GIT_INDEX_FILE=$idx git -C "$R" write-tree 2> /dev/null) && idx=$ROOT/hist-index.$HIST_N.head &&
+        { while IFS= read -r p; do [ -z "$p" ] || printf '100644 %s\t%s\0' "$blob_b" "$p"; done < "$ROOT/hist-paths"
+          while IFS= read -r p; do [ -z "$p" ] || printf '120000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_LINKS"
+          while IFS= read -r p; do [ -z "$p" ] || printf '160000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_GITLINKS"; } |
+        GIT_INDEX_FILE=$idx git -C "$R" update-index -z --add --index-info 2> /dev/null &&
+        head_tree=$(GIT_INDEX_FILE=$idx git -C "$R" write-tree 2> /dev/null) &&
+        base=$(git -C "$R" commit-tree -m base "$base_tree" 2> /dev/null) &&
+        pr=$(git -C "$R" commit-tree -m pr -p "$base" "$head_tree" 2> /dev/null) &&
+        merge=$(git -C "$R" commit-tree -m merge -p "$base" -p "$pr" "$head_tree" 2> /dev/null) &&
+        git -C "$R" update-ref --no-deref HEAD "$merge" 2> /dev/null && EXP=$merge PRH=$pr
+    }
+  fi
+  export EXPECTED_SHA=${EXP_FORCE:-$EXP} PR_HEAD_SHA=${PRH_FORCE:-$PRH}
+}
+
 run_sut() {
   ERR=$ROOT/err
+  ensure_hist
   OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST MANIFEST_PATH=$MANIFEST MAX_PERCENT=$PERCENT FEATURE_ARGS=$FEAT RUNNER_TEMP=$RT \
     "$SUT_BASH" "$SUT" 2> "$ERR")
   RC=$?

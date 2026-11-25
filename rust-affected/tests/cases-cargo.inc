@@ -202,15 +202,36 @@ krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
 krate b b; krate z z
 krate vendor/reg reg "$(dep dependencies b ../../b)"
 LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
-changed b/src/lib.rs; scoped "cargo: [patch] を経由する逆依存" "-p a -p b" 2/3
-changed z/src/lib.rs; scoped "cargo: [patch] を経由しない変更" "-p z" 1/3
-changed vendor/reg/src/lib.rs; full "cargo: [patch] の先の変更" unmapped-path
+# Cargo.lock が差し替えを反映していても、古ければ反映していなくても、差し替えがあれば全体実行にする
+changed b/src/lib.rs; full "cargo: [patch] がある" dependency-override
+changed z/src/lib.rs; full "cargo: [patch] がある（無関係な変更）" dependency-override
+changed vendor/reg/src/lib.rs; full "cargo: [patch] の先の変更" dependency-override
+# 差し替えを足した後に Cargo.lock を更新していない（古い Cargo.lock は差し替え先を経由する辺を持たない）
+workspace '"a", "b", "z"' 'exclude = ["vendor"]'
+krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
+krate b b; krate z z
+krate vendor/reg reg "$(dep dependencies b ../../b)"
+LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
+printf '[patch."file://%s"]\nreg = { path = "vendor/reg" }\n' "$UP" >> Cargo.toml
+if grep -q '"b",' Cargo.lock; then ng "cargo: 古い Cargo.lock の前提が崩れた"; else ok; fi
+changed b/src/lib.rs; full "cargo: 古い Cargo.lock と [patch]" dependency-override
+LOG=$(CARGO_NET_OFFLINE=false cargo metadata --format-version 1 2> /dev/null | jq -r '.resolve.nodes[] | select(.id | test("/a#")) | .deps[].name' 2>&1)
+case "$LOG" in *reg*) ok ;; *) ng "cargo: テストのときは差し替え先を経由する: $LOG" ;; esac
+# 差し替えが無く、manifest の依存が Cargo.lock に無い（古い Cargo.lock）
+workspace '"a", "b", "z"'
+krate a a; krate b b; krate z z
+lock
+krate a a "$(dep dependencies b ../b)"
+# member どうしの辺は metadata から取るので、Cargo.lock に a → b が無くても範囲は正しい
+changed b/src/lib.rs; scoped "cargo: Cargo.lock に member どうしの辺が無い" "-p a -p b" 2/3
+krate a a $'[dependencies]\nserde = "1"'
+changed b/src/lib.rs; full "cargo: manifest の依存が Cargo.lock に無い" lockfile-invalid
 # 差し替え先が member のとき
 workspace '"a", "reg", "z"' "$(printf '[patch."file://%s"]\nreg = { path = "reg" }' "$UP")"
 krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
 krate reg reg; krate z z
 LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
-changed reg/src/lib.rs; full "cargo: member への [patch]" ambiguous-crate-name
+changed reg/src/lib.rs; full "cargo: member への [patch]" dependency-override
 
 # cargo test を実行し、対象のテストの結果を出力から確かめる（終了コードだけでは、コンパイルエラーと区別できない）。
 #   fail    終了コード 101、対象の Running の節が 1 つ、その中で「test 名前 ... FAILED」、「panicked at 位置」がある
@@ -366,11 +387,46 @@ GITHUB_OUTPUT=$ROOT/cp-out RUNNER_TEMP=$ROOT/cp-rt SKIP_GLOBS=CLAUDE.md ALWAYS_R
   EXPECTED_SHA=$(git rev-parse HEAD) PR_HEAD_SHA=$PR "$SUT_BASH" "$HERE/../../changed-paths/changed-paths.sh" > /dev/null 2>&1
 LIST=$(sed -n 's/^code-files=//p' "$ROOT/cp-out")
 if [ "$(wc -l < "${LIST:-/dev/null}")" -eq 2 ]; then ok; else ng "changed-paths の出力: $(cat "$ROOT/cp-out")"; fi
+HIST=manual EXP=$(git rev-parse HEAD) PRH=$PR
 scoped "changed-paths の code-files" "-p a -p b" 2/3
+EVENT=push; full "changed-paths の code-files（PR 以外）" not-pull-request; EVENT=pull_request
+EXP=$PR; full "changed-paths の code-files（HEAD が違う）" unverified-diff; EXP=$(git rev-parse HEAD)
+PRH=$BASE; full "changed-paths の code-files（PR の head が違う）" unverified-diff; PRH=$PR
 : > "$ROOT/cp-out"
 GITHUB_OUTPUT=$ROOT/cp-out RUNNER_TEMP=$ROOT/cp-rt SKIP_GLOBS=CLAUDE.md ALWAYS_RUN_GLOBS='' EVENT_NAME=push \
   EXPECTED_SHA='' PR_HEAD_SHA='' "$SUT_BASH" "$HERE/../../changed-paths/changed-paths.sh" > /dev/null 2>&1
 LIST=$(sed -n 's/^code-files=//p' "$ROOT/cp-out"); full "changed-paths が全体実行を返したとき" no-code-files
+
+# skip-globs で除外された変更も、判定に要るものは全差分から見る（changed-paths の code-files には載らない）
+cp_case() { # 名前 期待（scope か理由） skip-globs 変更するパス…
+  local name=$1 want=$2 skip=$3 p
+  shift 3
+  workspace '"a", "b", "z"'
+  krate a a; krate b b "$(dep dependencies a ../a)"; krate z z
+  mkdir -p .cargo docs && printf '[build]\n' > .cargo/config.toml && echo x > docs/x.md && echo x > a/README.md || exit 2
+  lock
+  { git add -A && git commit -qm base && git checkout -q -b pr; } || exit 2
+  BASE=$(git rev-parse HEAD) || exit 2
+  for p in "$@"; do mkdir -p "$(dirname -- "$p")" && echo "// $p" >> "$p" || exit 2; done
+  { git add -A && git commit -qm change; } || exit 2
+  PR=$(git rev-parse HEAD) || exit 2
+  { git checkout -q --detach "$BASE" && git merge -q --no-ff --no-edit "$PR"; } || exit 2
+  : > "$ROOT/cp-out" || exit 2
+  GITHUB_OUTPUT=$ROOT/cp-out RUNNER_TEMP=$ROOT/cp-rt SKIP_GLOBS=$skip ALWAYS_RUN_GLOBS='' EVENT_NAME=pull_request \
+    EXPECTED_SHA=$(git rev-parse HEAD) PR_HEAD_SHA=$PR "$SUT_BASH" "$HERE/../../changed-paths/changed-paths.sh" > /dev/null 2>&1
+  LIST=$(sed -n 's/^code-files=//p' "$ROOT/cp-out")
+  [ -n "$LIST" ] || { ng "skip-globs: $name: changed-paths が一覧を返さない: $(cat "$ROOT/cp-out")"; return; }
+  HIST=manual EXP=$(git rev-parse HEAD) PRH=$PR
+  case "$want" in -p*) scoped "skip-globs: $name" "$want" ;; *) full "skip-globs: $name" "$want" ;; esac
+}
+cp_case ".cargo/config.toml を skip" build-config-changed $'.cargo/**' a/src/lib.rs .cargo/config.toml
+cp_case "Cargo.toml を skip" manifest-changed $'**/Cargo.toml' a/src/lib.rs a/Cargo.toml
+cp_case "Cargo.lock を skip" build-config-changed $'Cargo.lock' a/src/lib.rs Cargo.lock
+cp_case "rust-toolchain.toml を skip" build-config-changed $'rust-toolchain.toml' a/src/lib.rs rust-toolchain.toml
+cp_case "build.rs を skip" skipped-source $'**/build.rs' a/src/lib.rs z/build.rs
+cp_case "Rust のソースを skip" skipped-source $'z/src/**' a/src/lib.rs z/src/lib.rs
+cp_case "文書を skip" "-p a -p b" $'docs/**\n**/*.md' a/src/lib.rs docs/x.md a/README.md z/README.md
+cp_case "skip しない" "-p z" $'docs/**' z/src/lib.rs docs/x.md
 
 # --- 求めた範囲を cargo test に渡すと、影響を受けた crate の失敗を見つけ、無関係な crate は実行しない
 workspace '"crates/*"'

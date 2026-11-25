@@ -5,6 +5,9 @@
 #
 # 入力（環境変数）:
 #   CODE_FILES     changed-paths の code-files（1 行 1 パスの一覧ファイル。パスはリポジトリのルートからの相対）
+#   EVENT_NAME / EXPECTED_SHA / PR_HEAD_SHA
+#                  github.event_name・github.sha・github.event.pull_request.head.sha。skip-globs で除外される前の全差分を、
+#                  changed-paths と同じ基準（テストマージコミットの HEAD^1..HEAD）で自分で求めるために使う
 #   MANIFEST_PATH  対象の workspace の Cargo.toml（既定 Cargo.toml。リポジトリの中。作業ディレクトリからの相対か絶対）
 #   MAX_PERCENT    影響を受ける crate がこの割合（%）以上なら全体実行（0〜100 の整数。既定 70）
 #   FEATURE_ARGS   呼び出し側が cargo test に渡す feature の引数をそのまま（既定は空）。空か、ちょうど `--all-features`
@@ -18,6 +21,7 @@
 #     no-code-files invalid-code-files unsafe-path invalid-max-percent invalid-manifest-path
 #     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
 #     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed feature-args
+#     not-pull-request unverified-diff diff-failed code-files-mismatch skipped-source dependency-override
 #     invalid-crate-name ambiguous-crate-name unmapped-path external-required-feature max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
@@ -29,8 +33,11 @@
 # `--all-features` のときに成り立つ（--all-features では選んだ crate の feature はすべて有効になる）
 #
 # 前提（確かめずに信頼するもの）:
-#   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致、差分の
-#     完全さ（改名の両側を含む）、削除された symlink と submodule は changed-paths が判定する（一覧からは分からない）。
+#   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致は changed-paths が
+#     判定する。差分は自分でも求め、一覧がその部分集合であること（違えば code-files-mismatch）を確かめる。
+#     skip-globs で除外された変更も、manifest・Cargo.lock・toolchain・cargo と git の設定（build-config-changed など）、
+#     symlink と submodule（special-file）、Rust のソース（*.rs。skipped-source）なら全体実行にする。それ以外の除外された
+#     変更（文書など）はテストが読まないという skip-globs の宣言を信頼する（include_str! で読む README などは対象外）。
 #     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
 #     workspace のルートの package では、target のファイルとディレクトリの外にある symlink と submodule も見ない
 #     （changed-paths は skip-globs に入らない symlink を全体実行にし、submodule の更新は special-file になる）
@@ -42,6 +49,13 @@
 #     cargo の起動前に、MANIFEST_PATH のリポジトリの中の各要素、Cargo.toml という名前の追跡している symlink、
 #     リポジトリの外のディレクトリを指す追跡している symlink を拒否する（symlinked-path）。ignore されたファイル
 #     （FIFO など）は信頼する環境に含む
+#   - Cargo.lock の解決結果がテストのときと同じであること。member から member への辺は metadata から取り、Cargo.lock に
+#     member の依存が無ければ lockfile-invalid にする。workspace の外の path 依存を持つ member は常に再テストするので、
+#     古い Cargo.lock で外のパッケージを経由する辺を読み落としても範囲は狭くならない。registry と git のパッケージが member
+#     に依存できるのは差し替え（[patch]・[replace]・paths）を通したときだけなので、workspace のルートの Cargo.toml、
+#     追跡している .cargo/config(.toml)、リポジトリの祖先と CARGO_HOME の設定にそれらが書かれていれば（キーの位置で
+#     判定する。エスケープ・BOM・include を含む設定も）dependency-override で全体実行にする。cargo test には --locked を
+#     付ける（古い Cargo.lock はテストのときに失敗として現れる）
 #   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
 #     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）。cargo の設定の resolver.lockfile-path で別の
 #     場所に置く repo では使わない（環境変数だけは見て lockfile-invalid にする）
@@ -80,6 +94,16 @@ readonly PERCENT_RE='^(0|[1-9][0-9]?|100)$'
 readonly SCOPE_RE='^-p [A-Za-z0-9_][A-Za-z0-9_-]*( -p [A-Za-z0-9_][A-Za-z0-9_-]*)*$'
 readonly COUNT_RE='^[1-9][0-9]*$'
 readonly END_MARK=':rust-affected:end'
+readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
+readonly OID='[0-9a-f]{40,64}'
+readonly MODES='(000000|100644|100755|120000|160000)'
+readonly META_RE="^:${MODES} ${MODES} ${OID} ${OID} ([AMDT])\$"
+readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
+# 判定に使えるパス（changed-paths の許可と同じ文字）と、後段に 1 行 1 件で渡せる名前（ASCII の表示できる文字）
+readonly SAFE_PATH_RE='^[A-Za-z0-9._/+@ -]+$'
+readonly PRINTABLE_RE='^[ -~]+$'
+# 依存の差し替え（[patch]・[replace]・paths）と、それを隠しうる書き方（キーのエスケープ・BOM・設定の include）
+readonly OVERRIDE_RE='^[[:space:]]*(\[\[?[[:space:]]*["'"'"']?(patch|replace)["'"'"']?[[:space:]]*([].]|$)|["'"'"']?(patch|replace|paths|include)["'"'"']?[[:space:]]*[.=])|\\[uU]|'$'\xef\xbb\xbf'
 
 work_dir=""
 emitted=0
@@ -116,6 +140,14 @@ is_full_reason() {
       external-required-feature | max-percent) return 0 ;;
   esac
   return 1
+}
+
+# ディレクトリの実体のパスを physical に入れる。コマンド置換は末尾の改行を削るので、印を付けて取り出し、
+# 制御文字を含むものは使わない（削った後の別のパスを検査しない）
+physical_dir() {
+  physical=$(cd -P -- "$1" 2> /dev/null && pwd -P && printf x) || return 1
+  physical=${physical%$'\n'x}
+  [[ "${physical}" == /* && "${physical}" != *[[:cntrl:]]* ]]
 }
 
 # 変更されたら範囲を絞らないパスの理由を path_reason に入れる（該当しなければ空）。manifest と lockfile が変わると
@@ -174,13 +206,18 @@ esac
 [ -n "${CODE_FILES:-}" ] || finish no-code-files
 { [ -f "${CODE_FILES}" ] && [ ! -L "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
 
-for name in cargo git jq mktemp cat tr tail grep dirname; do
+for name in cargo git jq mktemp cat tr tail grep sed sort comm; do
   command -v "${name}" > /dev/null 2>&1 || finish missing-tool
 done
 
 work_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rust-affected.XXXXXX" 2> /dev/null) || finish internal-error
-work_dir=$(cd -P -- "${work_dir}" 2> /dev/null && pwd -P) || finish internal-error
-here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2> /dev/null && pwd -P) || finish internal-error
+physical_dir "${work_dir}" || finish internal-error
+work_dir=${physical}
+case "${BASH_SOURCE[0]}" in
+  */*) physical_dir "${BASH_SOURCE[0]%/*}/" || finish internal-error ;;
+  *) physical_dir . || finish internal-error ;;
+esac
+here=${physical}
 
 # 一覧は写しを取り、以降は写しだけを読む。許可した文字（changed-paths と同じ）と改行以外を 1 文字でも
 # 含むか、空か、最後の行が改行で終わらない（途中で切れた）一覧は使わない
@@ -200,7 +237,10 @@ case "${root}" in
   *) finish repo-root-failed ;;
 esac
 [[ "${root}" != *[[:cntrl:]]* ]] || finish repo-root-failed
-root=$(cd -P -- "${root}" 2> /dev/null && pwd -P) || finish repo-root-failed
+physical_dir "${root}" || finish repo-root-failed
+root=${physical}
+# jq に渡すと UTF-8 として読めないバイトは置き換わる。置き換わらない（往復で同じ）ルートだけを使う
+[ "$(HOME=/nonexistent jq -nj --arg r "${root}" '$r' 2> /dev/null && printf x)" = "${root}x" ] || finish repo-root-failed
 
 manifest=${MANIFEST_PATH:-Cargo.toml}
 [[ "${manifest}" != *[[:cntrl:]]* ]] || finish invalid-manifest-path
@@ -209,7 +249,8 @@ case "${manifest}" in
   *) manifest=${PWD%/}/${manifest} ;;
 esac
 [ "${manifest##*/}" = Cargo.toml ] && [ -f "${manifest}" ] || finish invalid-manifest-path
-manifest_dir=$(cd -P -- "${manifest%/*}/" 2> /dev/null && pwd -P) || finish invalid-manifest-path
+physical_dir "${manifest%/*}/" || finish invalid-manifest-path
+manifest_dir=${physical}
 case "${manifest_dir}/" in
   "${root}"/*) ;;
   *) finish invalid-manifest-path ;;
@@ -225,8 +266,8 @@ while [ -n "${rest}" ]; do
     *) rest="" ;;
   esac
   [ -L "${current}" ] || continue
-  parent=$(cd -P -- "${current%/*}/" 2> /dev/null && pwd -P) || finish invalid-manifest-path
-  case "${parent}/" in
+  physical_dir "${current%/*}/" || finish invalid-manifest-path
+  case "${physical}/" in
     "${root}"/*) finish symlinked-path ;;
   esac
 done
@@ -261,52 +302,128 @@ exec 4<&- || finish internal-error
 exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
 
-# 追跡している symlink と submodule（mode 120000 / 160000）のうち、先の変更が一覧のパスからは分からないものを
-# 集める。名前の改行は置き換えて 1 行 1 件にする
+# 追跡している symlink と submodule（mode 120000 / 160000）のうち、先の変更が一覧のパスからは分からないものを集め、
+# 追跡している .cargo/config(.toml) を集める。名前は NUL 区切りのまま扱い、置き換えた値で検査しない
 git -c core.fsmonitor=false ls-files -s -z --full-name -- ':/' > "${work_dir}/index" 2> /dev/null || finish repo-root-failed
-tr '\n\0' '\001\n' < "${work_dir}/index" > "${work_dir}/entries" || finish internal-error
-rc=0
-grep -E '^1[26]0000 ' < "${work_dir}/entries" > "${work_dir}/tracked" || rc=$?
-[ "${rc}" -le 1 ] || finish internal-error
-printf '%s\n' "${END_MARK}" >> "${work_dir}/tracked" || finish internal-error
-exec 4< "${work_dir}/tracked" || finish internal-error
+printf '%s\0' "${END_MARK}" >> "${work_dir}/index" || finish internal-error
+exec 4< "${work_dir}/index" || finish internal-error
 exec 5> "${work_dir}/links" || finish internal-error
 ended=0
-while IFS= read -r entry <&4; do
+configs=()
+while IFS= read -r -d '' entry <&4; do
+  [ "${ended}" = 0 ] || finish internal-error
   if [ "${entry}" = "${END_MARK}" ]; then
     ended=1
     continue
   fi
+  [[ "${entry}" == *$'\t'* ]] || finish internal-error
+  mode=${entry%% *}
+  name=${entry#*$'\t'}
+  case "/${name}" in
+    */[.][Cc][Aa][Rr][Gg][Oo]/[Cc][Oo][Nn][Ff][Ii][Gg] | */[.][Cc][Aa][Rr][Gg][Oo]/[Cc][Oo][Nn][Ff][Ii][Gg].[Tt][Oo][Mm][Ll])
+      # symlink や submodule の設定は中身を確かめられない
+      [ "${mode}" = 100644 ] || [ "${mode}" = 100755 ] || finish dependency-override
+      configs[${#configs[@]}]=${name}
+      ;;
+  esac
+  case "${mode}" in
+    120000 | 160000) ;;
+    *) continue ;;
+  esac
   # cargo は workspace の member を glob と path でたどって Cargo.toml を読む。cargo を起動する前に、Cargo.toml という
   # 名前の symlink と、リポジトリの外のディレクトリを指す symlink を拒否する（リポジトリの外のファイルを読ませない）
-  if [ "${entry%% *}" = 120000 ]; then
-    case "/${entry#*$'\t'}" in
+  if [ "${mode}" = 120000 ]; then
+    case "/${name}" in
       */[Cc][Aa][Rr][Gg][Oo].[Tt][Oo][Mm][Ll]) finish symlinked-path ;;
     esac
-    if target=$(cd -P -- "${root}/${entry#*$'\t'}/" 2> /dev/null && pwd -P); then
-      case "${target}/" in
+    if physical_dir "${root}/${name}/"; then
+      case "${physical}/" in
         "${root}"/*) ;;
         *) finish symlinked-path ;;
       esac
+    elif [ -d "${root}/${name}" ]; then
+      finish symlinked-path
+    fi
+    # 指し先が通常ファイルなら、それが一覧にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
+    if [ -f "${root}/${name}" ]; then
+      hit=0
+      for path in "${paths[@]}"; do
+        if [ "${root}/${name}" -ef "${root}/${path}" ]; then
+          hit=1
+          break
+        fi
+      done
+      [ "${hit}" = 1 ] || continue
     fi
   fi
-  # 指し先が通常ファイルなら、それが一覧にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
-  file=${root}/${entry#*$'\t'}
-  if [ -f "${file}" ]; then
-    hit=0
-    for path in "${paths[@]}"; do
-      if [ "${file}" -ef "${root}/${path}" ]; then
-        hit=1
-        break
-      fi
-    done
-    [ "${hit}" = 1 ] || continue
-  fi
+  # 後段（jq）には 1 行 1 件で渡すので、改行や制御文字、ASCII 以外を含む名前は表せない
+  [[ "${name}" =~ ${PRINTABLE_RE} ]] || finish unsafe-path
   printf '%s\n' "${entry}" >&5 || finish internal-error
 done
 exec 4<&- || finish internal-error
 exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
+
+# skip-globs で除外される前の全差分を、changed-paths と同じ基準で求める（テストマージコミットの両親の間）。
+# HEAD が github.sha でない、親が 2 つでない、第 2 親が PR の head でないときは確かめられないので全体実行にする
+[ "${EVENT_NAME:-}" = pull_request ] || finish not-pull-request
+[[ "${EXPECTED_SHA:-}" =~ ${SHA_RE} ]] && [[ "${PR_HEAD_SHA:-}" =~ ${SHA_RE} ]] || finish unverified-diff
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || finish unverified-diff
+[ "${head}" = "${EXPECTED_SHA}" ] || finish unverified-diff
+parents=$(git rev-list --parents -n 1 "${head}" -- 2> /dev/null) || finish unverified-diff
+[[ "${parents}" =~ ${PARENTS_RE} ]] || finish unverified-diff
+base=${BASH_REMATCH[2]}
+[ "${BASH_REMATCH[1]}" = "${head}" ] && [ "${BASH_REMATCH[3]}" = "${PR_HEAD_SHA}" ] || finish unverified-diff
+git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
+  "${base}" "${head}" -- > "${work_dir}/diff" 2> /dev/null || finish diff-failed
+printf '%s\0' "${END_MARK}" >> "${work_dir}/diff" || finish internal-error
+exec 4< "${work_dir}/diff" || finish internal-error
+exec 5> "${work_dir}/all" || finish internal-error
+ended=0
+meta=""
+while IFS= read -r -d '' meta <&4; do
+  [ "${ended}" = 0 ] || finish diff-failed
+  if [ "${meta}" = "${END_MARK}" ]; then
+    ended=1
+    meta=""
+    continue
+  fi
+  IFS= read -r -d '' path <&4 || finish diff-failed
+  [[ "${meta}" =~ ${META_RE} ]] || finish diff-failed
+  old_mode=${BASH_REMATCH[1]}
+  new_mode=${BASH_REMATCH[2]}
+  status=${BASH_REMATCH[3]}
+  [[ "${path}" =~ ${SAFE_PATH_RE} ]] || finish unsafe-path
+  case "/${path}/" in
+    *//* | *./* | *' /'*) finish unsafe-path ;;
+  esac
+  classify_path "${path}"
+  [ -z "${path_reason}" ] || finish "${path_reason}"
+  [ "${status}" != T ] || finish special-file
+  case "${old_mode}:${new_mode}" in
+    120000:* | *:120000 | 160000:* | *:160000) finish special-file ;;
+  esac
+  printf '%s\n' "${path}" >&5 || finish internal-error
+  meta=""
+done
+exec 4<&- || finish internal-error
+exec 5>&- || finish internal-error
+[ "${ended}" = 1 ] && [ -z "${meta}" ] || finish diff-failed
+# 一覧は全差分の部分集合でなければならない。全差分から一覧を除いたもの（skip-globs で除外された変更）は、Rust の
+# ソースなら全体実行にする（除外されると、その crate の変更が範囲に現れない）
+sed '$d' "${work_dir}/list" | sort -u > "${work_dir}/code.sorted" || finish internal-error
+sort -u "${work_dir}/all" > "${work_dir}/all.sorted" || finish internal-error
+comm -23 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/extra" || finish internal-error
+[ ! -s "${work_dir}/extra" ] || finish code-files-mismatch
+comm -13 "${work_dir}/code.sorted" "${work_dir}/all.sorted" > "${work_dir}/skipped" || finish internal-error
+rc=0
+grep -iq '\.rs$' "${work_dir}/skipped" || rc=$?
+case "${rc}" in
+  0) finish skipped-source ;;
+  1) ;;
+  *) finish internal-error ;;
+esac
 
 # --no-deps を外さない。外すと依存の解決のために rustc が起動し、.cargo/config.toml の rustc-wrapper などで PR の
 # コードが動きうる（レジストリの取得も要る）。/ で起動するのは、rustup が cwd の祖先の rust-toolchain（path は任意の
@@ -315,11 +432,12 @@ exec 5>&- || finish internal-error
 (cd / && RUSTUP_AUTO_INSTALL=0 cargo metadata --no-deps --format-version 1 --offline \
   --manifest-path "${manifest_dir}/Cargo.toml") < /dev/null > "${work_dir}/metadata.json" 2> /dev/null || finish metadata-failed
 
-# manifest と target のパスに symlink があると、変更として現れるのは別のパスになるので範囲を絞らない。
+# manifest と target のパスに symlink があると、変更として現れるのは別のパスになるので範囲を絞らない。jq は UTF-8 として
+# 読めないバイトを U+FFFD に置き換えるので、それを含むパスは置き換えた後の別のパスを検査することになり、使わない。
 # jq は $HOME/.jq を読み込むので、HOME をそれが無い場所に向ける
 HOME=${work_dir} jq -rs --arg mark "${END_MARK}" '
   .[0] | (.workspace_root, (.packages[] | .manifest_path, .targets[].src_path), $mark)
-  | if type == "string" and all(explode[]; . >= 32 and . != 127) then . else error("path") end
+  | if type == "string" and all(explode[]; . >= 32 and . != 127 and . != 65533) then . else error("path") end
 ' < "${work_dir}/metadata.json" > "${work_dir}/paths" 2> /dev/null || finish metadata-invalid
 exec 4< "${work_dir}/paths" || finish internal-error
 workspace_root=""
@@ -343,6 +461,46 @@ esac
 [ -z "${CARGO_RESOLVER_LOCKFILE_PATH:-}" ] || finish lockfile-invalid
 lockfile=${workspace_root}/Cargo.lock
 [ -f "${lockfile}" ] && [ ! -L "${lockfile}" ] && [ -r "${lockfile}" ] || finish lockfile-invalid
+
+# 依存の差し替え（[patch]・[replace]・paths）があると、registry や git のパッケージを経由して member に戻る辺が
+# Cargo.lock の古さによって変わりうるので範囲を絞らない。読むのは、workspace のルートの Cargo.toml（必ずある）と、
+# 追跡している .cargo/config(.toml)（必ずある）と、リポジトリのルートとその祖先、CARGO_HOME の設定（あれば）
+overrides=("${workspace_root}/Cargo.toml")
+for name in ${configs[@]+"${configs[@]}"}; do
+  overrides[${#overrides[@]}]=${root}/${name}
+done
+required_count=${#overrides[@]}
+dir=${root}
+while :; do
+  overrides[${#overrides[@]}]=${dir%/}/.cargo/config
+  overrides[${#overrides[@]}]=${dir%/}/.cargo/config.toml
+  [ "${dir}" != / ] || break
+  dir=${dir%/*}
+  [ -n "${dir}" ] || dir=/
+done
+cargo_home=${CARGO_HOME:-${HOME:+${HOME}/.cargo}}
+if [ -n "${cargo_home}" ]; then
+  overrides[${#overrides[@]}]=${cargo_home}/config
+  overrides[${#overrides[@]}]=${cargo_home}/config.toml
+fi
+i=0
+for file in "${overrides[@]}"; do
+  i=$((i + 1))
+  if [ "${i}" -le "${required_count}" ]; then
+    # リポジトリの中のものは symlink でない通常ファイルに限る
+    [ -f "${file}" ] && [ ! -L "${file}" ] || finish dependency-override
+  else
+    [ -e "${file}" ] || [ -L "${file}" ] || continue
+    [ -f "${file}" ] || finish dependency-override
+  fi
+  rc=0
+  grep -Eq -e "${OVERRIDE_RE}" -- "${file}" 2> /dev/null || rc=$?
+  case "${rc}" in
+    0) finish dependency-override ;;
+    1) ;;
+    *) finish internal-error ;;
+  esac
+done
 
 result=$(HOME=${work_dir} jq -rs --arg root "${root}" --argjson max "${max_percent}" \
   --rawfile changed "${work_dir}/changed" --rawfile links "${work_dir}/links" --rawfile lock "${lockfile}" \

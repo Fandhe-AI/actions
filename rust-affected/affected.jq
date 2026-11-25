@@ -44,7 +44,8 @@ def owner($by_dir; $shared):
 def dependency:
   need(type == "object" and (.name | is_text) and has("kind") and has("source"))
   | need(.source == null or (.source | is_text))
-  | need(.path == null or (.path | is_text))
+  # jq は UTF-8 として読めないバイトを U+FFFD に置き換えるので、それや制御文字を含むパスは比べない
+  | need(.path == null or (.path | is_text and all(explode[]; . >= 32 and . != 127 and . != 65533)))
   | need(.rename == null or (.rename | is_text))
   | need(.path != null or .source != null)
   | need((.features | type) == "array" and all(.features[]; is_text))

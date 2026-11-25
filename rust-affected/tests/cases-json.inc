@@ -208,7 +208,7 @@ mkfifo "$ROOT/fifo"; LIST=$ROOT/fifo; full "一覧が FIFO" invalid-code-files
 LIST=-; full "一覧が -" invalid-code-files
 printf 'a/x\n' > ./-n; LIST=-n; scoped "一覧のファイル名が - で始まる" "-p a" 1/3
 changed a/x
-OUT=$(env -u CODE_FILES PATH="$TEST_PATH" "$SUT_BASH" "$SUT" 2>&1); RC=$?
+ensure_hist; OUT=$(env -u CODE_FILES PATH="$TEST_PATH" "$SUT_BASH" "$SUT" 2>&1); RC=$?
 if [ "$RC" = 0 ] && [ "$OUT" = $'scope=\nreason=no-code-files\naffected-count=\nmember-count=' ]; then ok; else ng "CODE_FILES が未設定: $OUT"; fi
 PERCENT=100
 i=0; : > "$LIST"; while [ "$i" -lt 3000 ]; do echo "a/deep/er/dir/f$i.rs"; i=$((i + 1)); done > "$LIST"
@@ -232,7 +232,7 @@ PERCENT=33; full "割り切れない割合（以上）" max-percent 1/3
 
 json_repo a:a: b:b: c:c: d:d:
 default_percent() { # 名前 期待する出力
-  OUT=$(env -u MAX_PERCENT -u MANIFEST_PATH PATH="$TEST_PATH" CODE_FILES="$LIST" "$SUT_BASH" "$SUT" 2>&1); RC=$?
+  ensure_hist; OUT=$(env -u MAX_PERCENT -u MANIFEST_PATH PATH="$TEST_PATH" CODE_FILES="$LIST" "$SUT_BASH" "$SUT" 2>&1); RC=$?
   if [ "$RC" = 0 ] && [ "$OUT" = "$2" ]; then ok; else ng "$1: rc=$RC $OUT"; fi
 }
 changed a/x b/x c/x; default_percent "既定の割合（75%）" $'scope=\nreason=max-percent\naffected-count=3\nmember-count=4'
@@ -297,7 +297,7 @@ json_repo a:a: 'b:b:n>a' z:z: y:y:
 mkdir .claude; ln -s ../a .claude/l; ln -s a top; git add -A
 changed z/x; scoped "member の外の symlink" "-p z" 1/4
 ln -s nowhere $'a/src/new\nline'; git add -A
-scoped "改行を含む名前の symlink" "-p a -p b -p z" 3/4
+full "改行を含む名前の symlink（後段に 1 行で渡せない）" unsafe-path
 json_repo a:a: 'b:b:n>a' z:z: y:y:
 git update-index --add --cacheinfo "160000,0123456789012345678901234567890123456789,a/sub" || exit 2
 changed z/x; scoped "member の中の submodule" "-p a -p b -p z" 3/4
@@ -341,7 +341,7 @@ for f in "--features x" "--features=x" "-F x" "-Fx" "--no-default-features" "--a
   if [ -e "$RA_TEST_JSON.ran" ]; then ng "feature の引数で cargo を起動した: $f"; mv "$RA_TEST_JSON.ran" "$RA_TEST_JSON.ran.$n"; else ok; fi
 done
 FEAT=""
-OUT=$(env -u FEATURE_ARGS PATH="$TEST_PATH" CODE_FILES="$LIST" MAX_PERCENT=100 "$SUT_BASH" "$SUT" 2>&1); RC=$?
+ensure_hist; OUT=$(env -u FEATURE_ARGS PATH="$TEST_PATH" CODE_FILES="$LIST" MAX_PERCENT=100 "$SUT_BASH" "$SUT" 2>&1); RC=$?
 if [ "$RC" = 0 ] && [ "$OUT" = $'scope=-p a -p b\nreason=scoped\naffected-count=2\nmember-count=3' ]; then ok; else ng "FEATURE_ARGS が未設定: $OUT"; fi
 
 # --- cargo に読ませるパスの symlink（cargo を起動する前に拒否する）
@@ -349,7 +349,7 @@ not_run() { # 名前
   if [ -e "$RA_TEST_JSON.ran" ]; then ng "$1: cargo を起動した"; mv "$RA_TEST_JSON.ran" "$RA_TEST_JSON.ran.$n.$fail"; else ok; fi
 }
 json_repo a:sub/a: z:sub/z:
-rm Cargo.toml; : > sub/Cargo.toml; mkdir -p "$ROOT/outside$n"; : > "$ROOT/outside$n/Cargo.toml"
+: > sub/Cargo.toml; mkdir -p "$ROOT/outside$n"; : > "$ROOT/outside$n/Cargo.toml"
 changed sub/a/x; MANIFEST=sub/Cargo.toml; scoped "manifest の対照" "-p a" 1/2
 rm -f "$RA_TEST_JSON.ran"
 mv sub/Cargo.toml sub/real.toml; ln -s "$ROOT/outside$n/Cargo.toml" sub/Cargo.toml
@@ -397,6 +397,124 @@ ln -s "$ROOT" y; changed z/x; scoped "追跡していない symlink は見ない
 # 一覧のファイル
 json_repo a:a: z:z:
 changed z/x; mv "$LIST" "$LIST.real"; ln -s "$LIST.real" "$LIST"; full "一覧が symlink" invalid-code-files
+
+# --- 全差分（skip-globs で除外される前）
+json_repo root:.: a:a: z:z:
+mkdir -p .cargo && : > .cargo/config.toml
+changed a/x
+scoped "全差分: 対照" "-p a" 1/3
+for p in .cargo/config.toml Cargo.toml a/Cargo.toml Cargo.lock a/CARGO.LOCK rust-toolchain rust-toolchain.toml .github/workflows/x.yml \
+  .gitmodules a/.gitattributes .gitignore; do
+  SKIPPED=$p
+  case "$p" in *[Cc]argo.toml | *CARGO.TOML) want=manifest-changed ;; *) want=build-config-changed ;; esac
+  full "全差分: 除外された $p" "$want"
+done
+for p in a/build.rs a/src/lib.rs z/src/x.RS docs/x.rs; do
+  SKIPPED=$p; full "全差分: 除外された Rust のソース $p" skipped-source
+done
+SKIPPED=$'docs/x.md\na/README.md\nz/notes.txt\n.claude/a.md'; scoped "全差分: 除外された文書" "-p a" 1/3
+SKIPPED=$'a/x y.md'; scoped "全差分: 空白を含む除外" "-p a" 1/3
+SKIPPED=""; DIFF_LINKS=a/link; full "全差分: 通常ファイルから symlink への変更" special-file
+DIFF_LINKS=docs/link; full "全差分: 除外された symlink の変更" special-file
+DIFF_LINKS=""; DIFF_GITLINKS=vendor/sub; full "全差分: submodule の追加" special-file
+DIFF_GITLINKS=""
+for p in 'a/x\y' $'a/\xe3\x81\x82' 'a/x.' 'a/x '; do
+  SKIPPED=$p; full "全差分: 判定できないパス $(printf %q "$p")" unsafe-path
+done
+SKIPPED=""
+# 一覧が全差分の部分集合でない
+changed a/x; ensure_hist; HIST=manual
+changed a/x a/y; full "全差分: 一覧に全差分に無いパス" code-files-mismatch
+changed z/x; full "全差分: 一覧のパスが全差分と違う" code-files-mismatch
+changed a/x; scoped "全差分: 同じ一覧" "-p a" 1/3
+HIST=auto HIST_KEY=""
+# 差分の基準
+changed a/x
+for e in push pull_request_target merge_group schedule "" PULL_REQUEST; do
+  EVENT=$e; full "全差分: イベント [$e]" not-pull-request
+done
+EVENT=pull_request
+ensure_hist; GOOD_EXP=$EXP GOOD_PRH=$PRH
+EXP_FORCE=$GOOD_PRH; full "全差分: HEAD が github.sha でない" unverified-diff
+EXP_FORCE=""; PRH_FORCE=$GOOD_EXP; full "全差分: 第 2 親が PR の head でない" unverified-diff
+for bad in "" x 0123 "${GOOD_EXP} " "${GOOD_EXP}x" "$(printf %s "$GOOD_EXP" | tr a-f A-F)"; do
+  EXP_FORCE=$bad PRH_FORCE=""; [ -n "$bad" ] || EXP_FORCE=" "
+  full "全差分: github.sha が不正 [$bad]" unverified-diff
+  EXP_FORCE="" PRH_FORCE=$bad; [ -n "$bad" ] || PRH_FORCE=" "
+  full "全差分: PR の head が不正 [$bad]" unverified-diff
+done
+EXP_FORCE="" PRH_FORCE=""
+HIST=manual EXP=$GOOD_PRH PRH=$GOOD_PRH; git update-ref --no-deref HEAD "$GOOD_PRH"
+full "全差分: 親が 1 つ" unverified-diff
+OTHER=$(git commit-tree -m other "$(git rev-parse "$GOOD_EXP^{tree}")")
+THREE=$(git commit-tree -m three -p "$(git rev-parse "$GOOD_EXP^1")" -p "$GOOD_PRH" -p "$OTHER" "$(git rev-parse "$GOOD_EXP^{tree}")")
+git update-ref --no-deref HEAD "$THREE"; EXP=$THREE; full "全差分: 親が 3 つ" unverified-diff
+git update-ref --no-deref HEAD "$GOOD_EXP"; EXP=$GOOD_EXP; scoped "全差分: 戻した対照" "-p a" 1/3
+# refs/replace と grafts で基準を偽装できない
+git replace "$GOOD_PRH" "$(git rev-parse "$GOOD_EXP^1")"; scoped "全差分: refs/replace を使わない" "-p a" 1/3; git replace -d "$GOOD_PRH" > /dev/null
+HIST=auto HIST_KEY=""
+# git diff の失敗と想定外の出力
+fake_git_diff() { # sh の本文（git diff のときだけ実行する）
+  mkdir -p "$ROOT/fakegit" && printf '#!/bin/sh\nif [ "$1" = diff ]; then %s; fi\nexec "%s" "$@"\n' "$1" "$(PATH=$REAL_PATH command -v git)" > "$ROOT/fakegit/git" &&
+    chmod +x "$ROOT/fakegit/git" || exit 2
+  TEST_PATH=$ROOT/fakegit:$FAKE:$REAL_PATH
+}
+fake_git_diff 'exit 1'; full "全差分: git diff が失敗" diff-failed
+fake_git_diff "printf ':100644 100644 a b M'; exit 0"; full "全差分: 途中で切れた（meta）" diff-failed
+fake_git_diff "printf ':100644 100644 %s %s M\\0a/x' $GOOD_EXP $GOOD_EXP; exit 0"; full "全差分: 途中で切れた（path）" unsafe-path
+fake_git_diff "printf ':100644 100644 %s %s R100\\0a/x\\0a/y\\0' $GOOD_EXP $GOOD_EXP; exit 0"; full "全差分: 想定外の status" diff-failed
+fake_git_diff "printf 'junk\\0a/x\\0'; exit 0"; full "全差分: 想定外の行" diff-failed
+fake_git_diff "printf ':100644 100644 %s %s M\\0a/x\\0:100644 100644 %s %s M\\0a/x\\ny\\0' $GOOD_EXP $GOOD_EXP $GOOD_EXP $GOOD_EXP; exit 0"
+full "全差分: 改行を含むパス" unsafe-path
+fake_git_diff "printf ':100644 100644 %s %s M\\0a/x\\0' $GOOD_EXP $GOOD_EXP; exit 0"; scoped "全差分: 偽の diff の対照" "-p a" 1/3
+fake_git_diff "printf ':100644 100644 %s %s M\\0a/x\\0:100644 100644 %s %s M\\0a/y.rs\\0' $GOOD_EXP $GOOD_EXP $GOOD_EXP $GOOD_EXP; exit 0"
+full "全差分: 偽の diff の除外された Rust のソース" skipped-source
+TEST_PATH=$FAKE:$REAL_PATH
+
+# --- 依存の差し替え（[patch]・[replace]・paths）
+override_case() { # 名前 期待（scoped か理由） 書くファイル 中身
+  json_repo a:a: z:z:
+  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "$4" >> "$3" || exit 2
+  git add -A > /dev/null 2>&1
+  changed a/x
+  if [ "$2" = scoped ]; then scoped "差し替え: $1" "-p a" 1/2; else full "差し替え: $1" "$2"; fi
+}
+for line in '[patch.crates-io]' '[patch."https://example.invalid/x"]' '[ patch . crates-io ]' '["patch".x]' "['patch'.x]" '[replace]' \
+  '[ replace ]' '[[patch.x]]' 'patch.crates-io.x = { path = "x" }' 'patch = { crates-io = {} }' "'patch'.x = {}" '"replace" = {}' \
+  '  [patch.x]' $'\t[patch.x]' '["patch".x]' '[patch]' 'paths = ["x"]'; do
+  override_case "Cargo.toml: $line" dependency-override Cargo.toml "$line"
+done
+override_case "Cargo.toml: BOM" dependency-override Cargo.toml $'\xef\xbb\xbf[workspace]'
+for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "patch tool"' '[workspace.metadata.patch]' \
+  'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]'; do
+  override_case "Cargo.toml: $line" scoped Cargo.toml "$line"
+done
+for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml docs/x/.cargo/config.toml; do
+  override_case "設定 $f" dependency-override "$f" 'paths = ["../x"]'
+done
+override_case "設定の include" dependency-override .cargo/config.toml 'include = "other.toml"'
+override_case "設定の [patch]" dependency-override .cargo/config.toml '[patch.crates-io]'
+override_case "設定の差し替えでないもの" scoped .cargo/config.toml $'[build]\nrustflags = []\n[source.crates-io]\nreplace-with = "v"'
+override_case "設定でない .cargo のファイル" scoped .cargo/other.toml 'paths = ["x"]'
+json_repo a:a: z:z:
+mkdir -p .cargo && printf 'paths = ["x"]\n' > "$ROOT/cfg$n" && ln -s "$ROOT/cfg$n" .cargo/config.toml && git add -A
+changed a/x; full "差し替え: 設定が symlink" dependency-override
+json_repo a:a: z:z:
+mkdir -p .cargo && printf 'paths = ["x"]\n' > .cargo/config.toml
+changed a/x; full "差し替え: 追跡していないルートの設定" dependency-override
+json_repo a:a: z:z:
+mkdir -p "$CARGO_HOME" && printf '[patch.crates-io]\n' > "$CARGO_HOME/config.toml"
+changed a/x; full "差し替え: CARGO_HOME の設定" dependency-override
+mv "$CARGO_HOME/config.toml" "$CARGO_HOME/config.toml.off"; scoped "差し替え: CARGO_HOME の設定を外した対照" "-p a" 1/2
+mkdir -p "$ROOT/.cargo" && printf '[patch.crates-io]\n' > "$ROOT/.cargo/config"
+full "差し替え: リポジトリの祖先の設定" dependency-override
+mv "$ROOT/.cargo/config" "$ROOT/.cargo/config.off"; mkdir -p "$ROOT/.cargo/config.toml"
+full "差し替え: 祖先の設定がディレクトリ" dependency-override
+mv "$ROOT/.cargo/config.toml" "$ROOT/.cargo/config.dir"; scoped "差し替え: 祖先の設定を外した対照" "-p a" 1/2
+MANIFEST=a/Cargo.toml; scoped "差し替え: member の manifest から（対照）" "-p a" 1/2
+mv Cargo.toml c.toml; full "差し替え: workspace のルートの Cargo.toml が無い" dependency-override
+ln -s c.toml Cargo.toml; full "差し替え: workspace のルートの Cargo.toml が symlink" dependency-override
+MANIFEST=Cargo.toml
 
 # --- 想定外の JSON
 bad_json() { # 名前 jq の式
@@ -470,6 +588,9 @@ bad_json "features が空の依存を指す" '.packages[1].features = {x: ["/y"]
 bad_json "features が別名でなく元の名前を指す" '.packages[1].dependencies[0].rename = "r" | .packages[1].features = {x: ["a/y"]}'
 bad_json "rename が空" '.packages[1].dependencies[0].rename = ""'
 bad_json "rename が数値" '.packages[1].dependencies[0].rename = 1'
+bad_json "path に U+FFFD" '.packages[1].dependencies[0].path += "\ufffd"'
+bad_json "path に改行" '.packages[1].dependencies[0].path += "\n"'
+bad_json "src_path に U+FFFD" '.packages[0].targets[0].src_path += "\ufffd"'
 bad_json "path が空" '.packages[1].dependencies[0].path = ""'
 bad_json "path が false" '.packages[1].dependencies[0].path = false'
 json_repo a:a: z:z:
@@ -496,7 +617,7 @@ fake_tool cargo '[ "$*" = "metadata --no-deps --format-version 1 --offline --man
 [ "$(pwd -P)" = / ] && [ "$RUSTUP_AUTO_INSTALL" = 0 ] && [ -z "$(cat)" ] || exit 9
 cat "$RA_TEST_JSON"'
 export RA_TEST_ROOT=$R; unset RUSTUP_AUTO_INSTALL; scoped "cargo の引数・作業ディレクトリ・自動導入の抑止" "-p a" 1/2
-REST=$(printf 'stdin\n' | { PATH=$TEST_PATH CODE_FILES=$LIST MAX_PERCENT=100 RUNNER_TEMP=$RT "$SUT_BASH" "$SUT"; cat; })
+ensure_hist; REST=$(printf 'stdin\n' | { PATH=$TEST_PATH CODE_FILES=$LIST MAX_PERCENT=100 RUNNER_TEMP=$RT "$SUT_BASH" "$SUT"; cat; })
 if [ "$REST" = $'scope=-p a\nreason=scoped\naffected-count=1\nmember-count=2\nstdin' ]; then ok; else ng "標準入力を読んだ: $REST"; fi
 export RUSTUP_AUTO_INSTALL=0
 fake_tool rustup 'echo x >> "$RA_TEST_JSON.rustup"'; scoped "rustup を起動しない" "-p a" 1/2
@@ -509,9 +630,13 @@ fake_tool git 'echo'; full "ルートが空" repo-root-failed
 fake_tool git 'echo /'; full "ルートが /" invalid-manifest-path
 fake_tool git 'case "$*" in *ls-files*) exit 1 ;; esac; echo "$RA_TEST_ROOT"'; full "ls-files が失敗" repo-root-failed
 fake_tool grep 'exit 2'; full "grep が失敗" internal-error
-fake_tool jq 'echo "::error::x" >&2; exit 5'; full "jq が失敗" metadata-invalid
-fake_tool jq 'exit 0'; full "jq の出力が空" internal-error
 export REAL_JQ; REAL_JQ=$(PATH=$REAL_PATH command -v jq)
+fake_tool jq 'echo "::error::x" >&2; exit 5'; full "jq が失敗（最初の呼び出しはルートの往復）" repo-root-failed
+fake_tool jq 'exit 0'; full "jq の出力が空（ルートの往復）" repo-root-failed
+# shellcheck disable=SC2016
+fake_tool jq 'case "$1" in -nj) exec "$REAL_JQ" "$@" ;; esac; exit 5'; full "パスを読む jq が失敗" metadata-invalid
+# shellcheck disable=SC2016
+fake_tool jq 'case "$1" in -nj) printf "/elsewhere"; exit 0 ;; esac; exec "$REAL_JQ" "$@"'; full "ルートが往復で変わる" repo-root-failed
 # 以降は 2 回目の jq（-f）だけを差し替える
 fake_jq() { fake_tool jq 'case "$*" in *" -f "*) ;; *) exec "$REAL_JQ" "$@" ;; esac
 '"$1"; }
@@ -528,11 +653,14 @@ fake_tool tr 'exit 1'; full "tr が失敗" internal-error
 fake_tool cat 'exit 1'; full "cat が失敗" invalid-code-files
 fake_tool tail 'exit 1'; full "tail が失敗" internal-error
 fake_tool tail 'echo x'; full "tail の想定外の出力" invalid-code-files
-fake_tool dirname 'exit 1'; full "dirname が失敗" internal-error
+fake_tool sed 'exit 1'; full "sed が失敗" internal-error
+fake_tool sort 'exit 1'; full "sort が失敗" internal-error
+fake_tool comm 'exit 1'; full "comm が失敗" internal-error
+fake_tool comm 'exit 0'; scoped "comm の出力が空（一覧が部分集合で、除外された変更が無いのと同じ）" "-p a" 1/2
 # 1 つだけ欠けた PATH
-for missing in cargo git jq mktemp cat tr tail grep dirname; do
+for missing in cargo git jq mktemp cat tr tail grep sed sort comm; do
   MIN=$ROOT/min.$missing; mkdir -p "$MIN"
-  for name in cargo git jq mktemp cat tr tail grep dirname rm; do
+  for name in cargo git jq mktemp cat tr tail grep sed sort comm rm; do
     [ "$name" != "$missing" ] || continue
     if [ "$name" = cargo ]; then ln -sf "$FAKE/cargo" "$MIN/cargo"; else ln -sf "$(PATH=$REAL_PATH command -v "$name")" "$MIN/$name"; fi
   done
@@ -544,7 +672,7 @@ SAVE=$SUT; SUT=sub/affected.sh; export CDPATH=$ROOT/other; scoped "相対パス�
 mkdir -p "$ROOT/nojq"; cp "$SUT" "$ROOT/nojq/affected.sh"; SAVE=$SUT; SUT=$ROOT/nojq/affected.sh
 full "affected.jq が無い" graph-failed
 sed 's/^max_percent=.*/&; echo "${UNBOUND_FOR_TEST}"/' "$SAVE" > "$SUT"
-OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST RUNNER_TEMP=$RT "$SUT_BASH" "$SUT" 2> /dev/null); RC=$?
+ensure_hist; OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST RUNNER_TEMP=$RT "$SUT_BASH" "$SUT" 2> /dev/null); RC=$?
 if [ "$RC" = 0 ] && [ "$OUT" = $'scope=\nreason=internal-error\naffected-count=\nmember-count=' ]; then ok; else ng "未束縛の変数: rc=$RC $OUT"; fi
 sed 's/^max_percent=.*/&; false/' "$SAVE" > "$SUT"
 full "set -e による終了" internal-error
@@ -553,9 +681,9 @@ SAVE_RT=$RT; RT=$ROOT/none/rt; run_sut
 if [ "$RC" = 0 ] && [ "$REASON" = internal-error ] && [ -z "$SCOPE" ]; then ok; else ng "RUNNER_TEMP が無い: $OUT"; fi
 RT=$SAVE_RT
 if [ -e /dev/full ]; then
-  if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" > /dev/full 2> /dev/null; then ng "出力が書けないのに成功した"; else ok; fi
+  ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" > /dev/full 2> /dev/null; then ng "出力が書けないのに成功した"; else ok; fi
 fi
-if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" >&- 2> /dev/null; then ng "出力が閉じているのに成功した"; else ok; fi
+ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" >&- 2> /dev/null; then ng "出力が閉じているのに成功した"; else ok; fi
 WRAP=$ROOT/nocase-bash; printf '#!/bin/sh\nBASHOPTS=nocasematch exec "%s" "$@"\n' "$SUT_BASH" > "$WRAP"; chmod +x "$WRAP"
 SAVE_BASH=$SUT_BASH; SUT_BASH=$WRAP; scoped "BASHOPTS=nocasematch" "-p a" 1/2; MANIFEST=cargo.TOML; full "manifest の綴りは区別する" invalid-manifest-path
 SUT_BASH=$SAVE_BASH MANIFEST=Cargo.toml
