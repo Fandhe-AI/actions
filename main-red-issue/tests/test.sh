@@ -16,7 +16,6 @@ for name in $(compgen -e); do
   case "$name" in PATH | HOME | TMPDIR) ;; *) unset "$name" 2> /dev/null ;; esac
 done
 export LC_ALL=C
-BASH_BIN=$(command -v bash) || exit 2
 BOT='"repository_url":"https://api.github.com/repos/o/r","user":{"login":"github-actions[bot]","type":"Bot"}'
 
 run_json() { # id number attempt status conclusion [追加の jq]
@@ -35,7 +34,7 @@ new() { # status conclusion。最新の run は 1001（5 回目の run・試行 
   STUB=$ROOT/s$n
   mkdir -p "$STUB/fail" "$STUB/hook" "$STUB/tmp" "$STUB/bin" || exit 2
   # 検査対象は環境変数を絞るので、包みの script で STUB を渡す
-  printf '#!/bin/bash -p\nSTUB="%s" exec "%s" -p "%s" "$@"\n' "$STUB" "$BASH_BIN" "$HERE/gh-stub" > "$STUB/bin/gh" || exit 2
+  printf '#!/bin/bash -p\nSTUB="%s"\n. "%s"\n' "$STUB" "$HERE/gh-stub" > "$STUB/bin/gh" || exit 2
   printf '#!/bin/bash -p\necho "$1" >> "%s/sleeps"\n' "$STUB" > "$STUB/bin/sleep" || exit 2
   chmod +x "$STUB/bin/gh" "$STUB/bin/sleep" || exit 2
   echo '[]' > "$STUB/issues.json"
@@ -89,7 +88,7 @@ run_truth() { jq -r '"\(.status) \(.conclusion)"' "$STUB/run-$(jq -r '.[0].datab
 managed() { # 本当に管理対象の open な Issue の「番号:種別」
   jq -r --arg wid "$WID" '[.[] | select(.state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
     and ((.body // "") | contains("<!-- main-red-issue:" + $wid + " -->")) and any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i")))
-    | "\(.number):" + (if .body | contains("main-red-kind:unverified") and (contains("main-red-kind:failure") | not) then "unverified" else "failure" end)] | join(" ")' "$STUB/issues.json"
+    | "\(.number):" + (if .body | contains("main-red-kind:failure") then "failure" elif .body | contains("main-red-kind:unverified") then "unverified" else "none" end)] | join(" ")' "$STUB/issues.json"
 }
 converged() { # 正常終了したときに満たすべき状態。run が未完了なら何も問わない
   local now
@@ -104,6 +103,7 @@ run_sut() {
   : > "$STUB/ops"
   : > "$STUB/out"
   : > "$STUB/create-tried"
+  : > "$STUB/answered"
   echo "$NRUN-$NATT" > "$STUB/by"
   LOG=$(env PATH="$SUT_PATH" GITHUB_OUTPUT="${OUTFILE:-$STUB/out}" RUNNER_TEMP="$STUB/tmp" SERVER_URL="$SERVER" GH_REPO="$REPO" \
     REPOSITORY_ID="$RID" GH_TOKEN="$TOKEN" EVENT_NAME="$E_NAME" EVENT_ACTION="$E_ACTION" https_proxy=http://proxy.invalid \
@@ -418,7 +418,7 @@ check "close を断られた Issue は後回しにして、最後にもう一度
 new completed success; issue 1; issue 2; printf 'gh: x (HTTP 403)\npass\ngh: x (HTTP 403)\ngh: x (HTTP 403)\ngh: x (HTTP 403)\n' > "$STUB/fail/issue-close"
 check "close を断られ続けても残りは close し、失敗で終わる" 1 ""; eq "open" "$(open_numbers)" 1
 new completed success; issue 1; echo ignored > "$STUB/fail/issue-close"
-check "close の応答が open のままなら、もう一度" 0 closed; eq "2 回" "$(op_count issue-close)" 2
+check "close の応答を受け取ったのに反映されなければ、繰り返さず失敗" 1 ""; eq "1 回" "$(op_count issue-close)" 1
 for bad in "$STUB/no/such" ""; do
   new completed failure; issue 1; : > "$STUB/out"; CASE="output に書けない"
   OUTFILE=$bad; [ -n "$bad" ] || EXTRA=(GITHUB_OUTPUT=)
@@ -487,13 +487,17 @@ eq "他人の Issue" "$(jq -r '.[] | select(.number == 2) | .title' "$STUB/issue
 new completed failure; issue 1 "$unv | .user = {login: \"someone\", type: \"User\"}"
 check "他人の未検証の Issue は更新せず起票" 0 opened; eq "更新" "$(op_count issue-update)" 0
 new completed failure; issue 1 '| .body = "<!-- main-red-issue:123 -->"'
-check "種別の目印が無ければ更新しない" 0 already-open; no_write
+check "種別の目印が無くても、失敗に置き換える" 0 updated; eq "題名" "$(last .title)" "main の CI が失敗: CI"
+new completed cancelled; issue 1 '| .body = "<!-- main-red-issue:123 -->"'
+check "未検証の run なら、種別の目印が無くてもそのまま" 0 already-open; no_write
+new completed failure; labeled; issue 1 '| .body = "<!-- main-red-issue:123 -->"'; issue 2
+check "種別の分からない Issue を残すときは、失敗に置き換えてから重複を close" 0 updated; eq "並び" "$(writes)" "issue-update issue-close"; eq "open" "$(open_numbers)" 1
 new completed failure; issue 1 "| .body = \"<!-- main-red-issue:123 -->\\n$K_U\\n$K_F\""
 check "両方の目印があれば失敗とみなす" 0 already-open; no_write
 new completed failure; list_run 1001 '"`x` @a ::error::b"'; issue 1 "$unv"
 check "更新でも名前を正規化する" 0 updated; eq "題名" "$(last .title)" "main の CI が失敗: x a error b"
 new completed failure; issue 1 "$unv"; echo ignored > "$STUB/fail/issue-update"
-check "更新の応答が古いままなら、もう一度" 0 updated; eq "2 回" "$(op_count issue-update)" 2
+check "更新の応答を受け取ったのに反映されなければ、繰り返さず失敗" 1 ""; eq "1 回" "$(op_count issue-update)" 1
 new completed failure; issue 1 "$unv"; issue 2; printf 'gh: x (HTTP 403)\n%.0s' 1 2 3 4 > "$STUB/fail/issue-update"
 check "更新できない" 1 ""; eq "重複も残す" "$(open_numbers)" "1 2"
 
@@ -518,12 +522,14 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 . "${HERE}/cases-matrix.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-lag.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-state.inc"
 
 # 書き込みの入口は gh_write だけ、gh の呼び出しは gh_try だけ
 CASE="書き込みの入口"; LOG=""
 eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh "' "$SUT" | grep -c .)" 1
 eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 1 gh_try api -X "$@";; 2 gh_try api -X GET;'
-eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'
+eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'
 eq "メソッドを変えうる指定が無い" "$(grep -cE -- '--method|--input' "$SUT")" 0
 
 # --- 実行環境の影響を受けない（余分な環境変数が gh に渡らないことは gh-stub が毎回確かめる）
@@ -531,7 +537,7 @@ POLLUTED=(GH_HOST=evil.example GH_ENTERPRISE_TOKEN=x GITHUB_ENTERPRISE_TOKEN=x G
   GH_FORCE_TTY=1 GH_DEBUG=api DEBUG=1 GH_PAGER=less PAGER=less CLICOLOR_FORCE=1 GH_PATH=/x GH_BROWSER=x GH_MDWIDTH=1 GITHUB_API_URL=https://evil.example
   GITHUB_SERVER_URL=https://evil.example GITHUB_REPOSITORY=evil/x GODEBUG=x GREP_OPTIONS=-v GREP_COLOR=x POSIX_ME_HARDER=1 SSLKEYLOGFILE=/x
   LABEL=main-red:999 MARKER=x OWN=99 KEEP=99 KEEP_KIND=unverified CREATED=99 OUT=x ERR=/x WORK=/x NAME=x RUN_ID=9 RUN_STATUS=completed
-  RUN_CONCLUSION=success SNAPSHOT=x KIND=x TITLE=x BODY=x UPDATED=x rc=2 result=x variable=x CREATE=unknown CREATE_LABELED=no SEEN=99 CLOSED=1 REFUSED=1
+  RUN_CONCLUSION=success SNAPSHOT=x KIND=x TITLE=x BODY=x UPDATED=x rc=2 result=x variable=x CREATE=unknown SEEN=99 LABEL_SENT=yes WRITES=20 MAX_WRITES=0 KINDS=x FOUND=x CLOSED=1 REFUSED=1
   DID_CLOSE=yes DID_UPDATE=yes ORPHANED=yes ORPHAN=1 ISSUE=1 RUN_MARKER=x STATE=x STATUS=x WRITE=ok ACTION=done RESULT=closed TARGET=1
   LABEL_STATE=exists SEEN_NUMBER=99 SEEN_ATTEMPT=9 SEEN_STATUS=completed NAME_NOTICED=yes waits=x round=99 delay=x)
 new completed failure; EXTRA=("${POLLUTED[@]}")

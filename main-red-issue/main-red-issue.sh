@@ -179,38 +179,56 @@ COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bo
   def labeled: (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null;
   def kind: if .body | contains("<!-- main-red-kind:failure -->") then "failure"
     elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;'
-LIST_OWN_JQ="${COMMON_JQ} .[] | select(mine) | .number"
+LIST_OWN_JQ="${COMMON_JQ} .[] | select(mine and labeled) | .number"
 INSPECT_JQ="${COMMON_JQ} if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
   elif labeled then kind
   elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end"
-# この起動が起票した Issue を、ラベルによらず作成者の一覧（新しい順の 1 ページ）から探す
-LOOKUP_JQ="${COMMON_JQ} [.[] | select(mine and (.body | contains(env.RUN_MARKER))) | .number] | min // empty"
+# この起動が起票した Issue の番号と、ラベルの有無を、作成者の一覧（新しい順の 1 ページ）から探す
+LOOKUP_JQ="${COMMON_JQ} [.[] | select(mine and (.body | contains(env.RUN_MARKER)))] | min_by(.number) // empty
+  | [.number, (if labeled then \"labeled\" else \"unlabeled\" end)] | @tsv"
 
-CREATE=none       # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
-CREATED=""        # その番号
-CREATE_LABELED="" # 起票の応答でラベルが付いていれば yes
-SEEN=""           # この起動で管理対象として見た番号
-CLOSED=""         # close の応答を受け取った番号
-UPDATED=""        # 更新の応答を受け取った番号
-REFUSED=""        # 書き込みを断られた番号（後回しにする）
-DID_CLOSE=""      # 緑の close を試みて、断られなかった
-DID_UPDATE=""     # 更新を試みて、断られなかった
+# この起動で覚えること。読むのは observe（SEEN・CREATE・CREATED）・judge・act だけ
+CREATE=none     # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
+CREATED=""      # その番号
+SEEN=""         # 管理対象のラベルが付いているところを見た番号（起票の応答・作成者の一覧・ラベルの一覧・単体取得のどれか）
+CLOSED=""       # close の応答を受け取った番号
+UPDATED=""      # 更新の応答を受け取った番号
+LABEL_SENT=""   # ラベルの作成の応答を受け取った
+REFUSED=""      # 断られた書き込み（<操作>/<番号>）。後回しにする
+DID_CLOSE=""    # 緑の close を送り、断られなかった（result に使う）
+DID_UPDATE=""   # 更新を送り、断られなかった（result に使う）
+ORPHANED=""     # ラベルの付かなかった起票の close を送り、断られなかった
+WRITES=0        # 書き込みを送った回数
+MAX_WRITES=20
 
-has() { # 番号の並び 番号
+has() { # 並び 要素
   [[ "$1 " == *" $2 "* ]]
+}
+
+# ラベルが付いているところを見た。一度でも見たものは、後でラベルが無くなっていれば人が外したものとして扱う
+saw_label() { # 番号
+  has "${SEEN}" "$1" || SEEN="${SEEN} $1"
 }
 
 # この起動の起票を作成者の一覧から探す。見つからないことは、起票されていない証拠にはしない（まだ現れていないだけかもしれない）
 lookup_created() {
+  local number labels
   gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
     -F per_page=100 --jq "${LOOKUP_JQ}" || return 1
-  if [ -n "${OUT}" ]; then CREATE="done" CREATED=${OUT}; fi
+  [ -n "${OUT}" ] || return 0
+  IFS=$'\t' read -r number labels <<< "${OUT}"
+  if ! is_number "${number}"; then
+    echo "main-red-issue: 作成者の一覧の番号を読めない"
+    return 1
+  fi
+  CREATE="done" CREATED=${number}
+  if [ "${labels}" = labeled ]; then saw_label "${number}"; fi
 }
 
 # 観測: run・管理対象の Issue・この起動の起票・（起票が要るとき）ラベルを取り直し、STATE にまとめる。
 # 一覧は反映が遅れうるので、Issue の状態は 1 件ずつの取得で決め、この起動で見た番号も調べる。確かめられなければ 1
 observe() {
-  local number candidates
+  local number
   OWN="" KINDS="" KEEP="" KEEP_KIND="" ORPHAN="" LABEL_STATE=""
   resolve_latest || return 1
   case "${CREATE}" in
@@ -218,11 +236,14 @@ observe() {
   esac
   gh_try api -X GET --paginate "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -F per_page=100 \
     --jq "${LIST_OWN_JQ}" || return 1
-  candidates=${OUT}
-  for number in ${SEEN} ${CREATED}; do
-    candidates="${candidates}"$'\n'"${number}"
+  for number in ${OUT}; do
+    if ! is_number "${number}"; then
+      echo "main-red-issue: Issue の番号を読めない"
+      return 1
+    fi
+    saw_label "${number}"
   done
-  for number in $(printf '%s\n' "${candidates}" | sort -nu); do
+  for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
     inspect "${number}" || return 1
   done
   if [ -z "${OWN}" ] && [ "${RUN_STATUS}" = completed ] && [ "${RUN_CONCLUSION}" != success ]; then
@@ -231,7 +252,8 @@ observe() {
   STATE="${SNAPSHOT}|${KINDS}|${LABEL_STATE}"
 }
 
-# Issue を 1 件取り直し、種別を FOUND に入れる
+# Issue を 1 件取り直し、種別を FOUND に入れる: failure / unverified / none（管理対象。none は種別の目印が無い）、
+# unlabeled（open で、この起動の目印はあるがラベルが無い）、other（それ以外）、空（読めない）
 fetch_kind() { # 番号
   export ISSUE=$1
   if gh_try api "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
@@ -241,28 +263,26 @@ fetch_kind() { # 番号
   else
     return 1
   fi
+  case "${FOUND}" in
+    failure | unverified | none) saw_label "$1" ;;
+    unlabeled | other) ;;
+    *)
+      echo "main-red-issue: Issue の状態を読めない"
+      return 1
+      ;;
+  esac
 }
 
 inspect() { # 番号
-  if ! is_number "$1"; then
-    echo "main-red-issue: Issue の番号を読めない"
-    return 1
-  fi
   fetch_kind "$1" || return 1
   case "${FOUND}" in
     failure | unverified | none)
       OWN="${OWN} $1"
       if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=${FOUND}; fi
-      has "${SEEN}" "$1" || SEEN="${SEEN} $1"
       ;;
     unlabeled)
-      # 起票の応答でラベルを確かめたものは、人が外したので触らない
-      if [ "$1" = "${CREATED}" ] && [ "${CREATE_LABELED}" != yes ]; then ORPHAN=$1; fi
-      ;;
-    other) ;;
-    *)
-      echo "main-red-issue: Issue の状態を読めない"
-      return 1
+      # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票
+      if ! has "${SEEN}" "$1"; then ORPHAN=$1; fi
       ;;
   esac
   KINDS="${KINDS} $1/${FOUND}"
@@ -279,73 +299,70 @@ observe_label() {
   fi
 }
 
-# 観測した状態から、次の 1 手を ACTION / TARGET に、目標を満たしていれば ACTION=done と RESULT に入れる
+# 観測した状態から、次の 1 手を ACTION / TARGET に入れる。done（目標を満たした。RESULT）と fail（満たせない）と
+# wait（待って観測し直す）は書き込まない
 judge() {
-  local number rest=""
-  ACTION="" TARGET="" RESULT="" KIND=unverified
+  local entry number kind tasks=""
+  ACTION="wait" TARGET="" RESULT="" KIND=unverified
   if [ "${RUN_CONCLUSION}" = failure ]; then KIND=failure; fi
-  if [ -n "${ORPHAN}" ]; then
-    ACTION=close-orphan TARGET=${ORPHAN}
-    return 0
-  fi
-  if [ "${CREATE}" = unknown ]; then
-    ACTION="wait" # 不明な起票がある間は、もう一度起票も、終了もしない
-    return 0
-  fi
+
+  # 応答を受け取った書き込みが観測に現れていない間は、どの場合も、書き込みも終了もしない（反映の遅れか、人が戻したもの）
+  for entry in ${KINDS}; do
+    number=${entry%/*} kind=${entry#*/}
+    case "${kind}" in
+      failure | unverified | none | unlabeled)
+        if has "${CLOSED}" "${number}"; then return 0; fi
+        if has "${UPDATED}" "${number}" && [ "${kind}" != failure ]; then return 0; fi
+        ;;
+    esac
+  done
+  # 起票の成否が不明な間も、書き込みも終了もしない
+  if [ "${CREATE}" = unknown ]; then return 0; fi
+
+  # できる書き込みを、先に行うものから並べる。1 つでもあれば、done と fail と wait より優先する
+  if [ -n "${ORPHAN}" ]; then tasks=" close-orphan/${ORPHAN}"; fi
   if [ "${RUN_STATUS}" != completed ]; then
     ACTION="done" RESULT=pending
-    return 0
-  fi
-  if [ "${RUN_CONCLUSION}" = success ]; then
-    if [ -z "${OWN}" ]; then
-      ACTION="done" RESULT=${DID_CLOSE:+closed}
-      RESULT=${RESULT:-nothing-to-close}
-      return 0
-    fi
-    ACTION="close" rest=${OWN}
+  elif [ "${RUN_CONCLUSION}" = success ]; then
+    for number in ${OWN}; do tasks="${tasks} close/${number}"; done
+    ACTION="done" RESULT=${DID_CLOSE:+closed}
+    RESULT=${RESULT:-nothing-to-close}
   elif [ -z "${OWN}" ]; then
     if [ "${CREATE}" = "done" ]; then
-      ACTION="wait" # 起票は起動ごとに 1 件まで。起票したものが管理対象から外れたら、起票し直さない
-    elif [ "${LABEL_STATE}" = missing ]; then
-      ACTION=label
-    else
-      ACTION=create
+      # 起票は起動ごとに 1 件まで。起票したものが管理対象から外れたら、起票し直さない
+      if [ -n "${ORPHANED}" ]; then ACTION=fail; fi
+    elif [ "${LABEL_STATE}" = exists ]; then
+      tasks=" create/"
+    elif [ -z "${LABEL_SENT}" ]; then
+      tasks=" label/"
     fi
-    return 0
+  elif [ "${KIND}" = failure ] && [ "${KEEP_KIND}" != failure ]; then
+    # 失敗のときは、残す Issue の種別が失敗でなければ置き換える（失敗から未検証へは戻さない）。重複を close するのはその後
+    tasks="${tasks} update/${KEEP}"
   else
-    # 未検証として知らせた後に失敗したら、1 度だけ内容を失敗に置き換える（失敗から未検証へは戻さない）
-    if [ "${KIND}" = failure ] && [ "${KEEP_KIND}" = unverified ]; then
-      ACTION=update TARGET=${KEEP}
-      if has "${UPDATED}" "${TARGET}"; then ACTION="wait"; fi
-      return 0
-    fi
     # 番号が最小のものだけを残す（どの実行も同じ結論になる）
     for number in ${OWN}; do
-      [ "${number}" = "${KEEP}" ] || rest="${rest} ${number}"
+      [ "${number}" = "${KEEP}" ] || tasks="${tasks} close-duplicate/${number}"
     done
-    if [ -z "${rest}" ]; then
-      ACTION="done" RESULT=${DID_UPDATE:+updated}
-      if [ "${KEEP}" = "${CREATED}" ]; then RESULT=opened; fi
-      RESULT=${RESULT:-already-open}
-      return 0
-    fi
-    ACTION=close-duplicate
+    ACTION="done" RESULT=${DID_UPDATE:+updated}
+    if [ "${KEEP}" = "${CREATED}" ]; then RESULT=opened; fi
+    RESULT=${RESULT:-already-open}
   fi
-  # close の対象。応答を受け取ったものは反映を待ち、断られたものは後回しにする
-  for number in ${rest}; do
-    if ! has "${CLOSED}" "${number}" && ! has "${REFUSED}" "${number}"; then
-      TARGET=${number}
+  if [ -n "${tasks}" ]; then pick "${tasks}"; fi
+}
+
+# 断られたものを後回しにして、先頭の書き込みを選ぶ。すべて断られていれば、先頭からもう一度試す
+pick() { # 書き込みの並び
+  local task first=""
+  for task in $1; do
+    first=${first:-${task}}
+    if ! has "${REFUSED}" "${task}"; then
+      ACTION=${task%%/*} TARGET=${task#*/}
       return 0
     fi
   done
   REFUSED=""
-  for number in ${rest}; do
-    if ! has "${CLOSED}" "${number}"; then
-      TARGET=${number}
-      return 0
-    fi
-  done
-  ACTION="wait"
+  ACTION=${first%%/*} TARGET=${first#*/}
 }
 
 changed() {
@@ -379,6 +396,7 @@ gh_write() { # メソッド、以降は gh api の引数
     done
   fi
   WRITE=unknown
+  WRITES=$((WRITES + 1))
   echo "main-red-issue: ${ACTION} ${TARGET}"
   if gh_try api -X "$@"; then
     WRITE=ok
@@ -389,17 +407,6 @@ gh_write() { # メソッド、以降は gh api の引数
     "HTTP 4"*) WRITE=refused ;;
   esac
   return 1
-}
-
-create_label() {
-  gh_write POST "repos/${GH_REPO}/labels" -f "name=${LABEL}" -f color=B60205 \
-    -f "description=CI の赤の通知（main-red-issue が管理）" --jq .name
-}
-
-close_issue() { # 番号 理由
-  gh_write PATCH "repos/${GH_REPO}/issues/$1" -f state=closed -f "state_reason=$2" --jq .state || return 1
-  [ "${OUT}" = closed ] || return 1
-  CLOSED="${CLOSED} $1"
 }
 
 # 判定した run から TITLE・BODY を作る（KIND は judge が決める）。conclusion は固定の語彙だけを出す
@@ -432,66 +439,83 @@ ${guide}
 この内容は通知したときのものです。\`${BRANCH}\` の最新の実行が成功すると、この Issue は自動で close されます。"
 }
 
+# 起票する。番号を読めなければ成否が不明とし、作成者の一覧から探す
 create_issue() {
-  local number labels rc=0
+  local number labels
   compose "${RUN_MARKER}"
   gh_write POST "repos/${GH_REPO}/issues" -f "title=${TITLE}" -f "body=${BODY}" -f "labels[]=${LABEL}" \
-    --jq "${COMMON_JQ} [(.number | tostring), (if labeled then \"yes\" else \"no\" end)] | @tsv" || rc=1
+    --jq "${COMMON_JQ} [(.number | tostring), (if labeled then \"labeled\" else \"unlabeled\" end)] | @tsv" || OUT=""
   case "${WRITE}" in
-    none) return 1 ;;
+    none) return 0 ;;
     refused)
       CREATE=refused
-      return 1
+      return 0
       ;;
   esac
   CREATE=unknown
-  [ "${rc}" = 0 ] || return 1
   IFS=$'\t' read -r number labels <<< "${OUT}"
-  is_number "${number}" || return 1
-  CREATE="done" CREATED=${number} CREATE_LABELED=${labels}
+  if is_number "${number}"; then
+    CREATE="done" CREATED=${number}
+    if [ "${labels}" = labeled ]; then saw_label "${number}"; fi
+  fi
 }
 
-# 題名と本文を今の内容に置き換える（close 済みでも開き直さない）
-update_issue() { # 番号
-  compose
-  gh_write PATCH "repos/${GH_REPO}/issues/$1" -f "title=${TITLE}" -f "body=${BODY}" --jq "${COMMON_JQ} kind" || return 1
-  [ "${OUT}" = failure ] || return 1
-  UPDATED="${UPDATED} $1"
-}
-
-# 判定した 1 手を行う。進んだと言えるとき（応答を受け取ったとき）だけ 0
+# 判定した書き込みを 1 件行い、結果を覚える。応答を受け取ったときだけ 0。
+# 応答を受け取った書き込みは、その内容によらず繰り返さない（反映は judge が観測で確かめる）
 act() {
-  local rc=0
-  WRITE=none
   case "${ACTION}" in
-    label) create_label || rc=1 ;;
-    create) create_issue || rc=1 ;;
-    update) update_issue "${TARGET}" || rc=1 ;;
-    close) close_issue "${TARGET}" completed || rc=1 ;;
-    close-duplicate | close-orphan) close_issue "${TARGET}" not_planned || rc=1 ;;
-    *) return 1 ;; # wait
+    label)
+      gh_write POST "repos/${GH_REPO}/labels" -f "name=${LABEL}" -f color=B60205 \
+        -f "description=CI の赤の通知（main-red-issue が管理）" --jq .name || true
+      ;;
+    create) create_issue ;;
+    update)
+      compose
+      gh_write PATCH "repos/${GH_REPO}/issues/${TARGET}" -f "title=${TITLE}" -f "body=${BODY}" --jq .number || true
+      ;;
+    close)
+      gh_write PATCH "repos/${GH_REPO}/issues/${TARGET}" -f state=closed -f state_reason=completed --jq .number || true
+      ;;
+    close-duplicate | close-orphan)
+      gh_write PATCH "repos/${GH_REPO}/issues/${TARGET}" -f state=closed -f state_reason=not_planned --jq .number || true
+      ;;
   esac
   case "${WRITE}" in
-    ok | unknown)
-      if [ "${ACTION}" = close ]; then DID_CLOSE=yes; fi
-      if [ "${ACTION}" = update ]; then DID_UPDATE=yes; fi
-      if [ "${ACTION}" = close-orphan ]; then ORPHANED=yes; fi
+    none) return 1 ;;
+    refused)
+      REFUSED="${REFUSED} ${ACTION}/${TARGET}"
+      return 1
       ;;
-    refused) REFUSED="${REFUSED} ${TARGET}" ;;
   esac
-  return "${rc}"
+  case "${ACTION}" in
+    close) DID_CLOSE=yes ;;
+    update) DID_UPDATE=yes ;;
+    close-orphan) ORPHANED=yes ;;
+  esac
+  [ "${WRITE}" = ok ] || return 1
+  case "${ACTION}" in
+    label) LABEL_SENT=yes ;;
+    update) UPDATED="${UPDATED} ${TARGET}" ;;
+    close | close-duplicate | close-orphan) CLOSED="${CLOSED} ${TARGET}" ;;
+  esac
 }
 
-# 進まなかった周（観測できない・状態が変わった・応答が無い・反映を待つ）は 3 回まで待ってやり直す。
-# 進んだ周も含めて 20 周までにする（書き込みが続いても必ず終わる）
-ORPHANED=""
+# 終わるのは、観測した状態が目標を満たしたとき（done）と、失敗したときだけ。書き込みは MAX_WRITES 回まで、
+# 進まなかった周（観測できない・待つ・状態が変わった・断られた・応答が無い）の待ちは 3 回までなので、必ず終わる。
+# 書き込みが上限に達した後も観測と判定は行い、書き込みが要るときだけ失敗する
 waits="5 10 20"
-for ((round = 0; round < 20; round++)); do
+while true; do
   if observe; then
     judge
-    if [ "${ACTION}" = "done" ]; then finish "${RESULT}"; fi
-    if [ -n "${ORPHANED}" ] && [ -z "${OWN}${ORPHAN}" ]; then die "起票した Issue にラベルが付かなかった"; fi
-    if act; then continue; fi
+    case "${ACTION}" in
+      "done") finish "${RESULT}" ;;
+      fail) die "起票した Issue にラベルが付かなかった" ;;
+      "wait") ;;
+      *)
+        [ "${WRITES}" -lt "${MAX_WRITES}" ] || die "書き込みが 1 回の起動の上限（${MAX_WRITES} 回）に達した"
+        if act; then continue; fi
+        ;;
+    esac
   fi
   [ -n "${waits}" ] || die "目標の状態にできなかったか、確かめられなかった（この run を再実行すると、その時点の状態で判定し直す）"
   delay=${waits%% *}
@@ -499,4 +523,3 @@ for ((round = 0; round < 20; round++)); do
   waits=${waits# }
   sleep "${delay}"
 done
-die "書き込みの回数が上限に達した"

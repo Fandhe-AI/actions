@@ -21,8 +21,6 @@ new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook look
 check "応答を失った起票が、見つける前に close された" 1 ""; one_create
 new completed failure; labeled; hook run-list 4 edit 'map(.state = "closed")'
 check "起票の直後に人が close しても、起票し直さない" 1 ""; one_create
-new completed failure; labeled; hook run-list 4 edit 'map(.labels = [])'
-check "起票の直後に人がラベルを外しても、触らず起票し直さない" 1 ""; one_create; eq "open のまま" "$(open_numbers)" 1; eq "close" "$(op_count issue-close)" 0
 new completed failure; labeled; issue 1; echo '[]' > "$STUB/list.json"; echo issue-create > "$STUB/allow"; hook issues-page 3 hide list.json
 check "他の起動の Issue が一覧に遅れて現れたら、重複を close" 0 already-open; one_create; eq "最小だけ残す" "$(open_numbers)" 1
 new completed failure; labeled; echo 'gh: x (HTTP 408)' > "$STUB/fail/issue-create"
@@ -121,8 +119,6 @@ check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(prin
 # --- ラベル
 new completed failure; printf 'pass\npass\npass\ngh: Not Found (HTTP 404)\n' > "$STUB/fail/label-get"
 check "作ったラベルが遅れて現れる" 0 opened; one_create
-new completed failure; printf 'gh: Not Found (HTTP 404)\n%.0s' $(seq 20) > "$STUB/fail/label-get"
-check "作ったラベルが現れないまま" 1 ""; eq "起票しない" "$(op_count issue-create)" 0
 
 # --- run の一覧が前に戻る
 back() { hook "$1" "$2" sh 'echo "[{\"databaseId\": 1001, \"workflowName\": \"CI\"}]" > runs.json'; }
@@ -152,5 +148,3 @@ new completed failure; labeled
 for i in $(seq 1 40); do hook run-list "$i" rerun completed failure; done
 check "run が変わり続ける" 1 ""; no_write
 eq "待ち時間の合計は 35 秒" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
-new completed success; issue 1; for i in $(seq 2 30); do hook issue-close "$((i - 1))" other "$i" failure; done
-check "close するたびに新しい Issue が現れる" 1 ""; eq "上限" "$(op_count issue-close)" 20

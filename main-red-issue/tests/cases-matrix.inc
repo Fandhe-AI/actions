@@ -7,8 +7,10 @@
 # 時点:     before（判定の後、直前の観測の前に変わる → 書き込まない）/ late（直前の観測の後、最後の確認の前に変わる → 書き込まない）/
 #           during（最後の確認の後、書き込みと同時に変わる → 次の周で直す）
 # 結果:     ok / refused（HTTP 403。断られた）/ lost（行われたが応答が無い）/ gone（行われず応答も無い）
+# （push と rerun は run と同じ経路なので、during の結果は ok と gone だけ）
 # 状態変化: none / run（赤は新しい緑、緑は新しい赤）/ push（新しい run が未完了）/ rerun（同じ run の再実行）/
-#           t-closed・t-unlabel・t-unmark・t-label（対象の Issue）/ k-closed・k-unlabel・k-unmark（残す Issue）/
+#           t-closed・t-unlabel・t-unmark・t-unkind・t-label（対象の Issue。unmark は目印、unkind は種別の目印だけを外す）/
+#           k-closed・k-unlabel・k-unmark・k-unkind（残す Issue）/
 #           l-created・l-deleted（ラベル）/ own（小さい番号の Issue が並行して起票される）
 matrix_change() { # 操作 何回目か 書き込み 状態変化
   local target=1 green=success red=failure
@@ -21,9 +23,11 @@ matrix_change() { # 操作 何回目か 書き込み 状態変化
     t-closed) hook "$1" "$2" edit "map(if .number == $target then .state = \"closed\" else . end)" ;;
     t-unlabel) hook "$1" "$2" edit "map(if .number == $target then .labels = [] else . end)" ;;
     t-unmark) hook "$1" "$2" edit "map(if .number == $target then .body = \"x\" else . end)" ;;
+    t-unkind) hook "$1" "$2" edit "map(if .number == $target then .body |= sub(\"<!-- main-red-kind:[a-z]+ -->\"; \"\") else . end)" ;;
     t-label) hook "$1" "$2" edit "map(if .number == $target then .labels = [{name: \"main-red:123\"}] else . end)" ;;
     k-closed) hook "$1" "$2" edit 'map(if .number == 2 then .state = "closed" else . end)' ;;
     k-unlabel) hook "$1" "$2" edit 'map(if .number == 2 then .labels = [] else . end)' ;;
+    k-unkind) hook "$1" "$2" edit 'map(if .number == 2 then .body |= sub("<!-- main-red-kind:[a-z]+ -->"; "") else . end)' ;;
     k-unmark) hook "$1" "$2" edit 'map(if .number == 2 then .body = "x" else . end)' ;;
     l-created) hook "$1" "$2" label ;;
     l-deleted) hook "$1" "$2" unlabel ;;
@@ -71,14 +75,10 @@ label during gone run 0 nothing-to-close label-create
 label before ok push 0 pending
 label late ok push 0 pending
 label during ok push 0 pending label-create
-label during refused push 0 pending label-create
-label during lost push 0 pending label-create
 label during gone push 0 pending label-create
 label before ok rerun 0 nothing-to-close
 label late ok rerun 0 nothing-to-close
 label during ok rerun 0 nothing-to-close label-create
-label during refused rerun 0 nothing-to-close label-create
-label during lost rerun 0 nothing-to-close label-create
 label during gone rerun 0 nothing-to-close label-create
 label before ok l-created 0 opened issue-create
 label during ok l-created 0 opened label-create issue-create
@@ -103,14 +103,10 @@ create during gone run 1 - issue-create
 create before ok push 0 pending
 create late ok push 0 pending
 create during ok push 0 pending issue-create
-create during refused push 0 pending issue-create
-create during lost push 0 pending issue-create
 create during gone push 1 - issue-create
 create before ok rerun 0 nothing-to-close
 create late ok rerun 0 nothing-to-close
 create during ok rerun 0 closed issue-create issue-close
-create during refused rerun 0 nothing-to-close issue-create
-create during lost rerun 0 closed issue-create issue-close
 create during gone rerun 1 - issue-create
 create before ok l-deleted 0 opened label-create issue-create
 create during ok l-deleted 0 opened issue-create
@@ -135,14 +131,10 @@ update during gone run 0 closed issue-update issue-close
 update before ok push 0 pending
 update late ok push 0 pending
 update during ok push 0 pending issue-update
-update during refused push 0 pending issue-update
-update during lost push 0 pending issue-update
 update during gone push 0 pending issue-update
 update before ok rerun 0 closed issue-close
 update late ok rerun 0 closed issue-close
 update during ok rerun 0 closed issue-update issue-close
-update during refused rerun 0 closed issue-update issue-close
-update during lost rerun 0 closed issue-update issue-close
 update during gone rerun 0 closed issue-update issue-close
 update before ok t-closed 0 opened issue-create
 update late ok t-closed 0 opened issue-create
@@ -180,14 +172,10 @@ close during gone run 0 already-open issue-close
 close before ok push 0 pending
 close late ok push 0 pending
 close during ok push 0 pending issue-close
-close during refused push 0 pending issue-close
-close during lost push 0 pending issue-close
 close during gone push 0 pending issue-close
 close before ok rerun 0 already-open
 close late ok rerun 0 already-open
 close during ok rerun 0 opened issue-close issue-create
-close during refused rerun 0 already-open issue-close
-close during lost rerun 0 opened issue-close issue-create
 close during gone rerun 0 already-open issue-close
 close before ok t-closed 0 nothing-to-close
 close late ok t-closed 0 nothing-to-close
@@ -225,14 +213,10 @@ dup during gone run 0 closed issue-close issue-close issue-close
 dup before ok push 0 pending
 dup late ok push 0 pending
 dup during ok push 0 pending issue-close
-dup during refused push 0 pending issue-close
-dup during lost push 0 pending issue-close
 dup during gone push 0 pending issue-close
 dup before ok rerun 0 closed issue-close issue-close
 dup late ok rerun 0 closed issue-close issue-close
 dup during ok rerun 0 closed issue-close issue-close
-dup during refused rerun 0 closed issue-close issue-close issue-close
-dup during lost rerun 0 closed issue-close issue-close
 dup during gone rerun 0 closed issue-close issue-close issue-close
 dup before ok t-closed 0 already-open
 dup late ok t-closed 0 already-open
@@ -288,14 +272,10 @@ orphan during gone run 0 nothing-to-close issue-create issue-close issue-close
 orphan before ok push 0 pending issue-create issue-close
 orphan late ok push 0 pending issue-create issue-close
 orphan during ok push 0 pending issue-create issue-close
-orphan during refused push 0 pending issue-create issue-close issue-close
-orphan during lost push 0 pending issue-create issue-close
 orphan during gone push 0 pending issue-create issue-close issue-close
 orphan before ok rerun 0 nothing-to-close issue-create issue-close
 orphan late ok rerun 0 nothing-to-close issue-create issue-close
 orphan during ok rerun 0 nothing-to-close issue-create issue-close
-orphan during refused rerun 0 nothing-to-close issue-create issue-close issue-close
-orphan during lost rerun 0 nothing-to-close issue-create issue-close
 orphan during gone rerun 0 nothing-to-close issue-create issue-close issue-close
 orphan before ok t-closed 1 - issue-create
 orphan late ok t-closed 1 - issue-create
@@ -320,4 +300,28 @@ orphan during ok own 0 already-open issue-create issue-close
 orphan during refused own 0 already-open issue-create issue-close issue-close
 orphan during lost own 0 already-open issue-create issue-close
 orphan during gone own 0 already-open issue-create issue-close issue-close
+update before ok t-unkind 0 updated issue-update
+update late ok t-unkind 0 updated issue-update
+update during ok t-unkind 0 updated issue-update
+update during refused t-unkind 0 updated issue-update issue-update
+update during lost t-unkind 0 updated issue-update
+update during gone t-unkind 0 updated issue-update issue-update
+close before ok t-unkind 0 closed issue-close
+close late ok t-unkind 0 closed issue-close
+close during ok t-unkind 0 closed issue-close
+close during refused t-unkind 0 closed issue-close issue-close
+close during lost t-unkind 0 closed issue-close
+close during gone t-unkind 0 closed issue-close issue-close
+dup before ok t-unkind 0 already-open issue-close
+dup late ok t-unkind 0 already-open issue-close
+dup during ok t-unkind 0 already-open issue-close
+dup during refused t-unkind 0 already-open issue-close issue-close
+dup during lost t-unkind 0 already-open issue-close
+dup during gone t-unkind 0 already-open issue-close issue-close
+dup before ok k-unkind 0 updated issue-update issue-close
+dup late ok k-unkind 0 updated issue-update issue-close
+dup during ok k-unkind 0 updated issue-close issue-update
+dup during refused k-unkind 0 updated issue-close issue-update issue-close
+dup during lost k-unkind 0 updated issue-close issue-update
+dup during gone k-unkind 0 updated issue-close issue-update issue-close
 CELLS

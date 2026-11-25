@@ -72,7 +72,7 @@ allowed() { # 操作名
       ;;
     issue-update)
       [ "${run}" = "completed failure" ] &&
-        [ "$(truth 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:unverified"))')" = true ]
+        [ "$(truth 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:failure") | not)')" = true ]
       ;;
     issue-close)
       if [ "${reason}" = completed ]; then
@@ -96,7 +96,11 @@ refused_line() { # line の 1 行目の最後の HTTP ステータスが 4xx（4
 before() { # 操作名。記録し、競合と失敗を再現する
   local line hook
   case "$1" in
-    label-create | issue-create | issue-update | issue-close) allowed "$1" || echo "$1 ${n:-}" >> "${STUB}/violations" ;;
+    label-create | issue-create | issue-update | issue-close)
+      allowed "$1" || echo "$1 ${n:-}" >> "${STUB}/violations"
+      # 応答を受け取った書き込みは、同じ番号へ二度と送らない
+      if grep -qxF "$1 ${n:-}" "${STUB}/answered" 2> /dev/null; then echo "再送 $1 ${n:-}" >> "${STUB}/violations"; fi
+      ;;
   esac
   echo "$1" >> "${STUB}/ops"
   hook=${STUB}/hook/$1
@@ -129,6 +133,14 @@ lose() { # 応答を失う
     echo "gh: x (HTTP ${LOST})" >&2
     exit 1
   fi
+}
+answered() { # 応答を返す書き込みを記録する
+  echo "$1 ${n:-}" >> "${STUB}/answered"
+}
+missing() {
+  echo '{"message":"Not Found","status":"404"}'
+  echo "gh: Not Found (HTTP 404)" >&2
+  exit 1
 }
 save_issues() { cat "${STUB}/issues.tmp" > "${STUB}/issues.json"; }
 source_of() { if [ -e "${STUB}/$1" ]; then echo "${STUB}/$1"; else echo "${STUB}/issues.json"; fi; }
@@ -186,7 +198,7 @@ case "${method} ${path}" in
       [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] ||
         unexpected "creator の一覧"
       before lookup
-      jq -r "[.[] | select(.user.login == \"github-actions[bot]\")] | sort_by(-.number) | .[:100] | ${jq_expr}" "$(source_of creator.json)"
+      jq -r "[.[] | select(.user.login == \"github-actions[bot]\")] | sort_by(.number) | reverse | .[:100] | ${jq_expr}" "$(source_of creator.json)"
       exit
     fi
     [ "${state}" = open ] && [ "${labels}" = "main-red:${WORKFLOW_ID}" ] && [ "${per_page}" = 100 ] || unexpected "issues state=${state} labels=${labels}"
@@ -207,16 +219,13 @@ case "${method} ${path}" in
     [ "${ISSUE:-}" = "${n}" ] || unexpected "ISSUE=${ISSUE:-}"
     before issue-get
     if [ -e "${STUB}/get-${n}.json" ]; then
-      found=$(cat "${STUB}/get-${n}.json")
-    else
-      found=$(jq -c --argjson n "${n}" '.[] | select(.number == $n)' "${STUB}/issues.json")
+      [ -s "${STUB}/get-${n}.json" ] || missing
+      jq -r "${jq_expr}" "${STUB}/get-${n}.json"
+      exit
     fi
-    if [ -z "${found}" ]; then
-      echo '{"message":"Not Found","status":"404"}'
-      echo "gh: Not Found (HTTP 404)" >&2
-      exit 1
-    fi
-    jq -r "${jq_expr}" <<< "${found}"
+    found=$(jq -r --argjson n "${n}" "[.[] | select(.number == \$n)][0] | if . == null then \"MISSING\" else (${jq_expr}) end" "${STUB}/issues.json")
+    [ "${found}" != MISSING ] || missing
+    echo "${found}"
     ;;
   "GET repos/o/r/labels/main-red%3A"*)
     before label-get
@@ -237,6 +246,7 @@ case "${method} ${path}" in
     fi
     echo "${name}" >> "${STUB}/labels"
     lose
+    answered label-create
     jq -nr --arg n "${name}" "{name: \$n} | ${jq_expr}"
     ;;
   "POST repos/o/r/issues")
@@ -251,6 +261,7 @@ case "${method} ${path}" in
       labels: (if $l == "" then [] else [{name: $l}] end)}]' "${STUB}/issues.json" > "${STUB}/issues.tmp"
     save_issues
     lose
+    answered issue-create
     if [ "${GARBLED}" = 1 ]; then echo "???"; exit; fi
     jq -r "last | ${jq_expr}" "${STUB}/issues.json"
     ;;
@@ -271,6 +282,7 @@ case "${method} ${path}" in
       save_issues
     fi
     lose
+    if [ -n "${title}${body}" ]; then answered issue-update; else answered issue-close; fi
     jq -r --argjson n "${n}" ".[] | select(.number == \$n) | ${jq_expr}" "${STUB}/issues.json"
     ;;
   *) unexpected "${method} ${path}" ;;
