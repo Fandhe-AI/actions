@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # affected.sh を検査する。使い方: test.sh <検査対象の bash> <affected.sh>
-# cases-json.inc は偽の cargo が返す固定の JSON、cases-cargo.inc は実際の cargo workspace を使う（--offline）。
+# cases-json.inc・cases-lock.inc・cases-feature.inc は偽の cargo が返す固定の JSON、cases-cargo.inc は実際の cargo workspace を使う（--offline）。
 # cargo の無い環境では RUST_AFFECTED_TEST_NO_CARGO=1 を明示したときだけ後者を省く（黙って省かない）。
 set -uo pipefail
 SUT_BASH=$(command -v -- "$1") || exit 2
@@ -86,6 +86,10 @@ full() { # 名前 理由 [件数]
 
 # shellcheck source=/dev/null
 . "${HERE}/cases-json.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-lock.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-feature.inc"
 if [ "$NO_CARGO" = 1 ]; then
   echo "cargo を使う検査を省いた（RUST_AFFECTED_TEST_NO_CARGO=1）"
 else

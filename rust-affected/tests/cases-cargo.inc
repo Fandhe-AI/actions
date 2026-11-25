@@ -212,7 +212,40 @@ krate reg reg; krate z z
 LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
 changed reg/src/lib.rs; full "cargo: member への [patch]" ambiguous-crate-name
 
-# --- 対象外の挙動の記録: feature の統合は --workspace と -p で変わる（affected.sh の「対象外」）
+# --- 範囲に入れた member 自身の feature は --workspace と同じにする
+# dev 依存で使う側の feature を別の member が有効にする（required-features のテストが範囲から外れない）
+workspace '"c", "d", "y", "z1", "z2"'
+krate c c
+krate d d "$(dep dev-dependencies c ../c)"$'\n[features]\nx = []\n[[test]]\nname = "t"\nrequired-features = ["x"]'
+mkdir d/tests; echo '#[test] fn t() { assert_eq!(c::f(), 1); }' > d/tests/t.rs
+krate y y "$(dep dependencies d ../d 'features = ["x"]')"
+krate z1 z1; krate z2 z2
+lock
+echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
+changed c/src/lib.rs; scoped "feature: dev で使う側の feature を有効にする member を足す" "-p c -p d -p y" 3/5
+read -r -a scope <<< "${SCOPE:---workspace}"
+cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: 範囲のテストが rc=$RC"; fi
+cargo test --offline --workspace > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: --workspace が rc=$RC"; fi
+# 検査が空振りでないこと（y を足さなければ通る）
+cargo test --offline -p c -p d > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: y を足さない範囲が rc=$RC"; fi
+
+# default は -p で選んだ member では有効なので、default-features だけの違いでは足さない
+for resolver in 1 2; do
+  workspace '"c", "d", "y", "z1", "z2"'
+  printf '[workspace]\nresolver = "%s"\nmembers = ["c", "d", "y", "z1", "z2"]\n' "$resolver" > Cargo.toml
+  krate c c
+  krate d d "$(dep dev-dependencies c ../c)"$'\n[features]\ndefault = ["x"]\nx = []\n[[test]]\nname = "t"\nrequired-features = ["x"]'
+  mkdir d/tests; echo '#[test] fn t() { assert_eq!(c::f(), 1); }' > d/tests/t.rs
+  krate y y "$(dep dependencies d ../d 'default-features = false')"
+  krate z1 z1; krate z2 z2 "$(dep dependencies d ../d)"
+  lock
+  echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
+  changed c/src/lib.rs; scoped "feature: default-features だけの違い（resolver ${resolver}）" "-p c -p d" 2/5
+  read -r -a scope <<< "${SCOPE:---workspace}"
+  cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: default のテストが範囲で実行されない（resolver ${resolver}）rc=$RC"; fi
+done
+
+# --- 対象外の挙動の記録: 範囲に入らない依存先の feature は --workspace と -p で変わる（affected.sh の「対象外」）
 workspace '"base", "enabler", "plain", "needs", "z1", "z2"'
 krate base base $'[features]\nextra = []'
 printf 'pub fn f() -> u32 { if cfg!(feature = "extra") { 2 } else { 1 } }\n#[cfg(feature = "extra")]\npub fn g() {}\n' > base/src/lib.rs
@@ -223,26 +256,13 @@ krate needs needs "$(dep dependencies base ../base)"
 echo 'pub fn h() { base::g() }' >> needs/src/lib.rs
 krate z1 z1; krate z2 z2
 lock
-changed plain/src/lib.rs; scoped "feature: 共有する依存の feature を有効にする member は範囲に入らない" "-p plain" 1/6
+changed plain/src/lib.rs; scoped "feature: 依存先の feature を有効にする member は足さない" "-p plain" 1/6
 if cargo test --offline --workspace > /dev/null 2>&1; then ng "feature: --workspace で落ちるはずのテストが通った"; else ok; fi
 if LOG=$(cargo test --offline -p plain 2>&1); then ok; else ng "feature: -p では通るはずのテストが落ちた: $LOG"; fi
-changed needs/src/lib.rs; scoped "feature: 宣言していない feature に頼る member" "-p needs" 1/6
+changed needs/src/lib.rs; scoped "feature: 宣言していない依存先の feature に頼る member" "-p needs" 1/6
 if LOG=$(cargo build --offline --workspace 2>&1); then ok; else ng "feature: --workspace でビルドできない: $LOG"; fi
 if cargo build --offline -p needs > /dev/null 2>&1; then ng "feature: -p 単独でビルドできた"; else ok; fi
-changed base/src/lib.rs; scoped "feature: 有効にされる側の変更は全員を含む" "-p base -p enabler -p needs -p plain" 4/6
-# dev 依存で使う側の feature を、範囲に入らない member が有効にすると、scope に入っているテストが実行されない
-workspace '"c", "d", "y", "z1", "z2"'
-krate c c
-krate d d "$(dep dev-dependencies c ../c)"$'\n[features]\nx = []\n[[test]]\nname = "t"\nrequired-features = ["x"]'
-mkdir d/tests; echo '#[test] fn t() { assert_eq!(c::f(), 1); }' > d/tests/t.rs
-krate y y "$(dep dependencies d ../d 'features = ["x"]')"
-krate z1 z1; krate z2 z2
-lock
-echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
-changed c/src/lib.rs; scoped "feature: dev で使う側の feature を有効にする member は範囲に入らない" "-p c -p d" 2/5
-cargo test --offline -p c -p d > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: 範囲のテストが rc=$RC"; fi
-cargo test --offline --workspace > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: --workspace が rc=$RC"; fi
-cargo test --offline -p c -p d -p y > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: 範囲に y を足して rc=$RC"; fi
+changed base/src/lib.rs; scoped "feature: 依存先の変更は全員を含む" "-p base -p enabler -p needs -p plain" 4/6
 # dev で使う側の先へはたどらない（定義どおり）
 workspace '"base", "x", "y", "z"'
 krate base base; krate x x "$(dep dev-dependencies base ../base)"; krate y y "$(dep dependencies x ../x)"; krate z z

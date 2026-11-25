@@ -39,40 +39,69 @@ def owner($by_dir; $shared):
     then $m
     else null end;
 
-# 依存 1 件を {name, kind, path} にする。kind は hard（normal / build）か dev
+# 依存 1 件を {name, alias, path, features, kind} にする。alias は [features] から指す名前、kind は hard（normal / build）
+# か dev。optional・target・default-features・version は見ない（辺を必ず有効とみなすので、広がる向きにしか効かない）
 def dependency:
   need(type == "object" and (.name | is_text) and has("kind") and has("source"))
   | need(.source == null or (.source | is_text))
   | need(.path == null or (.path | is_text))
+  | need(.rename == null or (.rename | is_text))
   | need(.path != null or .source != null)
-  | {name, path, kind: (if .kind == null or .kind == "build" then "hard"
-                        elif .kind == "dev" then "dev"
-                        else stop("metadata-invalid") end)};
+  | need((.features | type) == "array" and all(.features[]; is_text))
+  | {name, path, features, alias: (.rename // .name),
+     kind: (if .kind == null or .kind == "build" then "hard"
+            elif .kind == "dev" then "dev"
+            else stop("metadata-invalid") end)};
 
-# member 1 件を {name, dir, deps, sources} にする。dir はルートからの相対（ルート自身は空）
+# member 1 件を {name, dir, deps, sources, enables} にする。dir はルートからの相対（ルート自身は空）。enables は
+# [features] の値の `依存/feature` と `依存?/feature` が指す依存（alias）
 def member:
   need(type == "object" and (.name | is_text) and (.id | is_text) and (.manifest_path | is_text))
   | need((.dependencies | type) == "array" and (.targets | type) == "array")
   | need(all(.targets[]; type == "object" and (.src_path | is_text)))
+  | need((.features | type) == "object" and all(.features[]; type == "array" and all(.[]; is_text)))
   | (.manifest_path | relative) as $manifest
   | need($manifest != null and ($manifest | test("(\\A|/)Cargo\\.toml\\z")))
   | {
       name,
       dir: ($manifest | parent),
       deps: [.dependencies[] | dependency],
-      sources: [.targets[].src_path]
-    };
+      sources: [.targets[].src_path],
+      enables: [.features[][] | select(contains("/")) | split("/")[0] | rtrimstr("?")]
+    }
+  | need(.enables - [.deps[].alias] == []);
 
-# Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（1 行 1 件）だけを受け付ける。
-# 行末の CR は行ごとに外す（gsub は大きい Cargo.lock で極端に遅い）
+# Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（v1〜v4）だけを許し、それ以外の行が 1 行でもあれば
+# 使わない（TOML として正しくても、読み落とした辺の先を落とすため）。`[` で始まる行で区切り、区切りごとに全体を
+# 1 つの正規表現と照合する。文字列の中のエスケープと制御文字、UTF-8 として読めないバイト（U+FFFD）も許さない
+def lock_char: "[^\"\\\\\\x00-\\x1f\\x7f\ufffd]";
+def lock_word: "[^\"\\\\ \\x00-\\x1f\\x7f\ufffd]";
+def lock_id: "\(lock_word)+(?: \(lock_word)+(?: \\(\(lock_char)+\\))?)?";
+def lock_entry($header):
+  "\\A\\[\($header)\\]\\]\\nname = \"(?<name>\(lock_word)+)\"\\nversion = \"(?<version>\(lock_word)+)\"\\n"
+  + "(?<source>source = \"\(lock_char)+\"\\n)?(?:checksum = \"\(lock_char)+\"\\n)?"
+  + "(?:dependencies = \\[\\n(?<deps>(?: \"\(lock_id)\",\\n)+)\\]\\n|replace = \"(?<replace>\(lock_word)+) \(lock_char)+\"\\n)?\\n*\\z";
 def locked_packages:
-  ("\n" + .) | split("\n[[")[1:]
-  | [.[] | split("\n") | map(rtrimstr("\r")) | select(.[0] == "package]]")
-      | [.[] | select(startswith("name = ")) | .[8:] | rtrimstr("\"")] as $names
-      | [.[] | select(startswith(" \"")) | .[2:] | split("\"")[0] | split(" ")[0]] as $deps
-      | need_lock(($names | length) == 1 and ($names[0] | is_text))
-      | need_lock(all(.[]; (startswith("dependencies") | not) or . == "dependencies = ["))
-      | {name: $names[0], deps: $deps}];
+  need_lock(endswith("\n"))
+  # 行末の CRLF は区切りごとに LF にする（全体の gsub は大きい Cargo.lock で極端に遅い）
+  | [("\n" + .) | split("\n[")[] | . + "\n" | split("\r\n") | join("\n")]
+  | need_lock(.[0] | test("\\A\\n(?:#[^\\x00-\\x1f\\x7f\ufffd]*\\n)*\\n*(?:version = [34]\\n+)?\\z"))
+  | .[1:] as $sections
+  # 並びは [[package]]、[[patch.unused]]、[metadata]（v1 の checksum）。後ろの 2 つに依存の辺は無い
+  | need_lock([$sections[] | if startswith("[package]]\n") then "p"
+                             elif startswith("[patch.unused]]\n") then "u"
+                             elif startswith("metadata]\n") then "m"
+                             else stop("lockfile-invalid") end] | join("") | test("\\Ap+u*m?\\z"))
+  | need_lock(all($sections[] | select(startswith("[patch")); test(lock_entry("patch\\.unused"))))
+  | need_lock(all($sections[] | select(startswith("metadata")); test("\\Ametadata\\]\\n(?:\"checksum \(lock_char)+\" = \"\(lock_char)+\"\\n)*\\n*\\z")))
+  | [$sections[] | select(startswith("[package"))
+      | [capture(lock_entry("package"))]
+      | need_lock(length == 1) | .[0]
+      | need_lock(.replace == null or .replace == .name)
+      | {name, id: [.name, .version, .source], deps: [(.deps // "") | split("\n")[:-1][] | .[2:-2] | split(" ")[0]]}]
+  | need_lock((map(.id) | unique | length) == length)
+  | (reduce .[] as $p ({}; .[$p.name] = true)) as $names
+  | need_lock(all(.[].deps[]; $names[.]));
 
 def closure($rdeps):
   . as $set
@@ -101,6 +130,8 @@ def graph:
   | (reduce $locked[] as $p ({}; .[$p.name] += 1)) as $seen
   | need_lock(all($members[]; $seen[.name] != null))
   | if all($members[]; $seen[.name] == 1) then . else stop("ambiguous-crate-name") end
+  # 依存の名前が無い Cargo.lock は古く、cargo test が解決し直すので、その先の辺が分からない
+  | need_lock(all($members[].deps[]; $seen[.name] != null))
 
   # 依存先は名前や別名（rename）ではなく path で member に対応づける。optional と target 別の依存も常に辺にする。
   # member でない依存先は名前の節点にする
@@ -114,7 +145,9 @@ def graph:
       | need($to == null or $to == $name)
       # member と同じ名前なのに member の path でないもの（差し替えられた member の可能性もある）
       | if $to == null and ($by_name | has($name)) then stop("ambiguous-crate-name") else . end
-      | {from: $m.name, to: $name, kind, outside: ($to == null and .path != null)}
+      | .alias as $alias
+      | {from: $m.name, to: $name, kind, outside: ($to == null and .path != null), member: ($to != null),
+         enables: ((.features | length) > 0 or any($m.enables[]; . == $alias))}
     ] as $edges
 
   # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
@@ -141,12 +174,22 @@ def graph:
   # 差し替え（[patch] など）や外の path 依存を経由して member に戻る辺は、Cargo.lock の member でないパッケージの
   # 依存に現れる。それらの節点も通して逆向きにたどり、最後に member だけを残す
   | (reduce ($edges[] | select(.kind == "hard")) as $e ({}; .[$e.to] += [$e.from])) as $direct
-  | (reduce ($locked[] | select(.name as $n | $by_name | has($n) | not)) as $p ($direct;
-      reduce $p.deps[] as $d (.; .[$d] += [$p.name]))) as $rdeps
+  | [$locked[] | select(.name as $n | $by_name | has($n) | not) | .name as $n | .deps[] | {from: $n, to: .}] as $foreign
+  | (reduce $foreign[] as $e ($direct; .[$e.to] += [$e.from])) as $rdeps
   | ($touched + $opaque + $scattered + $linked | unique | closure($rdeps)) as $closure
   | (reduce $closure[] as $n ({}; .[$n] = true)) as $in_closure
   | [$edges[] | select(.kind == "dev" and $in_closure[.to]) | .from] as $dev_users
-  | ($closure + $dev_users + $opaque_dev | unique | map(select(. as $n | $by_name | has($n)))) as $affected
+  | ($closure + $dev_users + $opaque_dev | unique | map(select(. as $n | $by_name | has($n)))) as $base
+
+  # 範囲に入れた member 自身の feature の集合を --workspace のときと同じにする（違うと、その member の cfg(feature) と
+  # required-features のテストが外れる）。member の feature を増やせるのは、その依存の宣言の features と、依存する側の
+  # [features] の `依存/feature`、feature の分からない member でないパッケージの依存だけなので、それらの持ち主を足す。
+  # 足した member の feature も同じでなければならない（`依存/feature` が有効かどうかが決まる）ので、増えなくなるまで
+  # 繰り返す。default は -p で選んだ member では必ず有効なので（--no-default-features を付けない限り）、
+  # default-features の違いは見ない。足した member は変わっていないので、その逆依存と dev の利用者は足さない
+  | (reduce ($edges[] | select(if .member then .enables else true end)) as $e ({}; .[$e.to] += [$e.from])) as $enablers
+  | (reduce $foreign[] as $e ($enablers; .[$e.to] += [$e.from])) as $unify
+  | ($base | closure($unify) | map(select(. as $n | $by_name | has($n)))) as $affected
 
   | ($affected | length) as $count
   | ($members | length) as $total

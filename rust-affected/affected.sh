@@ -19,6 +19,10 @@
 #   member-count=<n>    workspace の member の数（同上）
 # 全体実行も内部エラーも終了コードは 0。0 以外で終わるか 4 行が揃わないとき、呼び出し側は全体実行として扱う。
 #
+# 保証: scope に入れた member 自身の feature の集合は --workspace のときと同じ（required-features と cfg(feature) の
+# テストが選択から外れない）。そのために、その feature を増やしうる member も scope に足す。呼び出し側が
+# --no-default-features を付けると成り立たない（default を有効にする member は足さないため）
+#
 # 前提（確かめずに信頼するもの）:
 #   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致、差分の
 #     完全さ（改名の両側を含む）、削除された symlink と submodule は changed-paths が判定する（一覧からは分からない）。
@@ -29,7 +33,8 @@
 #     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）。cargo を / で起動するので、
 #     ファイルシステムのルートに書き込める永続 runner では、PR のコードが / に rust-toolchain や .cargo を残せる。
 #     その runner では特に、PR のコードを動かす step より前に使う（前の job が残したものは信頼する環境に含む）
-#   - workspace の Cargo.lock があること（commit していない workspace では毎回 lockfile-invalid になる）
+#   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
+#     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）
 #   - cargo は / で起動し、リポジトリと祖先の rust-toolchain と .cargo を読ませない。そのため rustup の既定の
 #     toolchain（rustup default か RUSTUP_TOOLCHAIN）が要る。無いとき（rust-toolchain-setup の allow-network-install が
 #     --default-toolchain none で導入した直後など）と、それが manifest を読めない版のときは、毎回 metadata-failed
@@ -38,14 +43,14 @@
 #
 # 対象外（判定しない。利用側が承知して使う）:
 #   - イベントの種類（PR 以外は全体実行）。呼び出し側が先に判定する
-#   - feature の統合の差。cargo は選んだ crate だけで依存の feature を統合するので、`-p` と `--workspace` では
-#     同じ crate が違う feature の組でビルドされうる。ある member が共有する依存の feature を有効にする構成では、
-#     (1) その feature の下でだけ落ちる別の member のテストが、その member だけの変更では通る（--workspace では落ちる）。
-#     変更した crate を dev 依存で使う member の feature を、範囲に入らない member が有効にする場合も同じで、dev 依存で
-#     使う側のテストが、scope に入っているのに実行されないか別の組で動く（required-features で外れるものを含む）。
+#   - 範囲に入らない依存先（member と外部の crate）の feature の差。cargo は選んだ crate だけで依存の feature を統合する
+#     ので、依存先は `-p` と `--workspace` で違う feature の組でビルドされうる。ある member が共有する依存先の feature を
+#     有効にする構成では、(1) その feature の下でだけ落ちる別の member のテストが、その member だけの変更では通り、
 #     (2) その feature に頼って feature を宣言していない member は、--workspace ではビルドできても -p ではできない。
-#     再テスト対象を広げるだけではすべては無くせないので、PR は範囲を絞り main は常に全体実行する運用と、各 member が
-#     `-p` 単独でビルドできることを前提にする。main の全体実行が無い repo では使わない
+#     外部の crate の feature は --no-deps では求められず、member だけ揃えても保証にならないので対象にしない。PR は範囲を
+#     絞り main は常に全体実行する運用（main の全体実行が拾う）と、各 member が `-p` 単独でビルドできることを前提にする。
+#     main の全体実行が無い repo では使わない。cargo の resolver.feature-unification = "workspace" は揃える手段だが、
+#     安定版（1.100）では無視される
 #   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
 #     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
 #   - [patch] / [replace] / paths などの差し替えは、Cargo.lock に現れる辺だけを見る
