@@ -504,7 +504,7 @@ done
 # バックスラッシュは種類を問わず差し替えとみなす（エスケープ \x・\u・\U、見出しの後ろの要素、差し替えでないキーも）
 for line in '["pa\x74ch"."file:///x"]' '["\x70atch".x]' '"pa\x74ch".x.reg = { path = "x" }' $'["\x5cu0070atch".x]' '["\U00000070atch".x]' \
   "['patch'.'file:///x']" $'[ patch\t.\t"x" ]' $'\t[patch."x"]' $'[patch."x"]\r' $'"pa\\x74ch".x.reg = {}\r' 'patch = {' \
-  '  "pa\x74ch" = { x = {} }' '[patch."file:\x2f\x2fx"]' '["a"."b\x"]' '"a\x" = 1' '# a \ comment' $'  continued \x5c' \
+  '  "pa\x74ch" = { x = {} }' '[patch."file:\x2f\x2fx"]' '["a"."b\x"]' '["a=b"."c\x"]' '"a\x" = 1' '# a \ comment' $'  continued \x5c' \
   $'[target."cfg(windows)".x\x5cu0079]'; do
   override_case "表記の揺れ: $(printf %q "$line")" dependency-override Cargo.toml "$line"
 done
