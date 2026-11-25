@@ -14,13 +14,14 @@
 #     no-code-files invalid-code-files unsafe-path invalid-max-percent invalid-manifest-path
 #     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
 #     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed
-#     invalid-crate-name ambiguous-crate-name unmapped-path max-percent
+#     invalid-crate-name ambiguous-crate-name unmapped-path external-required-feature max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
 # 全体実行も内部エラーも終了コードは 0。0 以外で終わるか 4 行が揃わないとき、呼び出し側は全体実行として扱う。
 #
 # 保証: scope に入れた member 自身の feature の集合は --workspace のときと同じ（required-features と cfg(feature) の
-# テストが選択から外れない）。そのために、その feature を増やしうる member も scope に足す。呼び出し側が
+# テストが選択から外れない）。そのために、その feature を増やしうる member と、required-features が `依存/feature` で
+# 指す依存先の member も scope に足す（外部の crate を指すときは external-required-feature）。呼び出し側が
 # --no-default-features を付けると成り立たない（default を有効にする member は足さないため）
 #
 # 前提（確かめずに信頼するもの）:
@@ -34,7 +35,8 @@
 #     ファイルシステムのルートに書き込める永続 runner では、PR のコードが / に rust-toolchain や .cargo を残せる。
 #     その runner では特に、PR のコードを動かす step より前に使う（前の job が残したものは信頼する環境に含む）
 #   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
-#     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）
+#     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）。cargo の設定の resolver.lockfile-path で別の
+#     場所に置く repo では使わない（環境変数だけは見て lockfile-invalid にする）
 #   - cargo は / で起動し、リポジトリと祖先の rust-toolchain と .cargo を読ませない。そのため rustup の既定の
 #     toolchain（rustup default か RUSTUP_TOOLCHAIN）が要る。無いとき（rust-toolchain-setup の allow-network-install が
 #     --default-toolchain none で導入した直後など）と、それが manifest を読めない版のときは、毎回 metadata-failed
@@ -102,7 +104,8 @@ finish() { # 理由 [scope 再テストする crate の数 member の数]
 # affected.jq が返してよい全体実行の理由
 is_full_reason() {
   case "$1" in
-    metadata-invalid | lockfile-invalid | invalid-crate-name | ambiguous-crate-name | unmapped-path | max-percent) return 0 ;;
+    metadata-invalid | lockfile-invalid | invalid-crate-name | ambiguous-crate-name | unmapped-path | \
+      external-required-feature | max-percent) return 0 ;;
   esac
   return 1
 }
@@ -294,6 +297,7 @@ case "${workspace_root}/" in
   "${root}"/*) ;;
   *) finish metadata-invalid ;;
 esac
+[ -z "${CARGO_RESOLVER_LOCKFILE_PATH:-}" ] || finish lockfile-invalid
 lockfile=${workspace_root}/Cargo.lock
 [ -f "${lockfile}" ] && [ ! -L "${lockfile}" ] && [ -r "${lockfile}" ] || finish lockfile-invalid
 

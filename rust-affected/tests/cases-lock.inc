@@ -142,6 +142,7 @@ LOCK=$LOCK_ALL$NL$LOCK_A; lock_ng "同じパッケージの重複"
 LOCK=$LOCK_ALL$NL${LOCK_EXT//9.0.0/9.0.1}; LOCK=$LOCK$NL${LOCK_EXT//9.0.0/9.0.1}; lock_ng "同じ外部パッケージの重複"
 swap_ng "無いパッケージへの依存" ' "a",' " \"a\",$NL \"gone\","
 LOCK=${LOCK_ALL/"$LOCK_Z"/}; lock_ng "member が無い"
+swap_ng "member と同じ名前の registry のパッケージだけ" "name = \"a\"${NL}version = \"0.1.0\"$NL" "name = \"a\"${NL}version = \"0.1.0\"${NL}source = \"registry+https://example.invalid/index\"$NL"
 swap_ng "member の依存が無い" "$LOCK_EXT" ""
 LOCK=$LOCK_HEAD$LOCK_A${LOCK_B/ \"ext\"/ \"a\"}$LOCK_Z; lock_ng "member の依存のパッケージが無い（古い Cargo.lock）"
 LOCK=$LOCK_ALL$NL"[metadata]${NL}x = \"y\"$NL"; lock_ng "metadata の知らない鍵"
@@ -185,6 +186,7 @@ lock_file() { # 名前 理由 Cargo.lock を変えるコマンド
 lock_file "無い" lockfile-invalid 'mv Cargo.lock l'
 lock_file "symlink" lockfile-invalid 'mv Cargo.lock l; ln -s l Cargo.lock'
 lock_file "ディレクトリ" lockfile-invalid 'mv Cargo.lock l; mkdir Cargo.lock'
+lock_file "環境変数で別の場所に置く" lockfile-invalid 'export CARGO_RESOLVER_LOCKFILE_PATH=x/Cargo.lock'; unset CARGO_RESOLVER_LOCKFILE_PATH
 lock_file "FIFO" lockfile-invalid 'mv Cargo.lock l; mkfifo Cargo.lock'
 lock_file "member と同名の間接依存" ambiguous-crate-name 'lock_add b'
 lock_file "変更と無関係な member の同名" ambiguous-crate-name 'lock_add z'

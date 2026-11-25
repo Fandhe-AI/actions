@@ -49,3 +49,27 @@ for kind in null '"build"' '"dev"'; do
   edit_json ".packages[2].dependencies = [{name: \"ext\", source: \"registry+x\", kind: $kind}] | .packages[4].dependencies = [{name: \"other\", source: \"registry+x\", kind: null}]"
   changed c/x; scoped "feature: 外部のパッケージを経由する経路（${kind}）" "-p c -p d -p y" 3/5
 done
+
+# required-features が依存先の feature（依存/feature）を指す target
+required() { json_repo c:c: 'd:d:d>c,n>b' b:b: 'y:y:n>b' 'w:w:n>y' 'u:u:n>b' z:z:; }
+required; changed c/x; scoped "required-features: 指定なし" "-p c -p d" 2/7
+edit_json '.packages[1].targets += [{src_path: ($root + "/d/tests/t.rs"), "required-features": ["own"]}] | .packages[3].dependencies[0].features = ["x"]'
+scoped "required-features: 自分の feature だけ" "-p c -p d" 2/7
+edit_json '.packages[1].targets[1]["required-features"] = ["own", "b/x"]'
+scoped "required-features: 依存先の member と、その feature を増やす member を足す" "-p b -p c -p d -p y" 4/7
+edit_json '.packages[4].dependencies[0].features = ["x"]'
+scoped "required-features: 足した member の feature を増やす member も足す" "-p b -p c -p d -p w -p y" 5/7
+changed z/x; scoped "required-features: 関係のない変更" "-p z" 1/7
+required; edit_json '.packages[1].dependencies[1].rename = "r" | .packages[1].targets += [{src_path: ($root + "/d/tests/t.rs"), "required-features": ["r/x"]}]'
+changed c/x; scoped "required-features: rename" "-p b -p c -p d" 3/7
+required; edit_json '.packages[3].dependencies[0].features = ["x"] | .packages[3].targets += [{src_path: ($root + "/y/tests/t.rs"), "required-features": ["b/x"]}] | .packages[2].dependencies = [.packages[1].dependencies[0] | .name = "d" | .path = ($root + "/d") | .kind = "dev"] | .packages[2].dependencies[0].features = ["x"]'
+changed c/x; scoped "required-features: 足した member の required-features（連鎖と循環）" "-p b -p c -p d -p y" 4/7
+required; edit_json '.packages[1].dependencies += [.packages[1].dependencies[1] | .name = "z" | .path = ($root + "/z")] | .packages[1].targets += [{src_path: ($root + "/d/tests/t.rs"), "required-features": ["b/x"]}]'
+changed c/x; scoped "required-features: 指していない依存先は足さない" "-p b -p c -p d" 3/7
+required; edit_json '.packages[1].targets += [{src_path: ($root + "/d/tests/t.rs"), "required-features": ["b/x"]}] | .packages[2].dependencies = [{name: "ext", source: "registry+x", kind: "dev"}] | .packages[2].targets += [{src_path: ($root + "/b/tests/t.rs"), "required-features": ["ext/x"]}]'
+changed c/x; full "required-features: 足した member が外部の crate の feature を指す" external-required-feature
+for kind in null '"build"' '"dev"'; do
+  required; edit_json ".packages[1].dependencies += [{name: \"ext\", source: \"registry+x\", kind: $kind}] | .packages[1].targets += [{src_path: (\$root + \"/d/tests/t.rs\"), \"required-features\": [\"ext/x\"]}]"
+  changed c/x; full "required-features: 外部の crate の feature（${kind}）" external-required-feature
+  changed z/x; scoped "required-features: 外部の crate の feature（${kind}、範囲の外）" "-p z" 1/7
+done

@@ -53,12 +53,16 @@ def dependency:
             elif .kind == "dev" then "dev"
             else stop("metadata-invalid") end)};
 
-# member 1 件を {name, dir, deps, sources, enables} にする。dir はルートからの相対（ルート自身は空）。enables は
-# [features] の値の `依存/feature` と `依存?/feature` が指す依存（alias）
+def required_features: if has("required-features") then .["required-features"] else [] end;
+
+# member 1 件を {name, dir, deps, sources, enables, requires} にする。dir はルートからの相対（ルート自身は空）。enables は
+# [features] の値の `依存/feature` と `依存?/feature` が、requires は target の required-features の `依存/feature` が指す
+# 依存（alias）
 def member:
   need(type == "object" and (.name | is_text) and (.id | is_text) and (.manifest_path | is_text))
   | need((.dependencies | type) == "array" and (.targets | type) == "array")
-  | need(all(.targets[]; type == "object" and (.src_path | is_text)))
+  | need(all(.targets[]; type == "object" and (.src_path | is_text)
+      and (required_features | type == "array" and all(.[]; is_text))))
   | need((.features | type) == "object" and all(.features[]; type == "array" and all(.[]; is_text)))
   | (.manifest_path | relative) as $manifest
   | need($manifest != null and ($manifest | test("(\\A|/)Cargo\\.toml\\z")))
@@ -67,9 +71,10 @@ def member:
       dir: ($manifest | parent),
       deps: [.dependencies[] | dependency],
       sources: [.targets[].src_path],
-      enables: [.features[][] | select(contains("/")) | split("/")[0] | rtrimstr("?")]
+      enables: [.features[][] | select(contains("/")) | split("/")[0] | rtrimstr("?")],
+      requires: [.targets[] | required_features | .[] | select(contains("/")) | split("/")[0]]
     }
-  | need(.enables - [.deps[].alias] == []);
+  | need((.enables + .requires) - [.deps[].alias] == []);
 
 # Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（v1〜v4）だけを許し、それ以外の行が 1 行でもあれば
 # 使わない（TOML として正しくても、読み落とした辺の先を落とすため）。`[` で始まる行で区切り、区切りごとに全体を
@@ -98,7 +103,7 @@ def locked_packages:
       | [capture(lock_entry("package"))]
       | need_lock(length == 1) | .[0]
       | need_lock(.replace == null or .replace == .name)
-      | {name, id: [.name, .version, .source], deps: [(.deps // "") | split("\n")[:-1][] | .[2:-2] | split(" ")[0]]}]
+      | {name, source, id: [.name, .version, .source], deps: [(.deps // "") | split("\n")[:-1][] | .[2:-2] | split(" ")[0]]}]
   | need_lock((map(.id) | unique | length) == length)
   | (reduce .[] as $p ({}; .[$p.name] = true)) as $names
   | need_lock(all(.[].deps[]; $names[.]));
@@ -130,6 +135,8 @@ def graph:
   | (reduce $locked[] as $p ({}; .[$p.name] += 1)) as $seen
   | need_lock(all($members[]; $seen[.name] != null))
   | if all($members[]; $seen[.name] == 1) then . else stop("ambiguous-crate-name") end
+  # source のあるものは member ではなく、member の載っていない古い Cargo.lock
+  | need_lock(all($locked[]; .source == null or (.name as $n | $by_name | has($n) | not)))
   # 依存の名前が無い Cargo.lock は古く、cargo test が解決し直すので、その先の辺が分からない
   | need_lock(all($members[].deps[]; $seen[.name] != null))
 
@@ -147,7 +154,8 @@ def graph:
       | if $to == null and ($by_name | has($name)) then stop("ambiguous-crate-name") else . end
       | .alias as $alias
       | {from: $m.name, to: $name, kind, outside: ($to == null and .path != null), member: ($to != null),
-         enables: ((.features | length) > 0 or any($m.enables[]; . == $alias))}
+         enables: ((.features | length) > 0 or any($m.enables[]; . == $alias)),
+         required: any($m.requires[]; . == $alias)}
     ] as $edges
 
   # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
@@ -185,11 +193,15 @@ def graph:
   # required-features のテストが外れる）。member の feature を増やせるのは、その依存の宣言の features と、依存する側の
   # [features] の `依存/feature`、feature の分からない member でないパッケージの依存だけなので、それらの持ち主を足す。
   # 足した member の feature も同じでなければならない（`依存/feature` が有効かどうかが決まる）ので、増えなくなるまで
-  # 繰り返す。default は -p で選んだ member では必ず有効なので（--no-default-features を付けない限り）、
+  # 繰り返す。required-features が `依存/feature` を指す target は依存先の feature でも外れるので、依存先の member も足す
+  # （member でない依存先の feature は分からないので全体実行にする）。default は -p で選んだ member では必ず有効なので（--no-default-features を付けない限り）、
   # default-features の違いは見ない。足した member は変わっていないので、その逆依存と dev の利用者は足さない
   | (reduce ($edges[] | select(if .member then .enables else true end)) as $e ({}; .[$e.to] += [$e.from])) as $enablers
-  | (reduce $foreign[] as $e ($enablers; .[$e.to] += [$e.from])) as $unify
+  | (reduce $foreign[] as $e ($enablers; .[$e.to] += [$e.from])) as $with_foreign
+  | (reduce ($edges[] | select(.required and .member)) as $e ($with_foreign; .[$e.from] += [$e.to])) as $unify
   | ($base | closure($unify) | map(select(. as $n | $by_name | has($n)))) as $affected
+  | if any($edges[] | select(.required and (.member | not)); .from as $n | any($affected[]; . == $n))
+    then stop("external-required-feature") else . end
 
   | ($affected | length) as $count
   | ($members | length) as $total

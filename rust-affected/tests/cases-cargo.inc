@@ -229,6 +229,18 @@ cargo test --offline --workspace > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; th
 # 検査が空振りでないこと（y を足さなければ通る）
 cargo test --offline -p c -p d > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: y を足さない範囲が rc=$RC"; fi
 
+# required-features は依存先の feature（依存/feature）も指せる
+workspace '"base", "c", "d", "en", "z1", "z2"'
+krate base base $'[features]\nextra = []'; krate c c; krate en en "$(dep dependencies base ../base 'features = ["extra"]')"
+krate d d "$(dep dependencies bb ../base 'package = "base"')"$'\n'"$(dep dev-dependencies c ../c)"$'\n[[test]]\nname = "t"\nrequired-features = ["bb/extra"]'
+mkdir d/tests; echo '#[test] fn t() { assert_eq!(c::f(), 1); }' > d/tests/t.rs
+krate z1 z1; krate z2 z2
+lock
+echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
+changed c/src/lib.rs; scoped "feature: required-features が依存先の feature を指す" "-p base -p c -p d -p en" 4/6
+read -r -a scope <<< "${SCOPE:---workspace}"
+cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: 依存先の required-features のテストが範囲で実行されない rc=$RC"; fi
+cargo test --offline -p c -p d -p base > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: en を足さない範囲が rc=$RC"; fi
 # default は -p で選んだ member では有効なので、default-features だけの違いでは足さない
 for resolver in 1 2; do
   workspace '"c", "d", "y", "z1", "z2"'
