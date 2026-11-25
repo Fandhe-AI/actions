@@ -191,7 +191,7 @@ eq "close" "$(open_numbers)" ""
 new completed success; issue 1 '| .user.type = "User"'
 check "login が同じでも Bot でなければ対象外" 0 nothing-to-close; no_write
 new completed success; issue null
-check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '番号を読めない')" 4
+check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '番号を読めない')" 5
 many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる
   new completed success
   jq -n "[range(1; 103) | {number: ., repository_url: \"https://api.github.com/repos/o/r\", state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\", labels: [{name: \"main-red:123\"}],
@@ -341,8 +341,8 @@ for st in '"weird"' null; do
   check "想定外の状態: $st" 1 ""; no_write
 done
 new completed success; issue 1; echo '[]' > "$STUB/runs.json"
-check "一覧が空" 1 ""; no_write; eq "4 回試す" "$(op_count run-list)" 4
-eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'push の run が見つからない')" 4
+check "一覧が空" 1 ""; no_write; eq "最後の観測を含めて 5 回試す" "$(op_count run-list)" 5
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'push の run が見つからない')" 5
 new completed success; issue 1; echo '[{"databaseId": null, "workflowName": "CI"}]' > "$STUB/runs.json"
 check "ID が無い" 1 ""; no_write; eq "単体取得をしない" "$(op_count run-get)" 0
 new completed success; issue 1; echo 'not json' > "$STUB/runs.json"
@@ -397,11 +397,16 @@ check "同じ ID なのに番号が違う" 1 ""; no_write
 # --- gh の失敗（観測）。3 回待ってやり直し、だめなら失敗する
 for op in run-list run-get issues-page issue-get; do
   for c in success failure; do
-    new completed "$c"; issue 1; printf 'gh: API rate limit exceeded (HTTP 403)\n%.0s' 1 2 3 4 > "$STUB/fail/$op"
+    new completed "$c"; issue 1; printf 'gh: API rate limit exceeded (HTTP 403)\n%.0s' 1 2 3 4 5 > "$STUB/fail/$op"
     check "$op が失敗し続ける（${c}）" 1 ""; no_write
     eq "待ち時間" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
-    eq "ステータスだけ出す" "$(printf '%s\n' "$LOG" | grep -c 'HTTP 403）$')" 4
+    eq "ステータスだけ出す（3 回の待ちと最後の観測）" "$(printf '%s\n' "$LOG" | grep -c 'HTTP 403）$')" 5
   done
+  # 待ちを使い切っても、最後の観測で目標を満たしていれば正常に終わる（書き込みは要らない）
+  new completed failure; issue 1; printf 'gh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/$op"
+  check "$op が 4 回失敗しても、最後の観測で目標を満たせば正常に終わる" 0 already-open; no_write
+  new completed success; issue 1; printf 'gh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/$op"
+  check "$op が 4 回失敗し、最後の観測で書き込みが要れば失敗" 1 ""; no_write
   new completed success; issue 1; printf 'gh: x (HTTP 502)\nerror connecting to api.github.com\ngh: x (HTTP 429)\n' > "$STUB/fail/$op"
   check "$op が 3 回失敗して成功" 0 closed
 done
@@ -444,7 +449,7 @@ check "main 以外の未検証" 0 opened
 eq "題名" "$(last .title)" "dev の CI が検証されないまま終了: CI"
 eq "本文" "$(last .body | grep -c '`dev`')" 3
 new completed success; issue 1; BR=dev T_BRANCH=dev
-check "最新の run のブランチが違う" 1 ""; no_write; eq "run を取得した" "$(op_count run-get)" 4
+check "最新の run のブランチが違う" 1 ""; no_write; eq "run を取得した" "$(op_count run-get)" 5
 new completed success; issue 1; BR=dev T_BRANCH=dev T_ID=1002 T_NUM=6; run_json 1001 5 1 completed success '| .head_branch = "dev"'
 check "同じブランチの起動元は鮮度の比較に使う" 1 ""; no_write
 for good in main a 0 _x v1.0 a-b a+b feature/a_b "$(printf 'a%.0s' $(seq 1 100))"; do
@@ -465,8 +470,9 @@ list_run 1002; run_json 1002 6 1 completed failure; T_ID=1002 T_NUM=6
 check "その後に失敗" 0 updated
 eq "1 件のまま" "$(count true)" 1; eq "更新だけ" "$(grep -E '^(issue|label)-(create|close|update)$' "$STUB/ops")" issue-update
 eq "題名" "$(last .title)" "main の CI が失敗: CI"
-eq "本文は新しく起票したときと同じ" "$(last .body)" '<!-- main-red-issue:123 -->
+eq "本文は新しく起票したときと同じ（起票元の目印は残す）" "$(last .body)" '<!-- main-red-issue:123 -->
 <!-- main-red-kind:failure -->
+<!-- main-red-by:9001-1 -->
 `main` の最新の実行が**失敗**しました。
 
 - workflow: `CI`
@@ -531,6 +537,8 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 . "${HERE}/cases-state.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-shell.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-recover.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-parallel.inc"
 
@@ -626,9 +634,14 @@ runs:
 if [ -f "$HERE/../main-red-issue.sh" ]; then ok; else ng "script が無い"; fi
 eq "result の語彙" "$(grep -oE 'RESULT=(\$\{[A-Z_]+:[+-])?[a-z][a-z-]*' "$SUT" | sed 's/.*[=+]//; s/^\${RESULT:-//; s/.*:-//' | sort -u | tr '\n' ' ')" \
   "already-open closed nothing-to-close opened pending updated "
-for r in already-open closed nothing-to-close opened pending updated; do
-  eq "action.yml に書く: $r" "$(sed -n '/^outputs:/,/^runs:/p' "$HERE/../action.yml" | grep -cF "\`$r\`")" 1
-  eq "README に書く: $r" "$(grep -E '^\| `result`' "$HERE/../README.md" | grep -cF "\`$r\`")" 1
+# 語彙はコード・action.yml の outputs・README の Outputs の表・README の目標の表で同じ集合（足りなくても余っても落ちる）
+vocab() { grep -oE '`[a-z][a-z-]*`' | tr -d '`' | grep -vx result | sort -u | tr '\n' ' '; }
+VOCAB="already-open closed nothing-to-close opened pending updated "
+eq "action.yml の outputs の語彙" "$(sed -n '/^outputs:/,/^runs:/p' "$HERE/../action.yml" | grep 'description:' | vocab)" "$VOCAB"
+eq "README の Outputs の語彙" "$(grep -E '^\| `result` \|' "$HERE/../README.md" | vocab)" "$VOCAB"
+eq "README の目標の表の語彙" "$(sed -n '/^| 最新の run | 目標 | `result` |$/,/^$/p' "$HERE/../README.md" | awk -F'|' '{print $4}' | vocab)" "$VOCAB"
+for r in $VOCAB; do
+  eq "action.yml に 1 回: $r" "$(sed -n '/^outputs:/,/^runs:/p' "$HERE/../action.yml" | grep -oF "\`$r\`" | grep -c .)" 1
 done
 
 printf 'bash=%s pass=%s fail=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$pass" "$fail"

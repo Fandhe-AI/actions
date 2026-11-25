@@ -87,6 +87,11 @@ export MARKER="<!-- main-red-issue:${WORKFLOW_ID} -->"
 # この起動が起票した Issue の目印（応答を受け取れなかった起票を見つけるため。公開される run の ID と試行だけを入れる）
 export RUN_MARKER="<!-- main-red-by:${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT} -->"
 LABEL_PATH="repos/${GH_REPO}/labels/main-red%3A${WORKFLOW_ID}"
+# 作成者の一覧は、この時刻より前に作られた Issue に届くまで読む（この起動の起票はこれより後。時計のずれに 10 分の余裕を取る）
+LOOKUP_SINCE=$(($(date -u +%s) - 600))
+is_number "${LOOKUP_SINCE}" || die "時刻を読めない"
+export LOOKUP_SINCE
+LOOKUP_PAGES=10
 
 # gh の標準出力を OUT に、失敗したときの HTTP ステータスを STATUS に入れる。ログにはステータスだけを出す
 gh_try() {
@@ -180,12 +185,15 @@ COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bo
   def kind: if .body | contains("<!-- main-red-kind:failure -->") then "failure"
     elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;'
 LIST_OWN_JQ="${COMMON_JQ} .[] | select(mine and labeled) | .number"
-INSPECT_JQ="${COMMON_JQ} if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
+# 種別と、本文にある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
+INSPECT_JQ="${COMMON_JQ} [(if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
   elif labeled then kind
-  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end"
-# この起動が起票した Issue の番号と、ラベルの有無を、作成者の一覧（新しい順の 1 ページ）から探す
-LOOKUP_JQ="${COMMON_JQ} [.[] | select(mine and (.body | contains(env.RUN_MARKER)))] | min_by(.number) // empty
-  | [.number, (if labeled then \"labeled\" else \"unlabeled\" end)] | @tsv"
+  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end),
+  ([(.body // \"\") | scan(\"<!-- main-red-by:([0-9]{1,15}-[0-9]{1,15}) -->\") | .[0]] | unique | join(\",\"))] | @tsv"
+# 作成者の一覧の 1 ページから、件数・最も古い作成時刻・この起動の起票（番号/ラベルの有無）を読む
+LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0),
+  ([.[] | select(mine and (.body | contains(env.RUN_MARKER)))] | min_by(.number)
+    | if . == null then \"\" else \"\\(.number)/\" + (if labeled then \"labeled\" else \"unlabeled\" end) end)] | @tsv"
 
 # この起動で覚えること。読むのは observe（SEEN・CREATE・CREATED）・judge・act だけ
 CREATE=none     # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
@@ -210,26 +218,40 @@ saw_label() { # 番号
   has "${SEEN}" "$1" || SEEN="${SEEN} $1"
 }
 
-# この起動の起票を作成者の一覧から探す。見つからないことは、起票されていない証拠にはしない（まだ現れていないだけかもしれない）
+# この起動の起票を作成者の一覧から探す。新しい順にページを追い、見つかるか、LOOKUP_SINCE より前に作られた Issue か一覧の
+# 終わりに届くまで読む（LOOKUP_PAGES ページまで。読み切れなければ確かめられないので 1）。見つからないことは、起票されて
+# いない証拠にはしない（まだ現れていないだけかもしれない）
 lookup_created() {
-  local number labels
-  gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
-    -F per_page=100 --jq "${LOOKUP_JQ}" || return 1
-  [ -n "${OUT}" ] || return 0
-  IFS=$'\t' read -r number labels <<< "${OUT}"
-  if ! is_number "${number}"; then
-    echo "main-red-issue: 作成者の一覧の番号を読めない"
-    return 1
-  fi
-  CREATE="done" CREATED=${number}
-  if [ "${labels}" = labeled ]; then saw_label "${number}"; fi
+  local page length oldest found number
+  for ((page = 1; page <= LOOKUP_PAGES; page++)); do
+    gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
+      -F per_page=100 -F "page=${page}" --jq "${LOOKUP_JQ}" || return 1
+    IFS=$'\t' read -r length oldest found <<< "${OUT}"
+    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${oldest}" =~ ^(0|[1-9][0-9]{0,14})$ ]]; then
+      echo "main-red-issue: 作成者の一覧を読めない"
+      return 1
+    fi
+    if [ -n "${found}" ]; then
+      number=${found%/*}
+      if ! is_number "${number}"; then
+        echo "main-red-issue: 作成者の一覧の番号を読めない"
+        return 1
+      fi
+      CREATE="done" CREATED=${number}
+      if [ "${found#*/}" = labeled ]; then saw_label "${number}"; fi
+      return 0
+    fi
+    if [ "${length}" -lt 100 ] || [ "${oldest}" -lt "${LOOKUP_SINCE}" ]; then return 0; fi
+  done
+  echo "main-red-issue: 作成者の一覧を ${LOOKUP_PAGES} ページ読んでも、この起動の前に作られた Issue に届かない"
+  return 1
 }
 
 # 観測: run・管理対象の Issue・この起動の起票・（起票が要るとき）ラベルを取り直し、STATE にまとめる。
 # 一覧は反映が遅れうるので、Issue の状態は 1 件ずつの取得で決め、この起動で見た番号も調べる。確かめられなければ 1
 observe() {
   local number
-  OWN="" KINDS="" KEEP="" KEEP_KIND="" ORPHAN="" LABEL_STATE=""
+  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE=""
   resolve_latest || return 1
   # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
   if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then
@@ -254,18 +276,23 @@ observe() {
   if [ -z "${OWN}" ] && [ "${RUN_STATUS}" = completed ] && [ "${RUN_CONCLUSION}" != success ]; then
     observe_label || return 1
   fi
-  STATE="${SNAPSHOT}|${KINDS}|${LABEL_STATE}"
+  STATE="${SNAPSHOT}|${KINDS}|${MARKS}|${LABEL_STATE}"
 }
 
-# Issue を 1 件取り直し、種別を FOUND に入れる: failure / unverified / none（管理対象。none は種別の目印が無い）、
-# unlabeled（open で、この起動の目印はあるがラベルが無い）、other（それ以外）、空（読めない）
+# Issue を 1 件取り直し、種別を FOUND に、起票元の目印を FOUND_BY（「<run の ID>-<試行>」をカンマで並べたもの）に入れる。
+# 種別は failure / unverified / none（管理対象。none は種別の目印が無い）、unlabeled（open で、この起動の目印はあるが
+# ラベルが無い）、other（それ以外）、空（読めない）
 fetch_kind() { # 番号
   export ISSUE=$1
   if gh_try api "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
-    FOUND=${OUT}
+    IFS=$'\t' read -r FOUND FOUND_BY <<< "${OUT}"
   elif [ "${STATUS}" = "HTTP 410" ]; then
-    FOUND=other # 削除済み
+    FOUND=other FOUND_BY="" # 削除済み
   else
+    return 1
+  fi
+  if ! [[ "${FOUND_BY}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]]; then
+    echo "main-red-issue: Issue の状態を読めない"
     return 1
   fi
   case "${FOUND}" in
@@ -283,14 +310,14 @@ inspect() { # 番号
   case "${FOUND}" in
     failure | unverified | none)
       OWN="${OWN} $1"
-      if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=${FOUND}; fi
+      if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=${FOUND} KEEP_BY=${FOUND_BY}; fi
       ;;
     unlabeled)
       # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票
       if ! has "${SEEN}" "$1"; then ORPHAN=$1; fi
       ;;
   esac
-  KINDS="${KINDS} $1/${FOUND}"
+  KINDS="${KINDS} $1/${FOUND}" MARKS="${MARKS} $1=${FOUND_BY}"
 }
 
 observe_label() {
@@ -394,7 +421,7 @@ gh_write() { # メソッド、以降は gh api の引数
   if [ -n "${TARGET}" ]; then
     for number in $(printf '%s\n' "${KEEP}" "${TARGET}" | uniq); do
       fetch_kind "${number}" || return 1
-      if ! has "${KINDS}" "${number}/${FOUND}"; then
+      if ! has "${KINDS}" "${number}/${FOUND}" || ! has "${MARKS}" "${number}=${FOUND_BY}"; then
         changed
         return 1
       fi
@@ -475,7 +502,8 @@ act() {
       ;;
     create) create_issue ;;
     update)
-      compose
+      # 起票元の目印は残す（応答を受け取れなかった起票を、起票した通知が探す手がかり）
+      compose "$(tr ',' '\n' <<< "${KEEP_BY}" | sed -n 's/^\(.\{1,\}\)$/<!-- main-red-by:\1 -->/p')"
       gh_write PATCH "repos/${GH_REPO}/issues/${TARGET}" -f "title=${TITLE}" -f "body=${BODY}" --jq .number || true
       ;;
     close)
@@ -522,7 +550,14 @@ while true; do
         ;;
     esac
   fi
-  [ -n "${waits}" ] || die "目標の状態にできなかったか、確かめられなかった（この run を再実行すると、その時点の状態で判定し直す）"
+  if [ -z "${waits}" ]; then
+    # 待ちを使い切っても、書き込まずにもう一度だけ観測し、目標を満たしていれば正常に終わる（並行した通知が進めた場合など）
+    if observe; then
+      judge
+      [ "${ACTION}" != "done" ] || finish "${RESULT}"
+    fi
+    die "目標の状態にできなかったか、確かめられなかった（この run を再実行すると、その時点の状態で判定し直す）"
+  fi
   delay=${waits%% *}
   waits=${waits#"${delay}"}
   waits=${waits# }

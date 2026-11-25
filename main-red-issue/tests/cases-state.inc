@@ -28,7 +28,7 @@ done
 new completed failure; labeled; : > "$STUB/drop-label"; : > "$STUB/ignore-filter"
 check "一覧の絞り込みが効かなくても、ラベルを見たことにしない" 1 ""; one_create; eq "close" "$(open_numbers) $(op_count issue-close)" " 1"
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh 'jq "map(.number = \"1x\")" issues.json > creator.json; echo "[]" > list.json'
-check "作成者の一覧の番号を読めない" 1 ""; one_create; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '作成者の一覧の番号を読めない')" 3
+check "作成者の一覧の番号を読めない" 1 ""; one_create; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '作成者の一覧の番号を読めない')" 4
 
 # --- 応答を受け取った close は、観測で open に見えても、どの分岐でも再送も終了もしない
 stuck() { eq "再送しない" "$(op_count issue-close)" 1; eq "待つ" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "; }

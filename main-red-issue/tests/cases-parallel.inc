@@ -3,7 +3,8 @@
 # 複数の通知の gh の呼び出しを 1 回ずつ任意の順で進める（状態は共有。どの起動の呼び出しを進めるかは RANDOM で決める）。
 # 確かめること: 許されない書き込みが無い（その起動が最後に読んだ状態で判定する。確認と書き込みの間の競合は README の
 # 残る競合）・応答を受け取った書き込みを再送しない・最後に終わった通知が正常終了なら、そのときの状態が目標を満たす・
-# どの通知も 0 か 1 で終わる・必ず終わる。
+# どの通知も 0 か 1 で終わる・必ず終わる。一覧の遅れが無い試行では、さらに、失敗した通知が最後の観測で目標の状態を見て
+# いない（読み取りの失敗を受けた通知は除く）。応答の喪失・拒否・読めない応答と、一覧の遅れを混ぜる。
 # PAR_TRIALS（既定 12）と PAR_SEED（既定 1）で回数と乱数を変えられる
 
 par_setup() { # 通知の数の上限
@@ -61,6 +62,15 @@ par_new_run() { # 1: 新しい push / 0: 同じ run の再実行。どちらも�
   fi
 }
 
+# 書き込みの直前に新しい run が完了し、その通知が起動する（hook から呼ぶ。カレントディレクトリは $STUB）
+cat > "$ROOT/par-next.sh" << 'NEXT' || exit 2
+l=$(jq -r '.[0].databaseId' runs.json)
+n=$((l + 1))
+echo "[{\"databaseId\": $n, \"workflowName\": \"CI\"}]" > runs.json
+jq --arg c "$1" '.id += 1 | .run_number += 1 | .run_attempt = 1 | .status = "completed" | .conclusion = $c' "run-$l.json" > "run-$n.json"
+jq -r '"\(.id) \(.run_number) \(.run_attempt)"' "run-$n.json" > sched/spawn
+NEXT
+
 pick_one() { local a=("$@"); echo "${a[$((RANDOM % ${#a[@]}))]}"; }
 
 # 途中で起きる出来事: 新しい push・再実行（未完了の run ができる）か、未完了の run の完了（通知が増える）
@@ -76,7 +86,7 @@ par_event() {
 }
 
 par_run() { # 進めた回数の上限
-  local i alive waiting pick steps=0
+  local i alive waiting pick steps=0 a b c
   while :; do
     # 動いている通知が、すべて gh の呼び出しの前で止まるか終わるまで待つ
     while :; do
@@ -92,6 +102,12 @@ par_run() { # 進めた回数の上限
       [ "${#alive[@]}" != "${#waiting[@]}" ] || break
       /bin/sleep 0.005
     done
+    if [ -e "$STUB/sched/spawn" ]; then
+      read -r a b c < "$STUB/sched/spawn"
+      mv "$STUB/sched/spawn" "$STUB/sched/spawned.$a"
+      if [ "$PAR_COUNT" -lt "$PAR_MAX" ]; then par_start "$a" "$b" "$c"; fi
+      continue
+    fi
     if [ "${#alive[@]}" = 0 ]; then
       # 未完了の run が残っていれば完了させる（その通知が最後に動く）
       par_complete || break
@@ -112,7 +128,7 @@ par_trial() { # 名前
   local last bad="" i rc
   CASE="並行: $1"
   par_setup "$PAR_MAX"
-  PAR_COUNT=0 PAR_EVENTS=3
+  PAR_COUNT=0 PAR_EVENTS=$PAR_EVENTS_INIT
   # 起動時に届いている通知: 最新の run の通知と、ときどき前の run の（遅れて届いた）通知
   par_start 1001 5 1
   [ $((RANDOM % 3)) = 0 ] || par_start 1000 4 1
@@ -128,7 +144,17 @@ par_trial() { # 名前
   last=${PAR_ORDER##* }
   [ -z "$(cat "$STUB/violations" 2> /dev/null)" ] || bad="$bad 許されない書き込み=[$(tr '\n' ',' < "$STUB/violations")]"
   [ -z "$(cat "$STUB/unexpected" 2> /dev/null)" ] || bad="$bad 想定外=[$(head -n 1 "$STUB/unexpected")]"
-  if [ "$(cat "$STUB/sched/exit.$last" 2> /dev/null)" = 0 ] && ! converged; then
+  # 作成者の一覧の遅れは、終わっていれば（creator.json を外した後なら）同じように確かめる
+  if [ "$PAR_LAG" = 0 ] || { [ "$PAR_LAG" = 2 ] && [ ! -e "$STUB/creator.json" ]; }; then
+    for i in $PAR_STARTED; do
+      if [ "$(cat "$STUB/sched/exit.$i" 2> /dev/null)" = 1 ] && ! grep -qvE '^(issue-create|issue-close|issue-update|label-create)$' "$STUB/fails.$i" 2> /dev/null &&
+        par_goal_seen "$i"; then
+        bad="$bad 通知 $i が、最後の観測で目標の状態を見たのに失敗した"
+      fi
+    done
+  fi
+  # 一覧の遅れがあると、遅れて見えない重複などは README の残る競合として許す
+  if [ "$PAR_LAG" = 0 ] && [ "$(cat "$STUB/sched/exit.$last" 2> /dev/null)" = 0 ] && ! converged; then
     bad="$bad 最後に終わった通知 $last が正常終了したのに目標の状態ではない: run=[$(run_truth)] managed=[$(managed)]"
   fi
   : > "$STUB/out"
@@ -136,10 +162,43 @@ par_trial() { # 名前
   PAR_RESULTS="$PAR_RESULTS $(cat "$STUB/sched/exit.$last" 2> /dev/null)/$(sed -n 's/^result=//p' "$STUB/sched/out.$last" 2> /dev/null)"
 }
 
+par_goal_seen() { # 通知。最後に読んだ run と Issue の一覧（snap）が目標を満たすか
+  local run now
+  [ -e "$STUB/snap.$1.run" ] && [ -e "$STUB/snap.$1.list" ] || return 1
+  run=$(jq -r '"\(.status) \(.conclusion)"' "$STUB/snap.$1.run")
+  now=$(jq -r --arg wid "$WID" '[.[] | select(.state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
+    and ((.body // "") | contains("<!-- main-red-issue:" + $wid + " -->")) and any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i")))
+    | "\(.number):" + (if .body | contains("main-red-kind:failure") then "failure" elif .body | contains("main-red-kind:unverified") then "unverified" else "none" end)] | join(" ")' "$STUB/snap.$1.list")
+  case "$run" in
+    "completed success") [ -z "$now" ] ;;
+    "completed failure") [[ "$now" =~ ^[0-9]+:failure$ ]] ;;
+    "completed "*) [[ "$now" =~ ^[0-9]+:[a-z]+$ ]] ;;
+    *) return 1 ;;
+  esac
+}
+
 RANDOM=${PAR_SEED:-1}
 PAR_MAX=6 PAR_RESULTS=""
+# 復旧の型: 最初の起票の応答を失い、作成者の一覧も遅れている間に、新しい run の完了で別の通知が動く（その通知の書き込みが、
+# 起票した通知の復旧の手がかりを消さないか）
+par_recovery() {
+  new completed "$(pick_one cancelled timed_out failure)"; labeled
+  [ $((RANDOM % 2)) = 0 ] || issue 2 '| .state = "closed"'
+  pick_one lost lost garbled lost403 > "$STUB/fail/issue-create"
+  hook issue-create 1 sh 'cat issues.json > creator.json'
+  hook issue-create 1 sh "bash '$ROOT/par-next.sh' $(pick_one failure failure success cancelled)"
+  hook lookup "$((RANDOM % 3 + 2))" hide creator.json
+  PAR_LAG=2 PAR_EVENTS_INIT=0
+  par_trial "${PAR_SEED:-1}/$trial（復旧）"
+}
+
 for ((trial = 1; trial <= ${PAR_TRIALS:-12}; trial++)); do
-  new completed "$(pick_one success failure failure cancelled)"
+  if [ $((RANDOM % 3)) = 0 ]; then
+    par_recovery
+    continue
+  fi
+  PAR_EVENTS_INIT=3
+  new completed "$(pick_one success failure cancelled timed_out)"
   run_json 1000 4 1 completed "$(pick_one success failure cancelled)"
   [ $((RANDOM % 2)) = 0 ] || labeled
   for k in 1 2 3; do
@@ -152,15 +211,35 @@ for ((trial = 1; trial <= ${PAR_TRIALS:-12}; trial++)); do
     esac
   done
   [ $((RANDOM % 5)) != 0 ] || : > "$STUB/drop-label"
-  # 失敗を混ぜる（どの通知の呼び出しが受けるかは順番しだい）
-  for j in 1 2; do
-    op=$(pick_one run-list run-get issues-page issue-get label-get lookup issue-create issue-close issue-update label-create)
-    if [ $((RANDOM % 2)) = 0 ]; then
-      { for q in $(seq 1 $((RANDOM % 4 + 1))); do echo pass; done
-        case $op in issue-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost garbled ;; issue-* | label-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost ;; *) echo 'gh: x (HTTP 502)' ;; esac
+  # 失敗を混ぜる（どの通知の呼び出しが受けるかは順番しだい）。書き込みは応答の喪失を多めにする
+  for j in 1 2 3; do
+    op=$(pick_one run-list run-get issues-page issue-get label-get lookup issue-create issue-create issue-close issue-close issue-update issue-update label-create)
+    if [ $((RANDOM % 3)) != 0 ]; then
+      { q=$((RANDOM % 3)); while [ "$q" -gt 0 ]; do echo pass; q=$((q - 1)); done
+        case $op in
+          issue-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost lost lost403 garbled ;;
+          issue-* | label-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost lost ;;
+          *) echo 'gh: x (HTTP 502)' ;;
+        esac
       } >> "$STUB/fail/$op"
     fi
   done
+  # 一覧の遅れ: 最初の起票の後しばらく、ラベルの一覧か作成者の一覧が起票の前のまま
+  PAR_LAG=$((RANDOM % 3))
+  case $PAR_LAG in
+    1) hook issue-create 1 sh 'cat issues.json > list.json'; hook issues-page $((RANDOM % 8 + 4)) hide list.json ;;
+    2) hook issue-create 1 sh 'cat issues.json > creator.json'; hook lookup $((RANDOM % 4 + 2)) hide creator.json ;;
+  esac
+  # 書き込みと同時に新しい run が完了し、その通知が並行して動く。半分は、その書き込みの応答も失う（応答を受け取れな
+  # かった通知の復旧と、別の通知の書き込みが重なる）
+  if [ $((RANDOM % 2)) = 0 ]; then
+    op=$(pick_one issue-create issue-create issue-update issue-close)
+    k=$((RANDOM % 2 + 1))
+    hook "$op" "$k" sh "bash '$ROOT/par-next.sh' $(pick_one failure failure success cancelled)"
+    if [ $((RANDOM % 2)) = 0 ]; then
+      { [ "$k" = 1 ] || echo pass; echo lost; } > "$STUB/fail/$op"
+    fi
+  fi
   par_trial "${PAR_SEED:-1}/$trial"
 done
 eq "並行: 最後に終わった通知の結果の種類" "$(tr ' ' '\n' <<< "$PAR_RESULTS" | grep -c .)" "${PAR_TRIALS:-12}"

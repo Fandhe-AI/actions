@@ -50,7 +50,7 @@ for variable in $(compgen -e); do
   case "${variable}" in
     PATH | HOME | TMPDIR | https_proxy | LC_ALL | STUB | PWD | OLDPWD | SHLVL | _ | NO_COLOR | LABEL | MARKER | RUN_MARKER | ISSUE) ;;
     GH_TOKEN | GH_REPO | GH_HOST | GH_CONFIG_DIR | GH_PROMPT_DISABLED | GH_NO_UPDATE_NOTIFIER | GH_TELEMETRY) ;;
-    WORKFLOW_ID | WORKFLOW_NAME | BRANCH | REPOSITORY_ID) ;;
+    WORKFLOW_ID | WORKFLOW_NAME | BRANCH | REPOSITORY_ID | LOOKUP_SINCE) ;;
     *) unexpected "余分な環境変数: ${variable}" ;;
   esac
 done
@@ -170,6 +170,7 @@ before() { # 操作名。記録し、競合と失敗を再現する
     elif [ "${line}" = ignored ]; then
       IGNORED=1
     elif [ "${line}" != pass ]; then
+      [ -z "${INST:-}" ] || echo "$1" >> "${STUB}/fails.${INST}"
       # 断られた起票（4xx）だけは、もう一度試してよい
       if [ "$1" = issue-create ] && ! refused_line; then echo x > "${STUB}/create-tried${SFX}"; fi
       # 実物の gh api は失敗時に応答の本文を標準出力に出す
@@ -209,7 +210,7 @@ esac
 [ "${1:-}" = api ] || unexpected "$@"
 shift
 method=GET path="" jq_expr="" paginate=0 state="" labels="" creator="" sort="" direction="" per_page=30 reason="" title="" body="" name="" color=""
-description="" label_arr=""
+description="" label_arr="" page=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -X) method=$2; shift 2 ;;
@@ -224,6 +225,7 @@ while [ "$#" -gt 0 ]; do
         sort=*) sort=${2#sort=} ;;
         direction=*) direction=${2#direction=} ;;
         per_page=*) per_page=${2#per_page=} ;;
+        page=*) page=${2#page=} ;;
         state_reason=*) reason=${2#state_reason=} ;;
         title=*) title=${2#title=} ;;
         body=*) body=${2#body=} ;;
@@ -247,10 +249,12 @@ case "${method} ${path}" in
     ;;
   "GET repos/o/r/issues")
     if [ -n "${creator}" ]; then
-      [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] ||
-        unexpected "creator の一覧"
+      [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] &&
+        [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
       before lookup
-      jq -r "[.[] | select(.user.login == \"github-actions[bot]\")] | sort_by(.number) | reverse | .[:100] | ${jq_expr}" "$(source_of creator.json)"
+      # 作成時刻の無い Issue は古いものとする。新しい順（同じ時刻なら番号の大きい順）の page ページ目
+      jq -r --argjson p "${page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
+        | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
       exit
     fi
     [ "${state}" = open ] && [ "${labels}" = "main-red:${WORKFLOW_ID}" ] && [ "${per_page}" = 100 ] || unexpected "issues state=${state} labels=${labels}"
@@ -312,6 +316,7 @@ case "${method} ${path}" in
     [ ! -e "${STUB}/drop-label" ] || label_arr=""
     jq --arg t "${title}" --arg b "${body}" --arg l "${label_arr}" '. + [{number: ((map(.number) | max // 0) + 1), state: "open",
       title: $t, body: $b, user: {login: "github-actions[bot]", type: "Bot"}, repository_url: "https://api.github.com/repos/o/r",
+      created_at: (now | todate),
       labels: (if $l == "" then [] else [{name: $l}] end)}]' "${STUB}/issues.json" > "${STUB}/issues.tmp"
     save_issues
     lose

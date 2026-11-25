@@ -7,7 +7,7 @@ new completed failure; labeled; echo '[]' > "$STUB/list.json"; echo issue-create
 check "起票が一覧に現れないまま" 0 opened; one_create; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
 new completed failure; labeled; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 > "$STUB/fail/issue-get"
 check "起票が単体取得に 2 回現れない" 0 opened; one_create
-new completed failure; labeled; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 > "$STUB/fail/issue-get"
+new completed failure; labeled; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 > "$STUB/fail/issue-get"
 check "起票が単体取得に現れないまま" 1 ""; one_create
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json; echo "[]" > list.json'; hook lookup 3 hide creator.json
 check "応答を失った起票が、作成者の一覧に遅れて現れる（ラベルの一覧には現れない）" 0 opened; one_create
@@ -114,7 +114,7 @@ check "更新が遅れて反映される" 0 updated; eq "1 回" "$(op_count issu
 new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'
 check "更新が反映されないまま" 1 ""; eq "1 回" "$(op_count issue-update)" 1
 new completed failure; labeled; issue 1; hook issue-get 1 sh 'echo " " > get-1.json'
-check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'Issue の状態を読めない')" 4
+check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'Issue の状態を読めない')" 5
 
 # --- ラベル
 new completed failure; printf 'pass\npass\npass\ngh: Not Found (HTTP 404)\n' > "$STUB/fail/label-get"
