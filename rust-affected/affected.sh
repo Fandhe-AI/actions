@@ -22,12 +22,18 @@
 # 前提（確かめずに信頼するもの）:
 #   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致、差分の
 #     完全さ（改名の両側を含む）、削除された symlink と submodule は changed-paths が判定する（一覧からは分からない）。
-#     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない
+#     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
+#     workspace のルートの package では、target のファイルとディレクトリの外にある symlink と submodule も見ない
+#     （changed-paths は skip-globs に入らない symlink を全体実行にし、submodule の更新は special-file になる）
 #   - PATH・CARGO_HOME・RUSTUP_HOME・RUSTUP_TOOLCHAIN などの環境と、ignore された生成物。PR のコードを実行する
-#     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）
+#     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）。cargo を / で起動するので、
+#     ファイルシステムのルートに書き込める永続 runner では、PR のコードが / に rust-toolchain や .cargo を残せる。
+#     その runner では特に、PR のコードを動かす step より前に使う（前の job が残したものは信頼する環境に含む）
+#   - workspace の Cargo.lock があること（commit していない workspace では毎回 lockfile-invalid になる）
 #   - cargo は / で起動し、リポジトリと祖先の rust-toolchain と .cargo を読ませない。そのため rustup の既定の
-#     toolchain（rustup default か RUSTUP_TOOLCHAIN）が要る。無いとき、それが manifest を読めない版のときは
-#     metadata-failed になる。既定の toolchain が未導入のときの自動導入は RUSTUP_AUTO_INSTALL=0 で止める
+#     toolchain（rustup default か RUSTUP_TOOLCHAIN）が要る。無いとき（rust-toolchain-setup の allow-network-install が
+#     --default-toolchain none で導入した直後など）と、それが manifest を読めない版のときは、毎回 metadata-failed
+#     になる。既定の toolchain が未導入のときの自動導入は RUSTUP_AUTO_INSTALL=0 で止める
 #     （rustup 1.29.3 で確認。この変数を知らない古い rustup は取得しにいくことがある）
 #
 # 対象外（判定しない。利用側が承知して使う）:
@@ -35,9 +41,11 @@
 #   - feature の統合の差。cargo は選んだ crate だけで依存の feature を統合するので、`-p` と `--workspace` では
 #     同じ crate が違う feature の組でビルドされうる。ある member が共有する依存の feature を有効にする構成では、
 #     (1) その feature の下でだけ落ちる別の member のテストが、その member だけの変更では通る（--workspace では落ちる）。
+#     変更した crate を dev 依存で使う member の feature を、範囲に入らない member が有効にする場合も同じで、dev 依存で
+#     使う側のテストが、scope に入っているのに実行されないか別の組で動く（required-features で外れるものを含む）。
 #     (2) その feature に頼って feature を宣言していない member は、--workspace ではビルドできても -p ではできない。
-#     再テスト対象を広げても無くせないので、PR は範囲を絞り main は常に全体実行する運用と、各 member が `-p` 単独で
-#     ビルドできることを前提にする。main の全体実行が無い repo では使わない
+#     再テスト対象を広げるだけではすべては無くせないので、PR は範囲を絞り main は常に全体実行する運用と、各 member が
+#     `-p` 単独でビルドできることを前提にする。main の全体実行が無い repo では使わない
 #   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
 #     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
 #   - [patch] / [replace] / paths などの差し替えは、Cargo.lock に現れる辺だけを見る

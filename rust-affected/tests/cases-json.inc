@@ -275,6 +275,27 @@ lock_add x y z2; lock_add y; lock_add y
 printf '[[patch.unused]]\nname = "a"\nversion = "1.0.0"\n\n[metadata]\nx = "y"\n' >> Cargo.lock
 changed z/x; scoped "Cargo.lock: 使われない patch・版違いの外部の crate・metadata" "-p z" 1/3
 tr -d '\r' < Cargo.lock | awk '{ printf "%s\r\n", $0 }' > l; mv l Cargo.lock; scoped "Cargo.lock: CRLF" "-p z" 1/3
+# 行末: CRLF と LF の混在、CRLF の辺・重複・1 行の dependencies、行の途中と行頭の CR
+crlf() { awk '{ printf "%s\r\n", $0 }' Cargo.lock > l; mv l Cargo.lock; }
+json_repo a:a: b:b: z:z:
+lock_add ext "a 0.1.0"; crlf; lock_add ext2 ext
+edit_json '.packages[1].dependencies = [{name: "ext2", source: "registry+x", kind: null}]'
+changed a/x; scoped "Cargo.lock: CRLF と LF の混在した辺" "-p a -p b" 2/3
+json_repo a:a: b:b: z:z:
+lock_add ext "y 1.0.0 (registry+https://example.invalid/[[package]])" "a 0.1.0"
+edit_json '.packages[1].dependencies = [{name: "ext", source: "registry+x", kind: null}]'
+changed a/x; scoped "Cargo.lock: 行の途中の [[" "-p a -p b" 2/3
+printf 'package]]\nname = "a"\n\n' | cat - Cargo.lock > l; mv l Cargo.lock; scoped "Cargo.lock: 節の外の行" "-p a -p b" 2/3
+lock_case "CRLF の重複" ambiguous-crate-name 'lock_add b; crlf'
+lock_case "CRLF の 1 行の dependencies" lockfile-invalid 'printf "[[package]]\nname = \"x\"\ndependencies = [\"a\"]\n" >> Cargo.lock; crlf'
+lock_case "CR が 2 つの行末" lockfile-invalid 'crlf; crlf'
+lock_case "名前の途中の CR" lockfile-invalid 'sed "s/\"z\"/\"z$(printf "\\r")\"/" Cargo.lock > l; mv l Cargo.lock'
+lock_case "CR だけの改行" lockfile-invalid 'tr "\n" "\r" < Cargo.lock > l; mv l Cargo.lock'
+# 大きい CRLF の Cargo.lock（行ごとに処理しないと数十秒かかる）
+json_repo a:a: 'b:b:n>a' z:z:
+awk 'BEGIN { for (i = 0; i < 1500; i++) { printf "[[package]]\nname = \"x%d\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid/index\"\nchecksum = \"0123456789012345678901234567890123456789012345678901234567890123\"\ndependencies = [\n", i; for (j = 1; j < 6; j++) printf " \"x%d\",\n", (i * 7 + j) % 1500; printf "]\n\n" } }' >> Cargo.lock
+crlf; changed a/x; START=$SECONDS; scoped "Cargo.lock: 大きい CRLF" "-p a -p b" 2/3
+if [ "$((SECONDS - START))" -lt 20 ]; then ok; else ng "大きい CRLF の Cargo.lock に $((SECONDS - START)) 秒かかった"; fi
 # 外部のパッケージを経由して member に戻る辺（[patch]・paths・外の path 依存）
 json_repo a:a: b:b: 'c:c:n>b' d:d: 'e:e:d>d' z:z:
 lock_add ext mid; lock_add mid "a 0.1.0"; lock_add other z2

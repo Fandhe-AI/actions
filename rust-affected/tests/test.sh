@@ -14,6 +14,7 @@ for name in $(compgen -e); do
   case "$name" in GIT_* | CARGO | CARGO_* | RUSTC* | RUSTFLAGS | RUSTDOC* | RUSTUP_TOOLCHAIN | RUSTUP_AUTO_INSTALL | MAX_PERCENT | MANIFEST_PATH) unset "$name" ;; esac
 done
 # 呼び出し元の cargo の設定と、~/.jq・~/.gitconfig が検査に効かないようにする（toolchain は RUSTUP_HOME のものを使う）
+# RUSTUP_HOME が無ければ rustup の既定の場所（HOME/.rustup）にあり、既定の toolchain が入っている前提。rustup でない cargo では使われない
 export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 mkdir -p "$ROOT/home" "$ROOT/cargo-home" || exit 2
 export HOME=$ROOT/home CARGO_HOME=$ROOT/cargo-home

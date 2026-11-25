@@ -63,10 +63,11 @@ def member:
       sources: [.targets[].src_path]
     };
 
-# Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（1 行 1 件）だけを受け付ける
+# Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（1 行 1 件）だけを受け付ける。
+# 行末の CR は行ごとに外す（gsub は大きい Cargo.lock で極端に遅い）
 def locked_packages:
-  ("\n" + gsub("\r\n"; "\n")) | split("\n[[")[1:]
-  | [.[] | split("\n") | select(.[0] == "package]]")
+  ("\n" + .) | split("\n[[")[1:]
+  | [.[] | split("\n") | map(rtrimstr("\r")) | select(.[0] == "package]]")
       | [.[] | select(startswith("name = ")) | .[8:] | rtrimstr("\"")] as $names
       | [.[] | select(startswith(" \"")) | .[2:] | split("\"")[0] | split(" ")[0]] as $deps
       | need_lock(($names | length) == 1 and ($names[0] | is_text))
@@ -117,8 +118,9 @@ def graph:
     ] as $edges
 
   # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
-  # package の dir の外（別の member の中を含む）にある target と、package の中の symlink と submodule
-  # （$links）の先は、dir の対応づけでは変更が分からない。これらを持つ member は常に再テストする
+  # package の dir の外（別の member の中を含む）にある target と、member が持つパス（owner。
+  # ルートの package では自分の target のファイルとディレクトリの中だけ）にある symlink と submodule（$links）の先は、
+  # dir の対応づけでは変更が分からない。これらを持つ member は常に再テストする
   | [$edges[] | select(.outside and .kind == "hard") | .from] as $opaque
   | [$edges[] | select(.outside and .kind == "dev") | .from] as $opaque_dev
   | [
