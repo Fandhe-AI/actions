@@ -35,7 +35,8 @@ esac
 
 # 照合から展開までの間に差し替えられないよう、実行ごとに専用の 700 ディレクトリを作る
 base="${1:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}"
-mkdir -p "${base}"
+mkdir -p -- "${base}"
+base=$(CDPATH= cd -- "${base}" && pwd)
 dest=$(mktemp -d "${base%/}/actionlint-${VERSION}.XXXXXX")
 tarball="${dest}/${asset}"
 

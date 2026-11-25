@@ -8,7 +8,7 @@
 3. `Fandhe-AI/actions/<path>@latest` の形式、参照先の存在と workflow_call の宣言
 4. workflow の job が `./` で参照する workflow の存在と workflow_call の宣言
 
-symlink は運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする。
+symlink は運用ディレクトリの中に閉じる相対リンクだけを許し、それ以外は読む前に失敗にする。
 対象のファイルは read_regular だけが読む。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない。
 
 対象由来の文字列を workflow command として解釈させないよう、診断はすべて
@@ -16,7 +16,7 @@ symlink は運用ディレクトリの中で運用ディレクトリを指すも
 位置づけと運用は docs/manifest-validation.md を参照する。
 
 使い方（通常は validate-repo.sh から呼ぶ）:
-  check-manifests.py --actionlint <path> <検証する checkout>
+  check-manifests.py --actionlint <絶対パス> <検証する checkout>
 """
 import argparse
 import os
@@ -60,9 +60,27 @@ def _raise(exc):
     raise exc
 
 
+def stays_operational(reldir, link):
+    """checkout の場所によらず、リンクが運用ディレクトリの中に閉じるか。
+
+    相対リンクで、`..` は先頭だけに許す（名前の後の `..` は、途中のリンクの先から遡って外へ出られる）。
+    名前の部分が別のリンクを通っても、そのリンクも同じ条件で検査している。
+    """
+    if os.path.isabs(link):
+        return False
+    base = [] if reldir == "." else reldir.split(os.sep)
+    names = [part for part in link.split(os.sep) if part not in ("", ".")]
+    while names and names[0] == "..":
+        if not base:
+            return False
+        base.pop()
+        names.pop(0)
+    target = base + names
+    return ".." not in names and bool(target) and target[0] in OPERATIONAL_DIRS
+
+
 def reject_links(root):
     """symlink を外部ツールや利用側に辿らせない。運用ディレクトリの中の相互リンクだけを許す。"""
-    real_root = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
         reldir = os.path.normpath(os.path.relpath(dirpath, root))
         if reldir == ".":
@@ -74,8 +92,8 @@ def reject_links(root):
             rel = os.path.normpath(os.path.join(reldir, name))
             if rel.split(os.sep)[0] not in OPERATIONAL_DIRS:
                 err(rel, "シンボリックリンクは使えない")
-            elif os.path.relpath(os.path.realpath(full), real_root).split(os.sep)[0] not in OPERATIONAL_DIRS:
-                err(rel, "シンボリックリンクが運用ディレクトリの外を指している")
+            elif not stays_operational(reldir, os.readlink(full)):
+                err(rel, "シンボリックリンクが、運用ディレクトリの中に閉じる相対リンクではない")
 
 
 def find_manifests(root):
@@ -93,6 +111,8 @@ def find_manifests(root):
         for name in sorted(filenames):
             rel = os.path.normpath(os.path.join(reldir, name))
             parts = rel.split(os.sep)
+            if reldir == WORKFLOW_DIR:  # action.yml という名前でも workflow として扱う
+                continue
             if name in MANIFEST_NAMES:
                 actions.append(rel)
             elif (
@@ -135,8 +155,8 @@ def load(root, rel, snapshot):
     try:
         with open(copy, "xb") as f:
             f.write(data)
-    except FileExistsError:  # .github/workflows/action.yml や、写しの側で大文字小文字が衝突する名前
-        err(rel, "action manifest と workflow の両方に当たるか、大文字小文字だけが違う名前がある")
+    except FileExistsError:
+        err(rel, "大文字小文字だけが違う名前がある")
         return None
     try:
         return YAML(typ="safe", pure=True).load(data.decode("utf-8"))
@@ -183,7 +203,7 @@ def iter_refs(doc):
                 yield "action", step["uses"]
 
 
-def check_refs(root, docs):
+def check_refs(root, docs, actions):
     real_root = os.path.realpath(root)
     count = 0
     for rel, doc in docs.items():
@@ -216,7 +236,7 @@ def check_refs(root, docs):
                     err(rel, f"参照先が無い: {use}")
                 elif not declares_workflow_call(docs[target]):
                     err(rel, f"参照先が workflow_call を宣言していない: {use}")
-            elif not any(os.path.normpath(os.path.join(target, n)) in docs for n in MANIFEST_NAMES):
+            elif not any(os.path.normpath(os.path.join(target, n)) in actions for n in MANIFEST_NAMES):
                 err(rel, f"参照先が無い: {use}")
     return count
 
@@ -285,7 +305,7 @@ def validate(root, actionlint, snapshot):
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
-    print(f"@latest 参照: {check_refs(root, docs)} 件", flush=True)
+    print(f"@latest 参照: {check_refs(root, docs, actions)} 件", flush=True)
 
 
 def main():
@@ -293,6 +313,8 @@ def main():
     parser.add_argument("--actionlint", required=True)
     parser.add_argument("candidate")
     args = parser.parse_args()
+    if not os.path.isabs(args.actionlint):  # 別の cwd で起動するので、探索や相対パスに頼らない
+        parser.error("--actionlint は絶対パスで指定する")
 
     # 2 つのパイプの到着順がずれないよう、stderr も stdout へまとめる
     # 対象のファイル名などで出力が失敗し、診断が stop-commands の外へ出ないようにする

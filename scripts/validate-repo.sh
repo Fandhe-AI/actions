@@ -20,7 +20,8 @@ fi
 here=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 target=$(CDPATH= cd -- "$1" && pwd)
 
-temp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+# 外部ツールは別の cwd で起動するので、相対パスの一時ディレクトリも絶対パスにする
+temp_base=$(CDPATH= cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd)
 work=$(mktemp -d "${temp_base%/}/validate-repo.XXXXXX")
 trap 'rm -rf "${work}"' EXIT
 

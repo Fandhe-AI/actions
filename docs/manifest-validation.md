@@ -12,7 +12,7 @@
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
 | workflow の job が `./` で参照する workflow | 同上。存在と `workflow_call` の宣言を確認する |
-| symlink を辿らせないこと | 同上。運用ディレクトリの中で運用ディレクトリを指すものだけを許し、それ以外は読む前に失敗にする |
+| symlink を辿らせないこと | 同上。運用ディレクトリの中に閉じる相対リンク（`..` は先頭だけ）だけを許し、それ以外は読む前に失敗にする |
 | 通常ファイルだけを読むこと | 同上。manifest は開いた後に種類を確かめ、FIFO やデバイスなら読まずに失敗にする。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない |
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
