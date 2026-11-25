@@ -498,7 +498,7 @@ for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "
   'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]'; do
   override_case "Cargo.toml: $line" scoped Cargo.toml "$line"
 done
-for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml .Cargo/CONFIG docs/x/.cargo/config.toml; do
+for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml docs/y/.Cargo/CONFIG docs/x/.cargo/config.toml; do
   override_case "設定 $f" dependency-override "$f" 'paths = ["../x"]'
 done
 override_case "設定の include" dependency-override .cargo/config.toml 'include = "other.toml"'
