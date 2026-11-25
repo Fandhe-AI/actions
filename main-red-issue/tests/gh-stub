@@ -273,7 +273,7 @@ case "${method} ${path}" in
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
     ;;
   "GET repos/o/r/issues")
-    if [ -n "${creator}" ]; then
+    if [ -n "${creator}" ] && [ -z "${labels}" ]; then
       [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] &&
         [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
       need_include 0
@@ -283,15 +283,16 @@ case "${method} ${path}" in
         | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
       exit
     fi
-    [ "${state}/${labels}/${per_page}/${paginate}" = "open/main-red:${WORKFLOW_ID}/100/0" ] && [[ "${page}" =~ ^[1-9][0-9]*$ ]] ||
-      unexpected "issues state=${state} labels=${labels} page=${page}"
+    [ "${state}/${labels}/${creator}/${per_page}/${paginate}" = "open/main-red:${WORKFLOW_ID}/github-actions[bot]/100/0" ] &&
+      [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "issues state=${state} labels=${labels} creator=${creator} page=${page}"
     need_include 0
     all=""
     [ ! -e "${STUB}/ignore-filter" ] || all=yes
     before issues-page
     [ "${page}" != 1 ] || snap "$(source_of list.json)" list
     jq --arg l "${labels}" --argjson p "$((page - 1))" --argjson n "${per_page}" \
-      --arg all "${all}" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
+      --arg all "${all}" '[.[] | select($all != "" or .state == "open" and .user.login == "github-actions[bot]"
+        and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
        | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "$(source_of list.json)" > "${STUB}/page.json"
     jq -r "${jq_expr}" "${STUB}/page.json"
     ;;

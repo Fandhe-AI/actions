@@ -120,10 +120,17 @@ limit_case 3 failure 1 0 already-open 1 0
 limit_case 3 failure 2 0 already-open 1 1
 limit_case 3 failure 4 0 already-open 1 3
 limit_case 3 failure 5 1 "" 2 3
+# 起票は、ラベルが付かなかったときの close の分を上限に残す（上限 3 なら、3 回目の起票はしない）
+new completed failure; labeled; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
+check "上限の 2 つ手前までなら起票する" 0 opened; eq "2 回" "$(op_count issue-create)" 2
 new completed failure; labeled; printf 'gh: x (HTTP 403)\n%.0s' 1 2 > "$STUB/fail/issue-create"
-check "上限ちょうどの起票" 0 opened; eq "3 回" "$(op_count issue-create)" 3
-new completed failure; labeled; printf 'gh: x (HTTP 403)\n%.0s' 1 2 3 4 > "$STUB/fail/issue-create"
-check "断られた書き込みも上限に数える" 1 ""; eq "3 回" "$(op_count issue-create)" 3; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（3 回）に達した$')" 1
+check "上限の 1 つ手前では起票しない" 1 ""; eq "2 回" "$(op_count issue-create)" 2
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '起票とその後始末の分が残っていない$')" 1
+new completed failure; labeled; : > "$STUB/drop-label"; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
+check "2 回目の起票にラベルが付かなくても、上限の中で close できる" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-create issue-close"
+eq "残さない" "$(open_numbers)" ""
+new completed success; issue 1; printf 'gh: x (HTTP 403)\n%.0s' 1 2 3 4 > "$STUB/fail/issue-close"
+check "断られた書き込みも上限に数える" 1 ""; eq "3 回" "$(op_count issue-close)" 3; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（3 回）に達した$')" 1
 new completed success; issue 1; issue 2; printf 'gh: x (HTTP 502)\npass\ngh: x (HTTP 502)\npass\n' > "$STUB/fail/issue-close"
 check "応答の無い書き込みも上限に数える" 1 ""; eq "3 回" "$(op_count issue-close)" 3; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（3 回）に達した$')" 1
 new completed success; issue 1; issue 2; issue 3; hook issue-close 3 sh 'jq ".[2]" issues.json > get-3.json'; hook run-list 9 hide get-3.json

@@ -24,7 +24,7 @@ bot_issues() { # 番号の始め 件数 作成時刻
   edit ". + [range($1; $1 + $2) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
     labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: \"$3\"}]"
 }
-pages() { grep -F 'creator=' "$STUB/calls" | grep -oE -- '-F page=[0-9]+' | sed 's/^-F //' | tr '\n' ' '; }
+pages() { grep -F 'state=all' "$STUB/calls" | grep -oE -- '-F page=[0-9]+' | sed 's/^-F //' | tr '\n' ' '; }
 # 起票の後に、同じ bot の別の workflow が 150 件作った（この起動の起票は 2 ページ目）
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > list.json'
 hook lookup 1 sh "jq '. + [range(100; 250) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now | todate)}]' issues.json > x; cat x > issues.json"
@@ -59,5 +59,6 @@ CASE="gh api の呼び出し"; LOG=""; RC=-
 eq "一覧の呼び出し" "$(grep -oE 'gh_try api -X GET( --paginate)? "repos/\$\{GH_REPO\}/issues"' "$SUT" | sort | tr '\n' ';')" \
   'gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET "repos/${GH_REPO}/issues";'
 eq "一覧はどちらもページを指定する" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-F "page=${page}"')" 2
+eq "一覧はどちらも作成者で絞る（人が付けたラベルや作った Issue でページが増えない）" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-f "creator=github-actions\[bot\]"')" 2
 eq "--paginate を使わない" "$(grep -c -- '--paginate' "$SUT")" 0
 eq "run の一覧は最新の 1 件だけ" "$(grep -c -- '--limit 1 \\$' "$SUT")" 1

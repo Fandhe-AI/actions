@@ -197,10 +197,11 @@ new completed success; issue 1 '| .user.type = "User"'
 check "login が同じでも Bot でなければ対象外" 0 nothing-to-close; no_write
 new completed success; issue null
 check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '番号を読めない')" 5
-many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる
+many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる（ほかは同じ bot が作った、目印の無い Issue）
   new completed success
-  jq -n "[range(1; 103) | {number: ., repository_url: \"https://api.github.com/repos/o/r\", state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\", labels: [{name: \"main-red:123\"}],
-    user: (if . == 1 then {login: \"github-actions[bot]\", type: \"Bot\"} else {login: \"someone\", type: \"User\"} end)}]" > "$STUB/issues.json" || exit 2
+  jq -n "[range(1; 103) | {number: ., repository_url: \"https://api.github.com/repos/o/r\", state: \"open\", title: \"t\",
+    body: (if . == 1 then \"<!-- main-red-issue:123 -->\" else \"x\" end), labels: [{name: \"main-red:123\"}],
+    user: {login: \"github-actions[bot]\", type: \"Bot\"}}]" > "$STUB/issues.json" || exit 2
 }
 many
 check "2 ページ目も close" 0 closed

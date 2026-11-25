@@ -289,7 +289,7 @@ lookup_created() {
 # 無いもの（ただし単体取得で管理対象でないと確かめ、一覧にも無いままの番号は取得しない）
 observe() {
   local number kind marks entry
-  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE="" FRESH=""
+  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE="" FRESH="" FETCHES=0 LIST_PAGES=0
   resolve_latest || return 1
   # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
   if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then return 0; fi
@@ -327,14 +327,16 @@ observe() {
   fi
 }
 
-# ラベルの一覧を全ページ読み、管理対象の open な番号を LISTED に、「番号/種別/目印」を LISTED_INFO に入れる
+# ラベルの一覧（作成者が bot のものだけ。管理対象の条件と同じ）を全ページ読み、管理対象の open な番号を LISTED に、
+# 「番号/種別/目印」を LISTED_INFO に、読んだページ数を LIST_PAGES に入れる。人が同じラベルを付けた Issue は読まない
 read_list() {
   local page length number kind marks
-  LISTED="" LISTED_INFO=""
+  LISTED="" LISTED_INFO="" LIST_PAGES=0
   for ((page = 1; ; page++)); do
     spend 1
-    gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -F per_page=100 -F "page=${page}" \
-      --jq "${LIST_OWN_JQ}" || return 1
+    LIST_PAGES=${page}
+    gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -f "creator=github-actions[bot]" \
+      -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
     length=${OUT%%$'\n'*}
     if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
       echo "main-red-issue: Issue の一覧を読めない"
@@ -384,6 +386,7 @@ known_kind() {
 fetch_kind() { # 番号
   export ISSUE=$1
   spend 1
+  FETCHES=$((FETCHES + 1))
   if gh_status "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
     IFS=$'\t' read -r FOUND FOUND_BY <<< "${OUT}"
   elif [ "${STATUS}" = "HTTP 410" ]; then
@@ -665,12 +668,32 @@ act() {
   esac
 }
 
+# 書き込みの前に確保する API の呼び出しの数を NEED に入れる。書いた後に、予算の都合で確かめられなくなることが無いように、
+# その書き込みの後に要りうる最大の回数を取る。直前の観測の回数（一覧のページ P・単体取得 F）と、残りの待ちの数 R から、
+#   直前の確認 K = run 3 + 一覧 (P + 1) + ラベルか Issue 2
+#   観測 1 回 O = run 3 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 (F + 1。書き込みの対象)
+#     + ラベル 1 + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
+#   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
+# として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（一覧が 1 ページ・
+# 単体取得が 1 件増え、作成者の一覧は読まない）で (K + 1) + 1 + N × (O - 作成者の一覧 + 1) だけ足す
+reserve() {
+  local check observe lookup=0 grow=0 rounds=2 delay
+  for delay in ${waits}; do rounds=$((rounds + 1)); done
+  case "${ACTION}/${CREATE}" in
+    create/* | */refused) lookup=${LOOKUP_PAGES} ;;
+  esac
+  [ "${ACTION}" != create ] || grow=1
+  check=$((3 + LIST_PAGES + 1 + 2))
+  observe=$((3 + LIST_PAGES + grow + FETCHES + 1 + 1))
+  NEED=$((check + 1 + rounds * (observe + lookup)))
+  if [ "${ACTION}" = create ]; then NEED=$((NEED + check + 1 + 1 + rounds * (observe + 1))); fi
+}
+
 # 終わるのは、観測した状態が目標を満たしたとき（done）と、失敗したときだけ。書き込みは MAX_WRITES 回まで、
 # 進まなかった周（観測できない・待つ・状態が変わった・断られた・応答が無い）の待ちは 3 回までなので、必ず終わる。
 # 書き込みが上限に達した後も観測と判定は行い、書き込みが要るときだけ失敗する
 waits="5 10 20"
 while true; do
-  OBSERVED_FROM=${CALLS}
   if observe; then
     judge
     case "${ACTION}" in
@@ -679,10 +702,14 @@ while true; do
       "wait") ;;
       *)
         [ "${WRITES}" -lt "${MAX_WRITES}" ] || die "書き込みが 1 回の起動の上限（${MAX_WRITES} 回）に達した"
-        # 書き込みは、直前の確認と書き込み（観測の回数 + 3 回以下）と、それを確かめる次の観測（観測の回数）の分が
-        # 予算に残っているときだけ行う
-        if [ $((CALLS + 2 * (CALLS - OBSERVED_FROM) + 3)) -gt "${API_BUDGET}" ]; then
+        reserve
+        echo "main-red-issue: 予算 ${API_BUDGET} 回のうち ${CALLS} 回を使い、この書き込みに ${NEED} 回を確保する"
+        if [ $((CALLS + NEED)) -gt "${API_BUDGET}" ]; then
           die "API の呼び出しの予算（${API_BUDGET} 回）が、次の書き込みとその確認に足りない"
+        fi
+        # 起票は、ラベルが付かなかったときの close の分も、書き込みの上限に残しておく
+        if [ "${ACTION}" = create ] && [ $((WRITES + 2)) -gt "${MAX_WRITES}" ]; then
+          die "書き込みの上限（${MAX_WRITES} 回）に、起票とその後始末の分が残っていない"
         fi
         if act; then continue; fi
         ;;

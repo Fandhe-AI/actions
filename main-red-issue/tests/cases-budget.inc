@@ -5,10 +5,16 @@ managed_issues() { # 番号の始め 件数
   edit "def own(n): {number: n, state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\\n$K_F\\nx\", $BOT, labels: [{name: \"main-red:123\"}]};
     . + [range($1; $1 + $2) | own(.)]"
 }
-others_labeled() { # 番号の始め 件数。同じラベルの付いた、管理対象でない Issue（ラベルの一覧のページを増やす）
+others_labeled() { # 番号の始め 件数 [作成者]。同じラベルの付いた、管理対象でない Issue（既定は同じ bot が作った目印の無いもので、
+  # ラベルの一覧のページを増やす。人が作ったものは一覧に入らない）
+  local user='{login: "github-actions[bot]", type: "Bot"}'
+  [ "${3:-}" != human ] || user='{login: "someone", type: "User"}'
   edit ". + [range($1; $1 + $2) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
-    user: {login: \"someone\", type: \"User\"}, labels: [{name: \"main-red:123\"}]}]"
+    user: $user, labels: [{name: \"main-red:123\"}]}]"
 }
+# 人が同じラベルを多数の Issue に付けても、一覧（作成者が bot のものだけ）のページは増えない
+new completed success; managed_issues 1 3; others_labeled 1000 6000 human
+check "人が付けたラベルは一覧のページを増やさない" 0 closed; eq "一覧は観測ごとに 1 ページ" "$(op_count issues-page)" "$(op_count run-list)"
 within() { # 名前
   eq "$1: 予算以内（$(rest_calls) 回）" "$([ "$(rest_calls)" -le 300 ] && echo yes)" yes
 }
@@ -21,12 +27,13 @@ new completed success; managed_issues 1 20
 check "緑で 20 件（ラベルの一覧 1 ページ）" 0 closed; eq "REST" "$(rest_calls)" 244
 # 緑で 20 件を close する（書き込みの上限ちょうど）。ラベルの一覧は 2 ページ
 new completed success; managed_issues 1 20; others_labeled 1000 150
-check "緑で 20 件と、ラベルの一覧 2 ページ" 0 closed; eq "close" "$(op_count issue-close)" 20; within "20 件"; eq "REST" "$(rest_calls)" 285
+check "緑で 20 件と、ラベルの一覧 2 ページなら、18 件で予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 18
+within "2 ページ"; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '予算（300 回）が、次の書き込みとその確認に足りない')" 1
 new completed success; managed_issues 1 20; others_labeled 1000 250
 check "ラベルの一覧が 3 ページなら、20 件は予算に届いて書き込む前に失敗" 1 ""; within "3 ページ"
 eq "最後の書き込みの後に観測している" "$(grep -E '^(issue-close|run-list|run-get|issues-page|issue-get)$' "$STUB/ops" | tail -n 1 | grep -cv issue-close)" 1
-# さらに待ち 3 回（読み取りの失敗）と、close の反映の遅れ
-new completed success; managed_issues 1 20; others_labeled 1000 150
+# さらに待ち 3 回（読み取りの失敗）と、close の反映の遅れ（ラベルの一覧 1 ページ）
+new completed success; managed_issues 1 20
 printf 'pass\npass\npass\ngh: x (HTTP 502)\ngh: x (HTTP 502)\n' > "$STUB/fail/run-list"; echo 'gh: x (HTTP 502)' > "$STUB/fail/issues-page"
 hook issue-close 20 sh 'jq "[.[] | select(.number == 20)][0]" issues.json > get-20.json'; hook run-list 44 hide get-20.json
 check "20 件・待ち 3 回・反映の遅れ" 0 closed; within "20 件と待ち"
@@ -62,3 +69,105 @@ check "状態行が 200 でも gh が失敗した close" 0 closed; eq "2 回" "$
 # 更新の後、一覧が古い種別を返しても、単体取得で確かめる
 new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'cat issues.json > list.json'
 check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-update)" 1; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
+
+# --- 予算の境界: 書き込みの種類ごとに、書き込みの直前のログ（使った回数 U と確保する回数 m）の m が README の式どおりで、
+# 予算 U + m ちょうどなら書き込み、その後は反映が遅れて待ちを使い切っても予算で止まらず（確かめる観測を最後まで行う）、
+# U + m - 1 なら書き込む前に失敗する
+# 式（直前の観測の一覧 P ページ・単体取得 F 件、残りの待ち R = 3）: K = 3 + (P + 1) + 2、O = 3 + P + (F + 1) + 1
+# （起票は P + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に作成者の一覧 10 を足し、後始末の
+# (K + 1) + 1 + N × (O + 1) を足す
+mkdir -p "$ROOT/boundary" || exit 2
+FULL=$SUT
+need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]
+  local k=$((3 + $1 + 1 + 2)) o=$((3 + $1 + $3 + $2 + 1 + 1)) l=0 n=${5:-5}
+  [ "$3$4" = 00 ] || l=10
+  if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k + 1 + 1 + n * (o + 1))); else echo $((k + 1 + n * (o + l))); fi
+}
+fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、同じ bot の閉じた Issue（作成者の一覧のページを増やす）
+  echo "jq '. + [range($2; $2 + $1) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now + 3600 | todate)}]' issues.json > x; cat x > issues.json"
+}
+setup_label() { new completed failure; }
+setup_create() { new completed failure; labeled; }
+setup_create_lost() { # 応答を失った起票が、作成者の一覧の 10 ページ目にある
+  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh "$(fillers 950 5000)"
+}
+setup_update() { new completed failure; labeled; issue 1 "$unv"; }
+setup_close() { new completed success; issue 1; }
+setup_dup() { new completed failure; labeled; issue 1; issue 2; }
+setup_orphan() { new completed failure; labeled; : > "$STUB/drop-label"; }
+setup_lost_orphan() { setup_create_lost; : > "$STUB/drop-label"; }
+# 書いた後、反映されないまま待ちを使い切る
+lag_label() { setup_label; hook label-create 1 sh 'printf "@404 gh: Not Found (HTTP 404)\n%.0s" 1 2 3 4 5 6 7 8 > fail/label-get'; }
+lag_create() { setup_create; hook issue-create 1 sh 'echo "[]" > list.json; echo "[]" > creator.json'; printf '@404 gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 6 > "$STUB/fail/issue-get"; }
+lag_create_lost() { # 応答を失った起票が見つからないまま、観測のたびに作成者の一覧を 10 ページ読む
+  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh "echo '[]' > list.json; $(fillers 1000 5000)"
+}
+lag_update() { setup_update; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; }
+lag_close() { setup_close; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[0]" issues.json > get-1.json'; }
+lag_dup() { setup_dup; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[1]" issues.json > get-2.json'; }
+at_budget() { # 予算 セットアップ
+  sed "s/^API_BUDGET=300$/API_BUDGET=$1/" "$FULL" > "$ROOT/boundary/main-red-issue.sh" || exit 2
+  SUT=$ROOT/boundary/main-red-issue.sh; $2; run_sut; SUT=$FULL
+}
+reserve_line() { # 何回目の書き込みか。「U m」を出す
+  printf '%s\n' "$LOG" | grep '^main-red-issue: 予算 [0-9]* 回のうち' | sed -n "$1p" |
+    sed 's/.*のうち \([0-9]*\) 回を使い、この書き込みに \([0-9]*\) 回を確保.*/\1 \2/'
+}
+boundary() { # 名前 セットアップ 反映の遅れのセットアップ 期待する書き込み 期待する確保量 [ちょうどのときの作成者の一覧の回数]
+  local u m b
+  CASE="予算の境界: $1"
+  SUT=$FULL; $2; run_sut
+  read -r u m <<< "$(reserve_line 1)"
+  if [ -z "$u" ] || [ -z "$m" ]; then ng "確保量を読めない"; return; fi
+  eq "確保量が式どおり" "$m" "$5"
+  b=$((u + m))
+  at_budget "$b" "$2"
+  eq "予算 $b（ちょうど）で書き込む" "$(writes | cut -d' ' -f1)" "$4"
+  eq "予算 $b で、書いた後の観測が予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
+  eq "予算 $b で、書いた後に観測している" "$(awk '/^(issue-create|issue-close|issue-update|label-create)$/ { w = 1 } w && /^issues-page$/ { print "yes"; exit }' "$STUB/ops")" yes
+  eq "予算 $b で、許されない書き込みが無い" "$(cat "$STUB/violations" 2> /dev/null)" ""
+  [ -z "${6:-}" ] || eq "予算 $b で、作成者の一覧を読み切る" "$(grep -c '^lookup$' "$STUB/ops")" "$6"
+  at_budget "$b" "$3"
+  eq "予算 $b で反映が遅れても、書き込みは 1 回" "$(writes)" "$4"
+  eq "予算 $b で反映が遅れても、待ちを使い切るまで予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
+  eq "予算 $b で反映が遅れたら、確かめられずに失敗する" "$RC/$(printf '%s\n' "$LOG" | grep -c '確かめられなかった')" 1/1
+  eq "予算 $b で反映が遅れたら、待ちを使い切る" "$(tr '\n' ' ' < "$STUB/sleeps" 2> /dev/null)" "5 10 20 "
+  at_budget $((b - 1)) "$2"
+  eq "予算 $((b - 1))（1 足りない）では書き込まない" "$(writes)" ""
+  eq "予算 $((b - 1)) で、理由を出す" "$(printf '%s\n' "$LOG" | grep -c "予算（$((b - 1)) 回）が、次の書き込みとその確認に足りない")" 1
+}
+boundary "ラベルの作成" setup_label lag_label "label-create" "$(need_of 1 0 0 0)"
+boundary "起票" setup_create lag_create "issue-create" "$(need_of 1 0 1 0)"
+boundary "応答を失った起票（作成者の一覧 10 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1 0)" 10
+boundary "更新" setup_update lag_update "issue-update" "$(need_of 1 1 0 0)"
+boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0 0)"
+boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 1 0 0)"
+# 起票の確保量には、応答が失われたときの作成者の一覧と、ラベルが付かなかったときの close とその確認が入っている
+# （起票の確保量ちょうどで、作成者の一覧を 10 ページ読み、後始末の close を確かめるまで行う）
+cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数
+  local u m b
+  CASE="予算の境界: $1"
+  SUT=$FULL; $2; run_sut
+  read -r u m <<< "$(reserve_line 1)"
+  eq "確保量が式どおり" "$m" "$(need_of 1 0 1 0)"
+  b=$((u + m))
+  at_budget "$b" "$2"
+  eq "起票の確保量ちょうど（$b）で、ラベルの付かなかった起票を close する" "$(writes)" "issue-create issue-close"
+  eq "作成者の一覧" "$(grep -c '^lookup$' "$STUB/ops")" "$3"
+  eq "残さない" "$(open_numbers)" ""
+  eq "close を確かめてから終わる" "$(printf '%s\n' "$LOG" | grep -c '起票した Issue にラベルが付かなかった$')" 1
+  eq "予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
+}
+cleanup_at_reserve "起票の後始末" setup_orphan 0
+cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 10 ページ）" setup_lost_orphan 10
+# 起票を断られた後の書き込みは、観測ごとの作成者の一覧の分を確保する（断られた間に他の起動の Issue が未確認の種別で
+# 現れ、更新する）
+refused_then_update() {
+  new completed failure; labeled; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
+  hook issue-create 1 sh "jq '. + [{number: 7, state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\n$K_U\nx\", repository_url: \"https://api.github.com/repos/o/r\", labels: [{name: \"main-red:123\"}], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: \"2000-01-01T00:00:00Z\"}]' issues.json > x; cat x > issues.json"
+}
+CASE="予算の境界: 起票を断られた後の更新"
+SUT=$FULL; refused_then_update; run_sut
+eq "書き込み" "$(writes)" "issue-create issue-update"
+read -r u m <<< "$(reserve_line 2)"
+eq "確保量が式どおり（作成者の一覧を観測ごとに足す。断られた後に待ちを 1 回使い、N = 4）" "$m" "$(need_of 1 1 0 1 4)"
