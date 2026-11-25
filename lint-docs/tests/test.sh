@@ -547,6 +547,9 @@ fake diff "printf 'lint-docs:end\\0:100644 100644 $Z $Z M\\0docs/a.md\\0'; exit 
 fake diff "printf ':100644 100644 $Z $Z M\\0docs/a.md\\0:100644 100644 $Z $Z m\\0docs/b.md\\0'; exit 0"; check "git diff の小文字の status" full diff-failed
 fake ls-tree "printf '100644 blob $Z\\tdocs/a.m'; exit 0"; check "git ls-tree が途中で切れた（通常ファイル）" full diff-failed
 fake ls-tree "printf 'lint-docs:end\\000100644 blob $Z\\ta\\0'; exit 0"; check "git ls-tree のマーカーの後" full diff-failed
+# rev-list が別の commit の親を返しても（第 1 親と第 2 親は正しくても）信用しない
+fake rev-list 'echo "'"$Z"' $("'"$ROOT"'/bin/git" rev-parse HEAD^1) $("'"$ROOT"'/bin/git" rev-parse HEAD^2)"; exit 0'
+check "git rev-list が別の commit を返す" full unverified-diff
 fake ls-tree 'exit 1'; check "git ls-tree の失敗" full diff-failed
 fake ls-tree "printf '120000 blob $Z'; exit 0"; check "git ls-tree が途中で切れた" full diff-failed
 fake ls-tree "printf '120000 blob $Z\\0'; exit 0"; check "git ls-tree の形式" full diff-failed
