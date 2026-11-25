@@ -1,16 +1,96 @@
-# 検証用（#251）。ruleset が PR の版の同名 check を数えないことを確かめる。マージしない。
+# 組織の ruleset が必須にする manifest の検証（位置づけと運用は docs/manifest-validation.md）。
+#
+# ruleset は本ファイルを commit SHA で固定する。検証器はこのジョブを定義した commit
+# （job.workflow_repository / job.workflow_sha）から取り、PR の版は使わない。
+# PR のマージ結果はデータとして読むだけで実行しない。
+# 外部の action とトークンは使わない（public の repo を匿名で取得する）。
+# 検査は本 repo の構成を前提にするので、ruleset の対象は本 repo だけにする。
+#
+# 組織の ruleset の必須 workflow は trigger に pull_request を要するが、ruleset から呼ぶ実行は
+# branches の絞りに関係なく動く。普通の pull_request では動かさないよう、使わない名前に絞る
+# （この絞りは固定の根拠ではない。固定の効力は workflows ルールから来る）。
+# workflows ルールを名前での必須化（required_status_checks）だけに置き換えない（PR の版から
+# 同じ名前の check を出せるため）。
 name: validate-manifests
 
 on:
   pull_request:
+    branches:
+      - required-workflow-only-never-matches
 
 permissions: {}
 
 jobs:
   validate:
     name: validate manifests
+    # 依存の lock は Python 3.12 で作る。image の更新で全 PR が止まらないよう版を固定する
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions: {}
     steps:
-      - run: echo spoof
+      - name: Fetch the pinned validator
+        shell: bash
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          VALIDATOR_REPOSITORY: ${{ job.workflow_repository }}
+          VALIDATOR_SHA: ${{ job.workflow_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
+          [ "${VALIDATOR_REPOSITORY}" = "Fandhe-AI/actions" ] || fail
+          [[ "${VALIDATOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          # 設定の誤りへの保険。固定の根拠は workflows ルールと、有効化手順の validator: の照合
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            { [ "${VALIDATOR_SHA}" != "${MERGE_SHA}" ] && [ "${VALIDATOR_SHA}" != "${PR_HEAD_SHA}" ]; } || fail
+          fi
+          dir="${WORKSPACE}/trusted"
+          git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${VALIDATOR_REPOSITORY}.git" "${VALIDATOR_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${VALIDATOR_SHA}" ] || fail
+          echo "validator: ${VALIDATOR_SHA}"
+
+      - name: Fetch the merge result
+        shell: bash
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          MERGE_SHA: ${{ github.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::検証対象を取得できない"; exit 2; }
+          [[ "${MERGE_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          dir="${WORKSPACE}/target"
+          # git の出力は PR のパス名を含みうるので、ログへ流さない
+          git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+          # PR の .gitattributes の変換で作業ツリーが commit の中身とずれないよう、最も優先される
+          # info/attributes で無効にする
+          mkdir -p "${dir}/.git/info" || fail
+          echo '* -text !eol -ident -filter !working-tree-encoding' > "${dir}/.git/info/attributes" || fail
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${REPOSITORY}.git" "${MERGE_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${MERGE_SHA}" ] || fail
+          echo "target: ${MERGE_SHA}"
+
+      - name: Validate with the pinned validator
+        shell: bash
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          bash "${WORKSPACE}/trusted/scripts/validate-repo.sh" "${WORKSPACE}/target"

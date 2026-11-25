@@ -1,0 +1,16 @@
+# 検証用（#251）。ruleset が PR の版の同名 check を数えないことを確かめる。マージしない。
+name: validate-manifests
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  validate:
+    name: validate manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo spoof
