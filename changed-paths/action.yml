@@ -1,0 +1,38 @@
+name: Changed Paths
+description: PR の変更が skip してよいパスだけかを判定する（判定できないときは実行側に倒す）
+
+inputs:
+  skip-globs:
+    description: '改行区切りの glob。変更ファイルがすべて一致したときだけ run=false にする'
+    required: true
+  always-run-globs:
+    description: '改行区切りの glob。1 件でも一致すれば全体実行にする（skip-globs より優先）'
+    required: false
+    default: ''
+
+outputs:
+  run:
+    description: '`true` / `false`。消費側は必ず `!= ''false''` で判定する'
+    value: ${{ steps.detect.outputs.run }}
+  reason:
+    description: '判定の理由（固定の語彙。ファイル名を含まない）'
+    value: ${{ steps.detect.outputs.reason }}
+  code-files:
+    description: 'reason が non-skip-path のときだけ、skip 対象外のパスの一覧ファイル（RUNNER_TEMP 配下）。それ以外は空'
+    value: ${{ steps.detect.outputs.code-files }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect changed paths
+      id: detect
+      shell: bash
+      env:
+        SKIP_GLOBS: ${{ inputs.skip-globs }}
+        ALWAYS_RUN_GLOBS: ${{ inputs.always-run-globs }}
+        EVENT_NAME: ${{ github.event_name }}
+        EXPECTED_SHA: ${{ github.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/changed-paths.sh"

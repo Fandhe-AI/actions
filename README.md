@@ -11,6 +11,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [rust-toolchain-setup](rust-toolchain-setup/) | self-hosted runner 上で rustup を自己修復し、`rust-toolchain.toml` にツールチェーンを同期する |
 | [post-comment](post-comment/) | Issue または PR にコメントを投稿する |
 | [idempotent-issue](idempotent-issue/) | ラベルを冪等に作成し、同一検索条件の open Issue が存在しない場合のみ Issue を起票する |
+| [changed-paths](changed-paths/) | PR の変更が skip してよいパスだけかを判定する（判定できないときは実行側に倒す） |
 | [project-sync](project-sync/) | Issue/PR の状態変更を GitHub Project (V2) の Status フィールドに自動同期する |
 | [submodule-update](submodule-update/) | git submodule を最新に追従させ、変更があれば PR を自動作成する |
 | [skills-update](skills-update/) | `npx skills` で導入したエージェントスキルを最新に更新し、変更があれば PR を自動作成する |

@@ -1,0 +1,52 @@
+name: changed-paths test
+
+# changed-paths の判定を、実際の git 履歴で作ったリポジトリに対して検査する回帰テスト
+# （changed-paths/tests/test.sh）。run=false は消費側の必須チェック内の処理を省略させるので、
+# 誤って false を返す回帰を ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# Windows の Git Bash はテストの前提（chmod による読み取り失敗の再現など）が成り立たないため、
+# 対象外とする（Windows での動作は PR ごとの実機確認で見る）。
+# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
+# （changed-paths/ に触れない PR では報告されず、必須にするとマージできなくなる）。
+
+on:
+  pull_request:
+    paths:
+      - changed-paths/**
+      - .github/workflows/changed-paths-test.yml
+  push:
+    branches: [main]
+    paths:
+      - changed-paths/**
+      - .github/workflows/changed-paths-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changed-paths-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Run changed-paths tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -s)" in
+            Darwin) sut_bash=/bin/bash ;;
+            *) sut_bash=$(command -v bash) ;;
+          esac
+          bash changed-paths/tests/test.sh "${sut_bash}" changed-paths/changed-paths.sh
