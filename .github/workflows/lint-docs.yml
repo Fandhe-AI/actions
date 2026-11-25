@@ -34,6 +34,8 @@ name: Docs lint (reusable)
 #   `|| true` で握り潰さない（403 等の報告失敗をパスに見せないため）
 # - 外部 action はすべてコミット SHA 固定。lint ツール本体のバージョンも既定値で固定し、
 #   latest を使わない（サプライチェーン対策。必要なら input で上書きする）
+# - changed-only（既定 false）は markdownlint だけに効き、PR では変更したファイルだけを検査する。
+#   判定を確かめられないときは全件を検査する。他の lint はいつも全件を検査する
 # - concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側
 #   wrapper で設定する（README の wrapper 例参照）
 #
@@ -152,6 +154,14 @@ on:
         type: string
         required: false
         default: '**/*.md'
+      changed-only:
+        description: >-
+          true にすると、pull_request では PR で変更したファイルだけを markdownlint で検査する
+          （markdownlint 以外の lint には効かない）。pull_request 以外のイベント、設定ファイルの
+          変更、差分を確かめられないときは全件を検査する
+        type: boolean
+        required: false
+        default: false
       editorconfig-checker-version:
         description: editorconfig-checker 本体の release タグ（例 v3.8.0）
         type: string
@@ -212,6 +222,7 @@ jobs:
         id: depth
         env:
           USE_REVIEWDOG: ${{ inputs.reviewdog }}
+          CHANGED_ONLY: ${{ inputs.changed-only }}
           EVENT_NAME: ${{ github.event_name }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
         shell: bash
@@ -221,6 +232,12 @@ jobs:
           if [ "${USE_REVIEWDOG}" = "true" ] && [ "${EVENT_NAME}" = "pull_request" ] \
             && [[ "${PR_COMMITS}" =~ ^[0-9]+$ ]]; then
             depth=$((PR_COMMITS + 2))
+          fi
+          # changed-only の差分は、マージコミットとその親（base）の比較で取るので 2 段要る。
+          # reviewdog のための深さは下げない
+          if [ "${CHANGED_ONLY}" = "true" ] && [ "${EVENT_NAME}" = "pull_request" ] \
+            && [ "${depth}" -lt 2 ]; then
+            depth=2
           fi
           echo "value=${depth}" >> "${GITHUB_OUTPUT}"
 
@@ -235,9 +252,216 @@ jobs:
           # 手元に揃え、reviewdog 側は REVIEWDOG_SKIP_GIT_FETCH=true で fetch を省く。
           # マージコミット（検査対象）から PR のコミット数 + 2 段遡れば merge-base に届く
           # （merge → PR head → … → PR 最古コミット → merge-base）。それ以外は従来どおり 1
+          # （changed-only: true の PR では 2 以上）
           fetch-depth: ${{ steps.depth.outputs.value }}
 
+      # changed-only: true の PR で、検査するファイルを決める。出力は mode（full / changed / none）と
+      # ignore-file（mode が changed のときだけ）で、ログと出力にファイル名を含めない。
+      # 変更したファイルを引数で渡すと markdownlint-globs が効かなくなるので、実行コマンドの glob は変えず、
+      # 「すべて除外し、変更したファイルだけ除外を解く」ignore を作って --ignore-path で渡す。最後に
+      # .markdownlintignore の内容を続けるので、リポジトリの除外はそのまま優先される。
+      # 確かめられないときは full にする。この step 自体が失敗したときも mode が空になり、全件を検査する
+      - name: Detect changed files
+        id: changed
+        if: inputs.changed-only && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          MARKDOWNLINT_GLOBS: ${{ inputs.markdownlint-globs }}
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # 残った git の環境変数で判定がぶれないようにする（GITHUB_* は対象外）
+          for name in $(compgen -e); do
+            case "${name}" in
+              GIT_*) unset "${name}" ;;
+            esac
+          done
+          export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+
+          finish() { # mode reason [ignore-file]
+            printf 'mode=%s\nignore-file=%s\n' "$1" "${3:-}" >> "${GITHUB_OUTPUT}"
+            printf 'changed-only: mode=%s reason=%s\n' "$1" "$2"
+            exit 0
+          }
+          full() { finish full "$1"; }
+
+          # 結果を変えうるファイル（大文字小文字を区別しない）。markdownlint-cli が読むのはルートの
+          # .markdownlint{.jsonc,.json,.yaml,.yml,rc,ignore} だけだが、名前の前方一致で全階層を対象にする。
+          # .gitattributes は変更していないファイルの取り出し方を、.github は呼び出し側の入力を変えうる
+          readonly CONFIG_RE='(^|/)\.markdownlint|(^|/)\.gitattributes$|^\.gitmodules$|^\.github(/|$)'
+          readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          readonly OID='[0-9a-f]{40,64}'
+          readonly MODES='(000000|100644|100755|120000|160000)'
+          readonly META_RE="^:${MODES} ${MODES} ${OID} ${OID} ([AMDT])\$"
+          readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
+          readonly SYMLINK=120000 GITLINK=160000
+          # ignore の行に書けるパスか。`[` と `\` と末尾の空白は字のままの一致にならず、制御文字（改行など）は
+          # 行を増やせる。`*` と `?` は広く一致するだけだが、同じ扱いにする
+          writable() {
+            case "$1" in
+              *[[:cntrl:]]* | *[][\\*?]* | *' ' | '') return 1 ;;
+            esac
+          }
+          # 1 件の照合に時間がかかりすぎない上限。超えたら全件を検査する
+          readonly MAX_FILES=1000
+          readonly END_MARK='lint-docs:end'
+
+          [ "${EVENT_NAME}" = "pull_request" ] || full not-pull-request
+          if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "${RUNNER_TEMP}" ] || [[ "${RUNNER_TEMP}" == *[[:cntrl:]]* ]]; then
+            full no-temp-dir
+          fi
+
+          # ---- glob（Run markdownlint と同じ分け方） ----
+          # オプションになりうるもの（--config・--rules など）と、リポジトリの外を指しうるものは扱わない。
+          # すべての glob が `.md` で終わるときだけ、名前に .md を含まない変更を対象外にできる
+          glob_count=0
+          md_only=1
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -n "${line}" ] || continue
+            glob_count=$((glob_count + 1))
+            case "${line}" in
+              -* | '!'* | /* | '~'* | *..* | *\\* | *:*) full unsupported-glob ;;
+            esac
+            [[ "${line}" =~ ^[A-Za-z0-9._/*-]+\.md$ ]] || md_only=0
+          done <<< "${MARKDOWNLINT_GLOBS}"
+          [ "${glob_count}" -gt 0 ] || full unsupported-glob
+
+          # ---- 設定ファイル ----
+          # extends は任意のファイルを読み込むので、差分の名前だけでは設定の変更を見分けられない
+          # （エスケープで書かれた extends も見落とさないよう、\u・\x があれば同じ扱いにする）
+          for config in .markdownlintrc .markdownlint.jsonc .markdownlint.json .markdownlint.yaml .markdownlint.yml; do
+            [ -e "${config}" ] || [ -L "${config}" ] || continue
+            if [ ! -f "${config}" ] || [ -L "${config}" ]; then full config-unreadable; fi
+            rc=0
+            grep -qE 'extends|\\[uUx]' -- "${config}" 2> /dev/null || rc=$?
+            case "${rc}" in
+              0) full config-extends ;;
+              1) ;;
+              *) full config-unreadable ;;
+            esac
+          done
+          if [ -e .markdownlintignore ] || [ -L .markdownlintignore ]; then
+            if [ ! -f .markdownlintignore ] || [ -L .markdownlintignore ]; then full config-unreadable; fi
+          fi
+
+          # ---- 差分の基準（pull_request のテストマージコミットとその親だけを信用する） ----
+          [[ "${EXPECTED_SHA}" =~ ${SHA_RE} ]] || full unverified-diff
+          [[ "${PR_HEAD_SHA}" =~ ${SHA_RE} ]] || full unverified-diff
+          cdup=$(git rev-parse --show-cdup 2> /dev/null) || full unverified-diff
+          [ -z "${cdup}" ] || full unverified-diff
+          head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || full unverified-diff
+          [ "${head}" = "${EXPECTED_SHA}" ] || full unverified-diff
+          parents=$(git rev-list --parents -n 1 "${head}" -- 2> /dev/null) || full unverified-diff
+          [[ "${parents}" =~ ${PARENTS_RE} ]] || full unverified-diff
+          base=${BASH_REMATCH[2]}
+          if [ "${BASH_REMATCH[1]}" != "${head}" ] || [ "${BASH_REMATCH[3]}" != "${PR_HEAD_SHA}" ]; then
+            full unverified-diff
+          fi
+
+          work=$(mktemp -d "${RUNNER_TEMP%/}/lint-docs-changed.XXXXXX") || full no-temp-dir
+          ignore_file="${work}/ignore"
+          # 名前に .md を含むか（md_only のときだけ絞り込む。大文字小文字は区別しない）
+          is_candidate() {
+            [ "${md_only}" = 1 ] || return 0
+            case "$1" in
+              *.[mM][dD]*) return 0 ;;
+            esac
+            return 1
+          }
+
+          # ---- 変更したファイル ----
+          git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
+            "${base}" "${head}" -- > "${work}/diff" 2> /dev/null || full diff-failed
+          # read は EOF と読み取りエラーを区別できないので、終端マーカーまで読めたときだけ読み切ったとみなす
+          printf '%s\0' "${END_MARK}" >> "${work}/diff" || full diff-failed
+          files=()
+          ended=0
+          meta=""
+          exec 4< "${work}/diff" || full diff-failed
+          while IFS= read -r -d '' meta; do
+            [ "${ended}" = 0 ] || full diff-failed
+            if [ "${meta}" = "${END_MARK}" ]; then
+              ended=1
+              meta=""
+              continue
+            fi
+            IFS= read -r -d '' path <&4 || full diff-failed
+            [[ "${meta}" =~ ${META_RE} ]] || full diff-failed
+            old_mode=${BASH_REMATCH[1]}
+            new_mode=${BASH_REMATCH[2]}
+            status=${BASH_REMATCH[3]}
+            shopt -s nocasematch
+            if [[ "${path}" =~ ${CONFIG_RE} ]]; then full config-change; fi
+            shopt -u nocasematch
+            [ "${status}" != "T" ] || full type-change
+            for mode in "${old_mode}" "${new_mode}"; do
+              [ "${mode}" != "${SYMLINK}" ] || full symlink-change
+              [ "${mode}" != "${GITLINK}" ] || full gitlink-change
+            done
+            if [ "${status}" != "D" ] && is_candidate "${path}"; then
+              writable "${path}" || full unsafe-path
+              files[${#files[@]}]=${path}
+              [ "${#files[@]}" -le "${MAX_FILES}" ] || full too-many-files
+            fi
+            meta=""
+          done <&4
+          exec 4<&- || full diff-failed
+          [ "${ended}" = 1 ] || full diff-failed
+          [ -z "${meta}" ] || full diff-failed
+
+          # ---- シンボリックリンク ----
+          # markdownlint はリンクを辿るので、リンク先の変更は差分に出ない別のパスでも検査される。
+          # 指し先は解決せず、リンクとその配下をいつも検査対象に残す（多めに検査する側に倒す）
+          git ls-tree -r --full-tree -z "${head}" > "${work}/tree" 2> /dev/null || full diff-failed
+          printf '%s\0' "${END_MARK}" >> "${work}/tree" || full diff-failed
+          links=()
+          candidates=${#files[@]}
+          ended=0
+          entry=""
+          exec 4< "${work}/tree" || full diff-failed
+          while IFS= read -r -d '' entry; do
+            [ "${ended}" = 0 ] || full diff-failed
+            if [ "${entry}" = "${END_MARK}" ]; then
+              ended=1
+              entry=""
+              continue
+            fi
+            if [ "${entry%% *}" = "${SYMLINK}" ]; then
+              [[ "${entry}" == *$'\t'* ]] || full diff-failed
+              path=${entry#*$'\t'}
+              writable "${path}" || full unsafe-path
+              links[${#links[@]}]=${path}
+              [ "${#links[@]}" -le "${MAX_FILES}" ] || full too-many-files
+              if is_candidate "${path}"; then candidates=$((candidates + 1)); fi
+            fi
+            entry=""
+          done <&4
+          exec 4<&- || full diff-failed
+          [ "${ended}" = 1 ] || full diff-failed
+          [ -z "${entry}" ] || full diff-failed
+          # ディレクトリのリンクの先で変わったファイルは、それ自身が差分の対象か .md のリンクとして数えられている
+          [ "${candidates}" -gt 0 ] || finish none no-target
+
+          # ---- ignore ファイル（先頭の `/` でルートからの一致になり、`!`・`#` 始まりの名前も字のまま扱われる） ----
+          {
+            printf '%s\n' '*' '!*/' &&
+              for path in ${files[@]+"${files[@]}"}; do printf '!/%s\n' "${path}" || exit 1; done &&
+              for path in ${links[@]+"${links[@]}"}; do printf '!/%s\n!/%s/**\n' "${path}" "${path}" || exit 1; done
+          } > "${ignore_file}" || full ignore-write-failed
+          # BOM はファイルの先頭でしか読み飛ばされないので、続ける前に外す
+          if [ -f .markdownlintignore ]; then
+            sed $'1s/^\xef\xbb\xbf//' .markdownlintignore >> "${ignore_file}" || full ignore-write-failed
+          fi
+          finish changed "files=${#files[@]}" "${ignore_file}"
+
       - name: Setup Node.js
+        if: steps.changed.outputs.mode != 'none'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ inputs.node-version }}
@@ -245,7 +469,7 @@ jobs:
       # reviewdog バイナリを host に配置するだけの action（コンテナ型ではないため
       # Docker-out-of-Docker 構成の self-hosted runner でも動作する）
       - name: Setup reviewdog
-        if: inputs.reviewdog
+        if: inputs.reviewdog && steps.changed.outputs.mode != 'none'
         uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
         with:
           reviewdog_version: ${{ inputs.reviewdog-version }}
@@ -254,6 +478,9 @@ jobs:
         env:
           MARKDOWNLINT_VERSION: ${{ inputs.markdownlint-version }}
           MARKDOWNLINT_GLOBS: ${{ inputs.markdownlint-globs }}
+          # changed-only: true の PR 以外では空（全件を検査する）
+          CHANGED_MODE: ${{ steps.changed.outputs.mode }}
+          CHANGED_IGNORE_FILE: ${{ steps.changed.outputs.ignore-file }}
           USE_REVIEWDOG: ${{ inputs.reviewdog }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -342,6 +569,12 @@ jobs:
             exit 1
           fi
 
+          # ---- changed-only で対象が無いとき ----
+          if [ "${CHANGED_MODE}" = "none" ]; then
+            echo "changed-only: 検査対象の変更が無いため markdownlint を実行しません"
+            exit 0
+          fi
+
           # ---- markdownlint の導入 ----
           # `npx --yes <pkg>` 方式は取らない: npx は初回実行時にインストール警告
           # （npm warn EBADENGINE 等）を **stderr** へ出すため、markdownlint の診断
@@ -357,7 +590,12 @@ jobs:
           # ---- lint 実行（違反は stderr、非 0 終了） ----
           out="${RUNNER_TEMP}/markdownlint.out"
           set +e
-          "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
+          if [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
+            # 変更したファイルがすべて除外されると使い方が stdout に出る（終了コードは 0）ので捨てる
+            "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
+          else
+            "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
+          fi
           rc=$?
           set -e
 

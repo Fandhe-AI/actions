@@ -100,6 +100,27 @@ jobs:
       reviewdog: ${{ github.event_name == 'pull_request' }}
 ```
 
+### 4. PR では変更した Markdown だけを検査する（`changed-only`）
+
+Markdown が多いリポジトリで PR の markdownlint を短くする。変更していないファイルの違反は PR では
+見つからないので、全件を検査する `push`（または `schedule`）の起動と組み合わせる:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  lint-docs:
+    permissions:
+      contents: read
+    uses: Fandhe-AI/actions/.github/workflows/lint-docs.yml@latest
+    with:
+      changed-only: true
+      commitlint: ${{ github.event_name == 'pull_request' }}
+```
+
 参照は `@latest` のまま使う（`latest` は main へ自動追従する。後述の「参照バージョン」節）。
 
 ## Inputs
@@ -139,6 +160,7 @@ jobs:
 |---|---|---|---|
 | `markdownlint-version` | - | `0.49.1` | markdownlint-cli の固定バージョン |
 | `markdownlint-globs` | - | `**/*.md` | 検査対象の glob（**改行区切りで複数指定可**）。除外は `.markdownlintignore` |
+| `changed-only` | - | `false` | `true` にすると、`pull_request` では PR で変更したファイルだけを **markdownlint** で検査する（他の lint には効かない。後述） |
 | `editorconfig-checker-version` | - | `v3.8.0` | editorconfig-checker 本体の release タグ |
 | `yamllint-version` | - | `1.38.0` | yamllint の固定バージョン |
 | `yamllint-targets` | - | `.` | 検査対象パス（**改行区切りで複数指定可**） |
@@ -204,12 +226,54 @@ gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
   checkout は `persist-credentials: false` で資格情報を残さないため fetch が認証エラーになる。
   そこで `reviewdog: true` の PR では checkout の `fetch-depth` を「PR のコミット数 + 2」にして
   必要なコミットを手元に揃え、reviewdog には `REVIEWDOG_SKIP_GIT_FETCH=true` を渡して fetch を省く
-  （資格情報を後続ステップに渡さない。それ以外のイベント・`reviewdog: false` は従来どおり depth 1）
+  （資格情報を後続ステップに渡さない。それ以外のイベント・`reviewdog: false` は depth 1。
+  `changed-only: true` の PR の markdownlint ジョブだけは 2 以上にする）
 - **linter 自体の実行失敗（設定ファイル不正・引数誤り等）は fail-open させない。**
   markdownlint-cli は「違反検出」も「設定ファイル不正」も同じ終了コード `1` を返すため、
   `reviewdog-fail-level: none` と組み合わせると「何も報告されないまま緑」になりうる。
   本 workflow は非 0 終了かつ解析可能な診断行が 1 件も無い場合をツールの実行失敗と
   みなしてジョブを失敗させる
+
+### changed-only（変更したファイルだけの検査）
+
+- **効くのは markdownlint だけ。** editorconfig-checker と yamllint は、ファイルの選び方（`yaml-files`・
+  各階層の `.editorconfig` など）を変えずに差分へ絞るのが難しく、実行も短いので、いつも全件を検査する。
+  commitlint は元から PR の commit だけを検査する
+- **差分で検査するのは `pull_request` だけ。** `push` / `schedule` / `workflow_dispatch` / `merge_group` /
+  `pull_request_target` などでは、指定しないときと同じコマンドで全件を検査する
+- 差分は、GitHub が作るテストマージコミットと、その第 1 親（base）を比べて取る。リネームは追加として扱い、
+  削除したファイルは検査しない
+- **`markdownlint-globs` と `.markdownlintignore` はそのまま効く。** 変更したファイルを引数では渡さず、
+  同じ glob に「変更したファイル以外を除外する」`--ignore-path` を足す。`.markdownlintignore` の内容は
+  その後ろに続けるので、除外したファイルは変更しても検査しない（`!` で除外を解いたファイルは、変更して
+  いなくても検査する）
+- 対象が 0 件なら markdownlint を導入も実行もせず、ジョブは成功で終わる（reviewdog も呼ばない）。すべての
+  glob が `.md` で終わるときは、名前に `.md` を含まない変更を対象に数えない。対象がすべて glob の範囲外か
+  除外のときは、検査するファイルが無いまま成功で終わる
+- 次のときは**全件を検査する**（ログの `changed-only: mode=full reason=…` に理由が出る）
+
+  | reason | 全件にする条件 |
+  |---|---|
+  | `config-change` | `.markdownlint` で始まる名前のファイルかディレクトリ（全階層）、`.gitattributes`（全階層）、`.gitmodules`、`.github/` の下が変わった（大文字小文字は区別しない） |
+  | `config-extends` | ルートの `.markdownlintrc` か `.markdownlint.{jsonc,json,yaml,yml}` に `extends`（または `\u`・`\x` のエスケープ）がある。参照先の変更を名前では見分けられないため |
+  | `config-unreadable` | それらか `.markdownlintignore` がシンボリックリンク、または読めない |
+  | `unsupported-glob` | `markdownlint-globs` が空か、`-`・`!`・`/`・`~` で始まるか、`..`・`\`・`:` を含む行がある |
+  | `symlink-change` / `gitlink-change` / `type-change` | シンボリックリンク・submodule の参照・ファイルの種別が変わった |
+  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白で終わる |
+  | `too-many-files` | 対象のファイルかシンボリックリンクが 1000 件を超える |
+  | `unverified-diff` / `diff-failed` / `no-temp-dir` / `ignore-write-failed` | 差分の基準を確かめられない、または差分の取得や判定の途中で失敗した |
+
+  判定のステップ自体が失敗したときも全件を検査する
+- 変わっていないシンボリックリンクとその配下は、いつも検査対象に残す（markdownlint はリンクを辿り、
+  指し先の変更はリンクのパスの差分に出ないため）
+- **全件では見つかり、差分では見つからないもの。** markdownlint の組み込みルールは 1 ファイルの中だけを
+  見るので（リンク先のファイルの有無は検査せず、MD051 などの見出しの参照も同じファイルの中だけ）、別の
+  ファイルの変更によって、変えていないファイルに新しい違反が出ることはない。見つからないのは、変えて
+  いないファイルに元からある違反と、PR の差分に出ない変更による違反（本 workflow の既定の版の更新、`vars`
+  などリポジトリのファイル以外から決まる入力、別のリポジトリにある呼び出し元の変更、runner のホームや
+  上位ディレクトリの設定）。`push` や `schedule` の全件の検査で見つける
+- `reviewdog` と併用すると、報告の対象も検査したファイルだけになる。既定の `reviewdog-filter-mode: added` は
+  差分の行だけを報告するので結果は変わらないが、`nofilter` では変えていないファイルの指摘が出なくなる
 
 ### その他
 

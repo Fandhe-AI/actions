@@ -1,0 +1,61 @@
+name: lint-docs test
+
+# lint-docs.yml の changed-only（lint-docs/tests/test.sh）を、workflow から取り出した run と実物の
+# markdownlint-cli（workflow の既定の版）で検査する回帰テスト。ubuntu（bash 5）と macOS（/bin/bash 3.2）で動かす。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
+# （lint-docs に触れない PR では報告されず、必須にするとマージできなくなる）。
+
+on:
+  pull_request:
+    paths:
+      - lint-docs/**
+      - .github/workflows/lint-docs.yml
+      - .github/workflows/lint-docs-test.yml
+  push:
+    branches: [main]
+    paths:
+      - lint-docs/**
+      - .github/workflows/lint-docs.yml
+      - .github/workflows/lint-docs-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-docs-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: lts/*
+
+      - name: Run lint-docs tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -s)" in
+            Darwin) sut_bash=/bin/bash ;;
+            *) sut_bash=$(command -v bash) ;;
+          esac
+          # 検査する版は workflow の既定値から取る（ずれると、利用側で動く版を検査しなくなる）
+          version=$(awk '/^      markdownlint-version:$/ { on = 1 } on && /^        default:/ { print $2; exit }' \
+            .github/workflows/lint-docs.yml)
+          [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install --prefix "${RUNNER_TEMP}/markdownlint-cli" --no-save --no-audit --no-fund \
+            "markdownlint-cli@${version}"
+          bash lint-docs/tests/test.sh "${sut_bash}" .github/workflows/lint-docs.yml "${RUNNER_TEMP}/markdownlint-cli"
