@@ -255,11 +255,13 @@ jobs:
           # （changed-only: true の PR では 2 以上）
           fetch-depth: ${{ steps.depth.outputs.value }}
 
-      # changed-only: true の PR で、検査するファイルを決める。出力は mode（full / changed / none）と
+      # changed-only: true の PR で、検査するファイルを決める。出力は mode（full / changed）と
       # ignore-file（mode が changed のときだけ）で、ログと出力にファイル名を含めない。
       # 変更したファイルを引数で渡すと markdownlint-globs が効かなくなるので、実行コマンドの glob は変えず、
       # 「すべて除外し、変更したファイルだけ除外を解く」ignore を作って --ignore-path で渡す。最後に
-      # .markdownlintignore の内容を続けるので、リポジトリの除外はそのまま優先される。
+      # .markdownlintignore の内容（否定の行が無いもの）を続けるので、リポジトリの除外はそのまま優先される。
+      # 対象が 0 件でも近道はせず、同じコマンドを「すべて除外」の ignore で実行する（設定などの誤りは
+      # Run markdownlint が確かめる）
       # 確かめられないときは full にする。この step 自体が失敗・時間切れになったときも mode が空になり、
       # 全件を検査する（出力は判定の最後に 1 回だけ書く。通常は数秒で終わる）
       - name: Detect changed files
@@ -366,8 +368,19 @@ jobs:
               *) full config-unreadable ;;
             esac
           done
+          # 否定の行（`!`）は、この後に作る「すべて除外」も解いて、変更していないファイルを対象に戻す。
+          # 字のままの `\!` とコメント以外は、`!` の前に空白や BOM など何があっても否定とみなす。NUL は扱わない
           if [ -e .markdownlintignore ] || [ -L .markdownlintignore ]; then
             if [ ! -f .markdownlintignore ] || [ -L .markdownlintignore ]; then full config-unreadable; fi
+            text=$(tr '\000\r' '\001\n' < .markdownlintignore && printf x) || full config-unreadable
+            [[ "${text}" != *$'\001'* ]] || full config-unreadable
+            rc=0
+            grep -aqE '^[^]A-Za-z0-9_./*?#\-]*!' <<< "${text}" || rc=$?
+            case "${rc}" in
+              0) full ignore-negation ;;
+              1) ;;
+              *) full config-unreadable ;;
+            esac
           fi
 
           # ---- 差分の基準（pull_request のテストマージコミットとその親だけを信用する） ----
@@ -412,6 +425,7 @@ jobs:
           files=()
           ended=0
           exec 4< "${work}/diff" || full diff-failed
+          exec 5> "${work}/changed" || full diff-failed
           while IFS= read -r -d '' meta; do
             [ "${ended}" = 0 ] || full diff-failed
             if [ "${meta}" = "${END_MARK}" ]; then
@@ -426,28 +440,36 @@ jobs:
             shopt -s nocasematch
             if [[ "${path}" =~ ${CONFIG_RE} ]]; then full config-change; fi
             shopt -u nocasematch
+            # 制御文字を含む名前は、下の照合（行とタブの区切り）を紛らわせる
+            [[ "${path}" != *[[:cntrl:]]* ]] || full unsafe-path
             unambiguous "${path}" || full ambiguous-name
             [ "${status}" != "T" ] || full type-change
             for mode in "${old_mode}" "${new_mode}"; do
               [ "${mode}" != "${SYMLINK}" ] || full symlink-change
               [ "${mode}" != "${GITLINK}" ] || full gitlink-change
             done
-            if [ "${status}" != "D" ] && is_candidate "${path}"; then
+            [ "${status}" != "D" ] || continue
+            printf '%s\n' "${path}" >&5 || full diff-failed
+            if is_candidate "${path}"; then
               writable "${path}" || full unsafe-path
               files[${#files[@]}]=${path}
               [ "${#files[@]}" -le "${MAX_FILES}" ] || full too-many-files
             fi
           done <&4
           exec 4<&- || full diff-failed
+          exec 5>&- || full diff-failed
           [ "${ended}" = 1 ] || full diff-failed
 
           # ---- シンボリックリンク ----
-          # markdownlint はリンクを辿るので、リンク先の変更は差分に出ない別のパスでも検査される。
-          # 指し先は解決せず、リンクとその配下をいつも検査対象に残す（多めに検査する側に倒す）
-          git ls-tree -r --full-tree -z "${head}" > "${work}/tree" 2> /dev/null || full diff-failed
+          # markdownlint はリンクを辿るので、リンク先の変更は差分に出ない別のパス（リンクのパス）でも検査される。
+          # 指し先を字句的に（別のリンクを経由するものは順に）解決し、変更したファイルを指すか含むリンクのパスを対象に
+          # 足す。リンクを含む指し先、循環、解決できない指し先（絶対パス・リポジトリの外・途中の `..` など）があれば
+          # 全件にする。
+          # 通常ファイルを指さないリンクは、glob が名指ししていれば全件と同じに失敗するよう、リンク自身を対象に残す
+          git ls-tree -r -t --full-tree -z "${head}" > "${work}/tree" 2> /dev/null || full diff-failed
           printf '%s\0' "${END_MARK}" >> "${work}/tree" || full diff-failed
           links=()
-          candidates=${#files[@]}
+          link_oids=()
           ended=0
           exec 4< "${work}/tree" || full diff-failed
           while IFS= read -r -d '' entry; do
@@ -456,7 +478,7 @@ jobs:
               ended=1
               continue
             fi
-            # 改行を含む名前は、下の綴りの照合（行単位）を紛らわせる
+            # 改行を含む名前は、下の照合（行単位）を紛らわせる
             [[ "${entry}" != *$'\n'* ]] || full unsafe-path
             if [ "${entry%% *}" = "${SYMLINK}" ]; then
               [[ "${entry}" == *$'\t'* ]] || full diff-failed
@@ -465,41 +487,153 @@ jobs:
               writable "${path}" || full unsafe-path
               links[${#links[@]}]=${path}
               [ "${#links[@]}" -le "${MAX_FILES}" ] || full too-many-files
-              if is_candidate "${path}"; then candidates=$((candidates + 1)); fi
+              oid=${entry#* * }
+              link_oids[${#link_oids[@]}]=${oid%%$'\t'*}
             fi
           done <&4
           exec 4<&- || full diff-failed
           [ "${ended}" = 1 ] || full diff-failed
-          # ディレクトリのリンクの先で変わったファイルは、それ自身が差分の対象か .md のリンクとして数えられている
-          [ "${candidates}" -gt 0 ] || finish none no-target
+
+          # リンクのパスと、字句的に解決した指し先を 1 行ずつ書く
+          targets=()
+          : > "${work}/links" || full diff-failed
+          for ((i = 0; i < ${#links[@]}; i++)); do
+            path=${links[i]}
+            target=$(git cat-file blob "${link_oids[i]}" 2> /dev/null && printf x) || full diff-failed
+            target=${target%x}
+            # コマンド置換は NUL を落とすので、長さが blob と違う指し先は扱わない
+            size=$(git cat-file -s "${link_oids[i]}" 2> /dev/null) || full diff-failed
+            [ "${size}" = "${#target}" ] || full link-target
+            target=${target%/}
+            case "${target}" in
+              '' | /* | *[[:cntrl:]]*) full link-target ;;
+            esac
+            unambiguous "${target}" || full ambiguous-name
+            parent=""
+            [[ "${path}" != */* ]] || parent=${path%/*}
+            while [ "${target}" = .. ] || [[ "${target}" == ../* ]]; do
+              [ -n "${parent}" ] || full link-target
+              if [[ "${parent}" == */* ]]; then parent=${parent%/*}; else parent=""; fi
+              if [ "${target}" = .. ]; then target=""; else target=${target#../}; fi
+            done
+            case "/${target}/" in
+              */./* | */../* | ?*//*) full link-target ;;
+            esac
+            if [ -n "${parent}" ] && [ -n "${target}" ]; then target="${parent}/${target}"; else target="${parent}${target}"; fi
+            [ -n "${target}" ] || full link-target
+            printf '%s\t%s\n' "${path}" "${target}" >> "${work}/links" || full diff-failed
+            # 通常ファイルを指さないリンク（ディレクトリ・指し先なし）。配下は対象に戻らない
+            if [ ! -f "${path}" ] && is_candidate "${path}"; then targets[${#targets[@]}]=${path}; fi
+          done
+          # 変更したファイルに対応するリンクのパスと、その変更したファイルを 1 行ずつ返す（大文字小文字は区別しない）。
+          # 終了コード 3 は、リンクを含む指し先か、解決しきれない（循環する）指し先
+          rc=0
+          CHANGED_LIST="${work}/changed" awk -F '\t' '
+            { link[NR] = $1; dest[NR] = $2 }
+            END {
+              list = ENVIRON["CHANGED_LIST"]
+              while ((got = (getline line < list)) > 0) { c[++n] = line; low[n] = tolower(line) }
+              if (got < 0) exit 2
+              for (i = 1; i <= NR; i++) {
+                # 指し先の先頭がリンク（リンク自身を含む）なら、その指し先に置き換える
+                r = dest[i]
+                hops = 0
+                do {
+                  for (j = 1; j <= NR; j++) if (index(tolower(r) "/", tolower(link[j]) "/") == 1) break
+                  if (j <= NR) {
+                    r = dest[j] substr(r, length(link[j]) + 1)
+                    if (++hops > 40) exit 3
+                  }
+                } while (j <= NR)
+                real[i] = r
+                for (j = 1; j <= NR; j++) if (index(tolower(link[j]), tolower(r) "/") == 1) exit 3
+              }
+              for (i = 1; i <= NR; i++) {
+                r = tolower(real[i])
+                for (j = 1; j <= n; j++) {
+                  if (low[j] == r) print link[i] "\t" c[j]
+                  else if (index(low[j], r "/") == 1) print link[i] substr(c[j], length(r) + 1) "\t" c[j]
+                }
+              }
+            }' "${work}/links" > "${work}/aliases" || rc=$?
+          case "${rc}" in
+            0) ;;
+            3) full link-chain ;;
+            *) full diff-failed ;;
+          esac
+          sources=()
+          exec 4< "${work}/aliases" || full diff-failed
+          while IFS=$'\t' read -r path source; do
+            is_candidate "${path}" || continue
+            writable "${path}" || full unsafe-path
+            targets[${#targets[@]}]=${path}
+            sources[${#sources[@]}]=${source}
+            [ "${#targets[@]}" -le "${MAX_FILES}" ] || full too-many-files
+          done <&4
+          exec 4<&- || full diff-failed
+
+          # ---- UTF-8 でない名前 ----
+          # Node.js は開けず、全件の検査は変更していないファイルでも失敗する。別の名前と同じ文字列にもなる
+          git ls-tree -r -t --full-tree --name-only -z "${head}" 2> /dev/null | tr '\000' '\n' > "${work}/names" ||
+            full diff-failed
+          sed -e $'s/[\xc2-\xdf][\x80-\xbf]//g' -e $'s/\xe0[\xa0-\xbf][\x80-\xbf]//g' \
+            -e $'s/[\xe1-\xec\xee\xef][\x80-\xbf][\x80-\xbf]//g' -e $'s/\xed[\x80-\x9f][\x80-\xbf]//g' \
+            -e $'s/\xf0[\x90-\xbf][\x80-\xbf][\x80-\xbf]//g' -e $'s/[\xf1-\xf3][\x80-\xbf][\x80-\xbf][\x80-\xbf]//g' \
+            -e $'s/\xf4[\x80-\x8f][\x80-\xbf][\x80-\xbf]//g' "${work}/names" > "${work}/both" || full diff-failed
+          rc=0
+          grep -aq $'[\x80-\xff]' "${work}/both" || rc=$?
+          case "${rc}" in
+            0) full unsafe-path ;;
+            1) ;;
+            *) full diff-failed ;;
+          esac
+
+          # ---- 大文字小文字だけが違う名前 ----
+          # ignore の照合は大文字小文字を区別しないので、変更したファイルの行が、綴りだけ違う変更していない
+          # ファイルにも一致する。対象かその祖先のディレクトリと綴りだけ違う名前が tree にあれば全件にする。
+          # ASCII 以外は、大文字小文字のある文字を含む範囲（CJK・かな・ハングル・U+10000 以上の外）を 1 つの印に
+          # 潰して比べる（迷うものは綴りだけ違うとみなす）
+          fold() {
+            tr '[:upper:]' '[:lower:]' | sed -e $'s/[\xc2-\xdf][\x80-\xbf]/\x01/g' -e $'s/[\xe0-\xe2\xea\xee\xef][\x80-\xbf][\x80-\xbf]/\x01/g'
+          }
+          for path in ${files[@]+"${files[@]}"} ${links[@]+"${links[@]}"} ${sources[@]+"${sources[@]}"}; do
+            printf '%s\n' "${path}"
+            while [[ "${path}" == */* ]]; do
+              path=${path%/*}
+              printf '%s\n' "${path}"
+            done
+          done > "${work}/related" || full diff-failed
+          fold < "${work}/names" | sort | uniq -d > "${work}/twins" || full diff-failed
+          fold < "${work}/related" | sort -u | comm -12 - "${work}/twins" > "${work}/both" || full diff-failed
+          [ ! -s "${work}/both" ] || full case-collision
 
           # ---- ディスク上の綴り ----
           # markdownlint が列挙するのはディスク上の名前なので、commit のパスと 1 バイトでも違えば ignore の行が
           # 一致せず、変更したファイルを見落とす。大文字小文字や Unicode の正規化（NFC / NFD）だけが違う名前を
           # 同じとみなす FS では起こりうるので、すべて同じ綴りで存在することを確かめる
-          for path in ${files[@]+"${files[@]}"} ${links[@]+"${links[@]}"}; do
+          for path in ${files[@]+"${files[@]}"} ${links[@]+"${links[@]}"} ${sources[@]+"${sources[@]}"}; do
             printf './%s\n' "${path}"
-          done > "${work}/want" || full diff-failed
+          done > "${work}/all" || full diff-failed
+          sort -u -- "${work}/all" > "${work}/want" || full diff-failed
           find . -path ./.git -prune -o ! -type d -print > "${work}/found" 2> /dev/null || full diff-failed
-          sort -- "${work}/want" "${work}/found" | uniq -d > "${work}/both" || full diff-failed
-          matched=$(wc -l < "${work}/both") || full diff-failed
-          [ "$((matched))" = "$((${#files[@]} + ${#links[@]}))" ] || full path-mismatch
+          sort -- "${work}/found" | comm -23 "${work}/want" - > "${work}/both" || full diff-failed
+          [ ! -s "${work}/both" ] || full path-mismatch
 
           # ---- ignore ファイル（先頭の `/` でルートからの一致になり、`!`・`#` 始まりの名前も字のまま扱われる） ----
           ignore_file=$(mktemp "${RUNNER_TEMP%/}/lint-docs-ignore.XXXXXX") || full ignore-write-failed
           {
             printf '%s\n' '*' '!*/' &&
-              for path in ${files[@]+"${files[@]}"}; do printf '!/%s\n' "${path}" || exit 1; done &&
-              for path in ${links[@]+"${links[@]}"}; do printf '!/%s\n!/%s/**\n' "${path}" "${path}" || exit 1; done
+              for path in ${files[@]+"${files[@]}"} ${targets[@]+"${targets[@]}"}; do
+                printf '!/%s\n' "${path}" || exit 1
+              done
           } > "${ignore_file}" || full ignore-write-failed
           # BOM はファイルの先頭でしか読み飛ばされないので、続ける前に外す
           if [ -f .markdownlintignore ]; then
             sed $'1s/^\xef\xbb\xbf//' .markdownlintignore >> "${ignore_file}" || full ignore-write-failed
           fi
-          finish changed "files=${#files[@]}" "${ignore_file}"
+          finish changed "files=$((${#files[@]} + ${#targets[@]}))" "${ignore_file}"
 
       - name: Setup Node.js
-        if: steps.changed.outputs.mode != 'none'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ inputs.node-version }}
@@ -607,13 +741,6 @@ jobs:
             exit 1
           fi
 
-          # ---- changed-only で対象が無いとき ----
-          # markdownlint は導入も実行もしない。以降は全件で違反が無いときと同じに進め、reviewdog を使う設定なら
-          # 空の入力で呼ぶ（古いコメントの削除や check の作成を省かない）
-          if [ "${CHANGED_MODE}" = "none" ]; then
-            echo "changed-only: 検査対象の変更が無いため markdownlint を実行しません"
-          fi
-
           # ---- markdownlint の導入 ----
           # `npx --yes <pkg>` 方式は取らない: npx は初回実行時にインストール警告
           # （npm warn EBADENGINE 等）を **stderr** へ出すため、markdownlint の診断
@@ -622,19 +749,39 @@ jobs:
           # グローバル導入（npm install -g）は self-hosted runner で書き込み権限が
           # 無い場合があるため、ジョブ専用の $RUNNER_TEMP 配下へ入れて直接叩く
           npm_prefix="${RUNNER_TEMP}/markdownlint-cli"
-          if [ "${CHANGED_MODE}" != "none" ]; then
-            npm install --prefix "${npm_prefix}" --no-save --no-audit --no-fund \
-              "markdownlint-cli@${MARKDOWNLINT_VERSION}"
-          fi
+          npm install --prefix "${npm_prefix}" --no-save --no-audit --no-fund \
+            "markdownlint-cli@${MARKDOWNLINT_VERSION}"
           markdownlint_bin="${npm_prefix}/node_modules/.bin/markdownlint"
+
+          # ---- changed-only: 設定を読み込めるかの確認 ----
+          # markdownlint は検査するファイルが無いと設定を読まないので、差分の検査だけでは設定の誤りを見落とす。
+          # 設定を使って見本（見出しと段落）を検査し（値の誤りで落ちる設定も見つける）、.markdownlint.* は 1 つずつ構文を
+          # 確かめる（markdownlint は読めない .markdownlint.* を黙って飛ばす）。どれかが失敗したら全件を検査する
+          use_changed=0
+          if [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
+            use_changed=1
+            sample=$'# Sample\n\nText.'
+            rc=0
+            err=$(NODE_NO_WARNINGS=1 "${markdownlint_bin}" --stdin <<< "${sample}" 2>&1 > /dev/null) || rc=$?
+            # 見本の違反（`stdin:` で始まる行だけが出て終了コード 1）は誤りではない
+            if [ "${rc}" -gt 1 ] || { [ "${rc}" -eq 1 ] && grep -qv '^stdin:' <<< "${err}"; }; then
+              use_changed=0
+            fi
+            for config in .markdownlint.jsonc .markdownlint.json .markdownlint.yaml .markdownlint.yml; do
+              if [ -e "${config}" ]; then
+                "${markdownlint_bin}" --stdin -c "${config}" < /dev/null > /dev/null 2>&1 || use_changed=0
+              fi
+            done
+            if [ "${use_changed}" -eq 0 ]; then
+              echo "changed-only: 設定を読み込めることを確かめられないため全件を検査します"
+            fi
+          fi
 
           # ---- lint 実行（違反は stderr、非 0 終了） ----
           out="${RUNNER_TEMP}/markdownlint.out"
           set +e
-          if [ "${CHANGED_MODE}" = "none" ]; then
-            : > "${out}"
-          elif [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
-            # 変更したファイルがすべて除外されると使い方が stdout に出る（終了コードは 0）ので捨てる
+          if [ "${use_changed}" -eq 1 ]; then
+            # 検査するファイルが無いと使い方が stdout に出る（終了コードは 0）ので捨てる
             "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
           else
             "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
