@@ -235,8 +235,7 @@ check() { # 名前 mode reason
   [ "$(wc -l < "$OUT" | tr -d ' ')" = 2 ] || good=0
   if [ "$2" = changed ]; then [ -f "$IGNORE" ] || good=0; else [ -z "$IGNORE" ] || good=0; fi
   # 一時ファイルを残さない（changed のときの ignore ファイルだけが残る）
-  [ "$(find "$TMPD" -type f)" = "$IGNORE" ] || good=0
-  [ "$2" = changed ] || [ -z "$(find "$TMPD" -mindepth 1)" ] || good=0
+  [ "$(find "$TMPD" -mindepth 1)" = "$IGNORE" ] || good=0
   if [ "$good" = 1 ]; then ok; else ng "$name: rc=$RC mode=$MODE ignore=$IGNORE log=$LOG"; fi
   ignored=$IGNORE
   [ "$good" = 1 ] || return 0
@@ -264,6 +263,8 @@ oracle() { # 名前 mode ignore-file
   FULL_SET=$SET
   lint_set "$2" "$3"
   CHECKED=$SET
+  # changed の ignore ファイルは、使い終わったら消える
+  [ "$2" != changed ] || [ ! -e "$3" ] || ng "$1: ignore ファイルが残った"
   git -c core.quotePath=false diff --name-only --no-renames --diff-filter=d "$BASE" "$MERGE" | LC_ALL=C sort -u > "$ROOT/changed.set"
   printf '%s\n' "$FULL_SET" > "$ROOT/full.set"
   printf '%s\n' "$CHECKED" > "$ROOT/checked.set"
@@ -277,6 +278,20 @@ oracle() { # 名前 mode ignore-file
 checked() { # 名前 差分で検査した集合の期待値（実物があるときだけ）
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
   expect "$1" "$CHECKED" "$2"
+}
+# 名前を同一視する FS か（大文字小文字、または正規化・畳み込みで ASCII になる文字）
+mkdir "$ROOT/probe" || exit 2
+echo x > "$ROOT/probe/case"; echo x > "$ROOT/probe/K"
+same() { [ -e "$ROOT/probe/$1" ]; }
+FOLDS=0
+if same CASE || same $'\xe2\x84\xaa'; then FOLDS=1; fi
+# ASCII 以外の名前を差分で検査できるのは、名前を同一視しない FS だけ
+check_name() { # 名前 パス 検査対象の期待値
+  if [ "$FOLDS" = 1 ] && [[ "$2" == *[!\ -~]* ]]; then
+    check "$1" full ambiguous-name
+  else
+    check "$1" changed files=1; checked "$1 の検査対象" "$3"
+  fi
 }
 mkdir -p "$ROOT/npm-real" "$ROOT/npm-stub" || exit 2
 cat > "$ROOT/npm-real/npm" << STUB
@@ -443,18 +458,18 @@ for f in '-x.md' '#x.md' '!x.md' 'a b.md' '$(id).md' '`id`.md' ';x.md' "q'x.md" 
   $'\xc3\xa9\xc3\x9f\xc5\xbf\xc4\xb0\xc4\xb1.md' $'a\xc2\xa0b.md' $'a\xe3\x80\x80.md' $'a\xe2\x80\x8bb.md' $'\xd7\xa9\xd7\x9c.md' \
   $'\xef\xbb\xbfb.md' $'\xe3\x80\x80lead.md' $'a\xe2\x80\xaeb.md'; do
   new_repo; mkdir -p "$(dirname -- "./$f")"; echo '#bad' > "./$f"; commit_merge
-  check "名前: $f" changed files=1; checked "名前の検査対象: $f" "$f"
+  check_name "名前: $f" "$f" "$f"
   case "$LOG$(cat "$OUT")" in *"$f"*) ng "名前がログか出力に出た: $f" ;; *) ok ;; esac
 done
 # U+2028 を含む名前は `**` に一致しない（全件でも検査されない）
 new_repo; f=$'\xe2\x80\xa8a.md'; echo '#bad' > "./$f"; commit_merge
-check "U+2028 の名前" changed files=1; checked "U+2028 の名前は全件でも検査されない" "$(grep -Fx -- "$f" <<< "$FULL_SET")"
+check_name "U+2028 の名前（全件でも検査されない）" "$f" ""
 # 分解形（NFD）の名前。git add は macOS で合成形に直すので、index に直接入れて書き出す
 for f in $'\xe3\x82\xab\xe3\x82\x99\xe3\x82\xa4\xe3\x83\x88\xe3\x82\x99.md' $'\xe3\x82\xab\xe3\x82\x99/e\xcc\x81.md' \
   $'\xe1\x84\x92\xe1\x85\xa1\xe1\x86\xab.md' $'a\xcc\xa7\xcc\x81.md' $'a\xcc\x81\xcc\xa7.md' $'\xe2\x84\xaa.md'; do
   new_repo; git config core.precomposeunicode false
   git update-index --add --cacheinfo "100644,$(echo '#bad' | git hash-object -w --stdin),$f"; commit_merge index
-  check "分解形の名前: $f" changed files=1; checked "分解形の名前の検査対象: $f" "$f"
+  check_name "分解形の名前: $f" "$f" "$f"
 done
 # 綴りだけが違う名前が 1 つのファイルになる FS（macOS など）では、commit のパスとディスクの名前がずれるので全件
 collide() { # 名前 base にあるパス PR で変えるパス
@@ -465,17 +480,59 @@ collide() { # 名前 base にあるパス PR で変えるパス
   # ディスクの名前を base 側の綴りで先に作る
   git checkout-index -f -- "$2" || exit 2
   git update-index --add --cacheinfo "100644,$BLOB,$3"; commit_merge index
-  if [ "$(cat "$ROOT/probe/$4" 2> /dev/null)" = x ]; then
-    check "${1}（区別しない FS）" full path-mismatch
+  if same "$4" && [[ "$3" != *[!\ -~]* ]]; then
+    check "$1（区別しない FS）" full path-mismatch
   else
-    check "${1}（区別する FS）" changed files=1; checked "$1 の検査対象" "$3"
+    check_name "$1" "$3" "$3"
   fi
 }
-mkdir "$ROOT/probe"; echo x > "$ROOT/probe/case"; echo x > "$ROOT/probe/"$'\xe3\x82\xac'; echo x > "$ROOT/probe/k"
+echo x > "$ROOT/probe/"$'\xe3\x82\xac'
 collide "大文字小文字だけ違うディレクトリ" up/x.md UP/y.md CASE
 collide "NFC と NFD のディレクトリ" $'\xe3\x82\xac/x.md' $'\xe3\x82\xab\xe3\x82\x99/y.md' $'\xe3\x82\xab\xe3\x82\x99'
 collide "NFD と NFC のディレクトリ" $'\xe3\x82\xab\xe3\x82\x99/x.md' $'\xe3\x82\xac/y.md' $'\xe3\x82\xab\xe3\x82\x99'
 collide "ケルビン記号と k のディレクトリ" $'\xe2\x84\xaa/x.md' k/y.md $'\xe2\x84\xaa'
+# ASCII 以外の名前が ASCII の設定・glob と同一視される FS（区別する FS では関係しない名前として扱う）
+alias_file() { # パス 内容（index に直接入れて書き出す）
+  git config core.precomposeunicode false
+  git update-index --add --cacheinfo "100644,$(printf '%s\n' "$2" | git hash-object -w --stdin),$1" || exit 2
+}
+other() { # 名前 区別する FS での mode と reason
+  if [ "$FOLDS" = 1 ]; then check "$1" full ambiguous-name; else check "$1" "$2" "$3"; fi
+}
+for f in $'.mar\xe2\x84\xaadownlint.json' $'.markdownlint.j\xc5\xbfon'; do
+  new_repo; git rm -q .markdownlint.json; alias_file "$f" '{"MD018":false,"MD041":false}'; git commit -qm base2; BASE=$(git rev-parse HEAD)
+  git checkout-index -a -f; alias_file "$f" '{"MD041":false}'; commit_merge index
+  if [[ "$f" == .markdownlint* ]]; then check "設定の別名: $f" full config-change; else other "設定の別名: $f" none no-target; fi
+  new_repo; git rm -q .markdownlint.json; alias_file "$f" '{"MD018":false}'; git commit -qm base2; BASE=$(git rev-parse HEAD)
+  git checkout-index -a -f; git update-index --force-remove "$f"; commit_merge index
+  if [[ "$f" == .markdownlint* ]]; then check "設定の別名の削除: $f" full config-change; else other "設定の別名の削除: $f" none no-target; fi
+done
+for pair in $'docs/s.md docs/\xc5\xbf.md' $'docs/ss.md docs/\xc3\x9f.md' $'docs/fi.md docs/\xef\xac\x81.md' $'\x6b/*.md \xe2\x84\xaa/x.md'; do
+  new_repo; GLOBS=${pair%% *}; alias_file "${pair#* }" '#bad'; commit_merge index
+  check_name "glob の別名: $pair" "${pair#* }" ""
+done
+new_repo; alias_file $'src/\xe8\xaa\xac.rs' x; commit_merge index; other "md でない ASCII 以外の名前" none no-target
+new_repo; BLOB=$(printf 'docs/b.md' | git hash-object -w --stdin); git update-index --add --cacheinfo "120000,$BLOB,"$'s\xe2\x84\xaa.md'
+git commit -qm link; BASE=$(git rev-parse HEAD); git checkout-index -a -f; alias_file docs/a.md '#changed'; commit_merge index
+other "変えていない ASCII 以外の名前のリンク" changed files=1
+new_repo; alias_file $'docs/\xe8\xaa\xac.md' '#bad'; git commit -qm base2; BASE=$(git rev-parse HEAD); git checkout-index -a -f
+alias_file docs/a.md '#changed'; commit_merge index
+check "変えていない ASCII 以外の名前は差分のまま" changed files=1; checked "変えていない ASCII 以外の名前の検査対象" docs/a.md
+# 名前を同一視する FS の見分け方（.git と、一時ディレクトリに置いた名前）を、区別する FS でも確かめる
+new_repo; alias_file $'docs/\xe8\xaa\xac.md' '#bad'; commit_merge index; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリー" full ambiguous-name
+new_repo; echo '#bad' > 'docs/~a z~.md'; commit_merge; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリーの ASCII の端の文字" changed files=1; checked "ASCII の端の文字の検査対象" 'docs/~a z~.md'
+new_repo; alias_file $'src/\xe8\xaa\xac.rs' x; commit_merge index; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリーの md でない名前" full ambiguous-name
+new_repo; alias_file $'.mar\xe2\x84\xaadownlint.json' x; git commit -qm base2; BASE=$(git rev-parse HEAD)
+git update-index --force-remove $'.mar\xe2\x84\xaadownlint.json'; commit_merge index; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリーの削除" full ambiguous-name
+new_repo; BLOB=$(printf 'docs/b.md' | git hash-object -w --stdin); git update-index --add --cacheinfo "120000,$BLOB,"$'s\xe2\x84\xaa.md'
+git commit -qm link; BASE=$(git rev-parse HEAD); git checkout-index -a -f; alias_file docs/a.md '#changed'; commit_merge index; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリーのリンク" full ambiguous-name
+new_repo; echo x >> docs/a.md; commit_merge; [ -e .GIT ] || mkdir .GIT
+check "大文字小文字を区別しない作業ツリーの ASCII の名前" changed files=1; checked "大文字小文字を区別しない作業ツリーの検査対象" docs/a.md
 new_repo; echo x >> docs/a.md; commit_merge; rm docs/a.md
 check "ディスクに無いファイル" full path-mismatch
 new_repo; ln -s docs/b.md l.md; commit_base; echo x >> docs/a.md; commit_merge; rm l.md
@@ -488,8 +545,18 @@ for f in 'a[1].md' 'a]b.md' 'a*b.md' 'a?b.md' 'a\b.md' $'a\nb.md' $'a\n!*.md' $'
   detect; expect "全件にする名前: $f" "$MODE" full
   expect "出力の行数: $f" "$(wc -l < "$OUT" | tr -d ' ')" 2
 done
-new_repo; GLOBS='docs'; echo x > 'docs/trail.md '; commit_merge
-check "末尾が空白の名前" full unsafe-path
+for tail in ' ' $'\xe3\x80\x80' $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80\x83' $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe2\x80\xa8' $'\xef\xbb\xbf' $'\xc2\x85' $'\xe8\xaa\xac'; do
+  new_repo; GLOBS='docs'; alias_file "docs/trail.md$tail" '#bad'; commit_merge index
+  if [ "$tail" = ' ' ] || [ "$FOLDS" = 0 ]; then want=unsafe-path; else want=ambiguous-name; fi
+  check "末尾の文字: [$tail]" full "$want"
+  new_repo; BLOB=$(printf 'docs' | git hash-object -w --stdin); git update-index --add --cacheinfo "120000,$BLOB,ln$tail"
+  git commit -qm link; BASE=$(git rev-parse HEAD); git checkout-index -a -f; alias_file docs/a.md '#changed'; commit_merge index
+  check "リンクの末尾の文字: [$tail]" full "$want"
+done
+for f in 'docs/a~' 'docs/a!' 'docs/aZ' 'docs/a0'; do
+  new_repo; GLOBS='docs'; echo x > "$f"; commit_merge
+  check "末尾に許す文字: $f" changed files=1
+done
 # 対象にならない名前（.md を含まない）は、扱えない文字があっても結果を変えない
 new_repo; mkdir -p 'app/[id]'; echo x > 'app/[id]/p.ts'; echo x >> docs/a.md; commit_merge
 check "対象外の名前の特殊文字" changed files=1
@@ -566,7 +633,14 @@ check "diff.relative" changed files=1; checked "diff.relative の検査対象" d
 # 置き換えの ref で差分を消せない
 new_repo; echo x >> docs/a.md; commit_merge; git replace "$BASE^{tree}" "$MERGE^{tree}" || exit 2
 check "git replace" changed files=1
+# 親を差し替えた grafts で差分を消せない
+new_repo; echo x >> docs/a.md; commit_merge
+git config advice.graftFileDeprecated false
+mkdir -p .git/info && printf '%s %s %s\n' "$MERGE" "$PR" "$PR" > .git/info/grafts || exit 2
+[ "$(git rev-parse "$MERGE^1" 2> /dev/null)" = "$PR" ] || ng "grafts の前提"
+check "git の grafts" changed files=1
 # 設定を読めない（grep の失敗）、find・sort の失敗
+MKTEMP=$(command -v mktemp) || exit 2
 tool() { # コマンド 本文
   rm -f "$FAKE"/*; printf '#!/bin/sh\n%s\n' "$2" > "$FAKE/$1"; chmod +x "$FAKE/$1"
   new_repo; echo x >> docs/a.md; commit_merge; TEST_PATH=$FAKE:$PATH
@@ -575,6 +649,28 @@ tool grep 'exit 2'; check "grep の失敗" full config-unreadable
 tool find 'exit 1'; check "find の失敗" full diff-failed
 tool sort 'exit 1'; check "sort の失敗" full diff-failed
 tool mktemp 'exit 1'; check "mktemp の失敗" full no-temp-dir
+tool mktemp 'case "$1" in -d) exec "'"$MKTEMP"'" "$@" ;; esac
+exit 1'
+check "ignore ファイルの mktemp の失敗" full ignore-write-failed
+tool mktemp 'd=$("'"$MKTEMP"'" "$@") || exit 1
+mkdir "$d/K" 2> /dev/null
+printf "%s\n" "$d"'
+check "一時ディレクトリに書けない" full no-temp-dir
+# 一時ディレクトリの FS が名前を同一視するとき（K があるときだけケルビン記号の名前が見える）を模す。
+# 実際に同一視する FS では、そのまま見える（リンクを置くと自分自身を指す）
+fold_temp() {
+  if same $'\xe2\x84\xaa'; then
+    new_repo; echo x >> docs/a.md; commit_merge
+    return
+  fi
+  tool mktemp 'd=$("'"$MKTEMP"'" "$@") || exit 1
+case "$1" in -d) ln -s K "$d/'$'\xe2\x84\xaa''" ;; esac
+printf "%s\n" "$d"'
+}
+fold_temp; check "名前を同一視する一時ディレクトリの ASCII の名前" changed files=1
+fold_temp; new_repo; alias_file $'docs/\xe8\xaa\xac.md' '#bad'; commit_merge index
+same $'\xe2\x84\xaa' || TEST_PATH=$FAKE:$PATH
+check "名前を同一視する一時ディレクトリ" full ambiguous-name
 tool sed 'exit 1'; check "sed の失敗" full ignore-write-failed
 TEST_PATH=$PATH
 # 時間切れ（途中で止められた）なら出力は空のままで、Run step は全件になる
@@ -626,8 +722,20 @@ command_of changed ""; expect "ignore が空なら全件" "$(cat "$REC")" "$BEFO
 command_of changed "$ROOT/ig"; expect "changed のコマンド" "$(cat "$REC")" "$NPM_LINE
 markdownlint [--ignore-path=$ROOT/ig] [**/*.md] [docs/*.md]"
 expect "changed の終了コード" "$RC" 1
+if [ ! -e "$ROOT/ig" ]; then ok; else ng "使い終わった ignore ファイルが残った"; fi
 case "$LOG" in *stdout-line*) ng "changed で stdout を捨てていない" ;; *'a.md:1 error MD000'*) ok ;; *) ng "changed の診断が出ない: $LOG" ;; esac
-LD_STUB_RC=0 command_of changed "$ROOT/ig"; expect "changed で違反なし" "$RC" 0
+: > "$ROOT/ig"; LD_STUB_RC=0 command_of changed "$ROOT/ig"; expect "changed で違反なし" "$RC" 0
+if [ ! -e "$ROOT/ig" ]; then ok; else ng "違反なしで ignore ファイルが残った"; fi
+# 消せなくても結果と出力は変わらない。changed 以外では消さない
+: > "$ROOT/ig"; printf '#!/bin/sh\necho rm-failed >&2\nexit 1\n' > "$ROOT/npm-stub/rm"; chmod +x "$ROOT/npm-stub/rm"
+for stub_rc in 0 1; do
+  LD_STUB_RC=$stub_rc command_of changed "$ROOT/ig"; expect "ignore ファイルを消せない" "$RC" "$stub_rc"
+  case "$LOG" in *rm-failed*) ng "rm の失敗がログに出た" ;; *) ok ;; esac
+done
+rm -f "$ROOT/npm-stub/rm"
+for mode in '' full none unknown; do
+  command_of "$mode" "$ROOT/ig"; if [ -f "$ROOT/ig" ]; then ok; else ng "mode=[$mode] で ignore ファイルを消した"; fi
+done
 command_of none ""; expect "none は何も実行しない" "$(cat "$REC")" ""; expect "none の終了コード" "$RC" 0
 # none でも入力の検証は省略しない
 command_of none "" true push; expect "none でも reviewdog のイベント検証" "$RC" 1

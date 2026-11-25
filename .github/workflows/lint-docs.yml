@@ -284,18 +284,14 @@ jobs:
           done
           export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 
-          # 途中の一覧は残さない。ignore ファイルだけは後の step が読むので、mode が changed のときに残す
-          # （RUNNER_TEMP の中身はジョブの終わりに runner が消す）
+          # 途中の一覧は残さない。ignore ファイルだけは mode が changed のときに残し、Run markdownlint が使った後に消す
           work=""
+          ignore_file=""
           keep=""
           # shellcheck disable=SC2329 # EXIT trap から呼ぶ
           cleanup() {
-            [ -n "${work}" ] || return 0
-            if [ -n "${keep}" ]; then
-              rm -f -- "${work}/diff" "${work}/tree" "${work}/want" "${work}/found" "${work}/both" 2> /dev/null || true
-            else
-              rm -rf -- "${work}" 2> /dev/null || true
-            fi
+            [ -z "${work}" ] || rm -rf -- "${work}" 2> /dev/null || true
+            [ -z "${ignore_file}" ] || [ -n "${keep}" ] || rm -f -- "${ignore_file}" 2> /dev/null || true
           }
           trap cleanup EXIT
 
@@ -318,10 +314,11 @@ jobs:
           readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
           readonly SYMLINK=120000 GITLINK=160000
           # ignore の行に書けるパスか。`[` と `\` と末尾の空白は字のままの一致にならず、制御文字（改行など）は
-          # 行を増やせる。`*` と `?` は広く一致するだけだが、同じ扱いにする
+          # 行を増やせる。`*` と `?` は広く一致するだけだが、同じ扱いにする。末尾は Unicode の空白も落とされうる
+          # ので、空白以外の ASCII の印字可能文字（0x21〜0x7e）だけを許す
           writable() {
             case "$1" in
-              *[[:cntrl:]]* | *[][\\*?]* | *' ' | '') return 1 ;;
+              *[[:cntrl:]]* | *[][\\*?]* | *[!!-~] | '') return 1 ;;
             esac
           }
           # 1 件の照合に時間がかかりすぎない上限。超えたら全件を検査する
@@ -388,7 +385,14 @@ jobs:
           fi
 
           work=$(mktemp -d "${RUNNER_TEMP%/}/lint-docs-changed.XXXXXX") || full no-temp-dir
-          ignore_file="${work}/ignore"
+          # ASCII 以外の名前が ASCII の名前と同一視されうる FS か（ケルビン記号と K、長い s と s、合字など）。
+          # 同一視されると、名前の照合だけでは glob や設定ファイルとの一致を見落とす
+          : > "${work}/K" || full no-temp-dir
+          folds=0
+          if [ -e .GIT ] || [ -e "${work}/"$'\xe2\x84\xaa' ]; then folds=1; fi
+          unambiguous() {
+            [ "${folds}" = 0 ] || [[ "$1" != *[!\ -~]* ]]
+          }
           # 名前に .md を含むか（md_only のときだけ絞り込む。大文字小文字は区別しない）
           is_candidate() {
             [ "${md_only}" = 1 ] || return 0
@@ -422,6 +426,7 @@ jobs:
             shopt -s nocasematch
             if [[ "${path}" =~ ${CONFIG_RE} ]]; then full config-change; fi
             shopt -u nocasematch
+            unambiguous "${path}" || full ambiguous-name
             [ "${status}" != "T" ] || full type-change
             for mode in "${old_mode}" "${new_mode}"; do
               [ "${mode}" != "${SYMLINK}" ] || full symlink-change
@@ -456,6 +461,7 @@ jobs:
             if [ "${entry%% *}" = "${SYMLINK}" ]; then
               [[ "${entry}" == *$'\t'* ]] || full diff-failed
               path=${entry#*$'\t'}
+              unambiguous "${path}" || full ambiguous-name
               writable "${path}" || full unsafe-path
               links[${#links[@]}]=${path}
               [ "${#links[@]}" -le "${MAX_FILES}" ] || full too-many-files
@@ -480,6 +486,7 @@ jobs:
           [ "$((matched))" = "$((${#files[@]} + ${#links[@]}))" ] || full path-mismatch
 
           # ---- ignore ファイル（先頭の `/` でルートからの一致になり、`!`・`#` 始まりの名前も字のまま扱われる） ----
+          ignore_file=$(mktemp "${RUNNER_TEMP%/}/lint-docs-ignore.XXXXXX") || full ignore-write-failed
           {
             printf '%s\n' '*' '!*/' &&
               for path in ${files[@]+"${files[@]}"}; do printf '!/%s\n' "${path}" || exit 1; done &&
@@ -634,6 +641,10 @@ jobs:
           fi
           rc=$?
           set -e
+          # 使い終わった ignore ファイルを消す（消せなくても結果は変えない）
+          if [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
+            rm -f -- "${CHANGED_IGNORE_FILE}" 2> /dev/null || true
+          fi
 
           # ---- 診断は reviewdog の有無にかかわらず必ずログへ出す ----
           # 出力には呼び出し側リポジトリのファイル名が含まれるため、::stop-commands:: で

@@ -185,6 +185,21 @@ gh api repos/reviewdog/action-setup/git/ref/tags/v1.5.0 --jq '.object'
 gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
 ```
 
+## テスト
+
+`changed-only` の判定と markdownlint の実行は `lint-docs/tests/test.sh` で、`lint-docs.yml` から取り出した `run` の
+まま、実際の git 履歴を使った一時リポジトリに対して検査する。`lint-docs/` と `lint-docs.yml` を変更した PR と main
+への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の markdownlint-cli を導入して ubuntu（bash 5）と
+macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
+
+```bash
+npm install --prefix "<導入先>" --no-save --ignore-scripts markdownlint-cli@<markdownlint-version の既定の版>
+bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.yml "<導入先>"
+```
+
+第 3 引数（npm の prefix）を省くと、**実物の markdownlint と照合する検査は skip になる**（最後の行の `skip=` に件数が
+出る）。`markdownlint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
+
 ## 注意事項
 
 ### permissions
@@ -261,24 +276,41 @@ gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
   | `config-unreadable` | それらか `.markdownlintignore` がシンボリックリンクかディレクトリ、または読めない |
   | `unsupported-glob` | `markdownlint-globs` が空か、次の行がある: `-`・`!`・`/`・`~` で始まる、`..`・`\`・`:` を含む、`{`・`,`・`(`・`\|` の直後に `/` がある、ASCII の印字可能文字以外（日本語、全角の空白、タブなど）を含む |
   | `symlink-change` / `gitlink-change` / `type-change` | シンボリックリンク・submodule の参照・ファイルの種別が変わった |
-  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白で終わる。または改行を含む名前のファイルがリポジトリにある |
+  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白以外の ASCII の印字可能文字で終わらない。または改行を含む名前のファイルがリポジトリにある |
   | `path-mismatch` | 対象のファイルかシンボリックリンクが、commit と同じ綴りでディスクに無い（大文字小文字や Unicode の NFC / NFD だけが違う名前を区別しない FS で起こる） |
+  | `ambiguous-name` | 名前を同一視する FS（macOS など）で、変わったパス（削除を含む）かシンボリックリンクのパスに ASCII 以外の文字がある。ケルビン記号と `K`、長い s と `s`、合字のように、ASCII の glob や設定ファイルの名前と同じファイルになりうるため |
   | `too-many-files` | 対象のファイルかシンボリックリンクが 1000 件を超える |
   | `unverified-diff` / `diff-failed` / `no-temp-dir` / `ignore-write-failed` | 差分の基準を確かめられない、または差分の取得や判定の途中で失敗した |
 
   判定のステップ自体が失敗したとき（判定に使う `git` などのコマンドが古くて使えないときを含む。git 2.17 では
-  差分で検査できる）と、3 分で終わらないときも全件を検査する。日本語などの ASCII 以外のファイル名は差分の
-  まま検査する（上の条件に当たるときだけ全件）
-- 判定に使う一時ファイルは判定のステップが消す。`--ignore-path` に渡すファイルだけは後のステップが読むので
-  `RUNNER_TEMP` に残り、ジョブの終わりに runner が消す
+  差分で検査できる）と、3 分で終わらないときも全件を検査する。日本語などの ASCII 以外のファイル名は、
+  Linux の runner（大文字小文字を区別する FS）では差分のまま検査する
+- **判定の時間切れ（3 分）で全件に倒れるのは、`timeout-minutes` が 3 を超えるときだけ。** 3 以下では、判定が
+  終わらないとジョブ自体が先に時間切れになって失敗する
+- **`--ignore-path` の動作を確かめたのは、`markdownlint-version` の既定の版だけ。** 別の版を指定するときは、
+  その版で除外の扱いが同じことを確かめてから使う
+- 判定に使う一時ファイルは判定のステップが、`--ignore-path` に渡すファイルは markdownlint の実行の直後に消す
+  （実行の前に失敗したときだけ `RUNNER_TEMP` に残り、ジョブの終わりに runner が消す）
 - 変わっていないシンボリックリンクとその配下は、いつも検査対象に残す（markdownlint はリンクを辿り、
   指し先の変更はリンクのパスの差分に出ないため）
 - **全件では見つかり、差分では見つからないもの。** markdownlint の組み込みルールは 1 ファイルの中だけを
   見るので（リンク先のファイルの有無は検査せず、MD051 などの見出しの参照も同じファイルの中だけ）、別の
   ファイルの変更によって、変えていないファイルに新しい違反が出ることはない。見つからないのは、変えて
-  いないファイルに元からある違反と、PR の差分に出ない変更による違反（本 workflow の既定の版の更新、`vars`
-  などリポジトリのファイル以外から決まる入力、別のリポジトリにある呼び出し元の変更、runner のホームや
-  上位ディレクトリの設定）。`push` や `schedule` の全件の検査で見つける
+  いないファイルに元からある違反と、設定や入力が**上の「全件にする条件」に当たらない形で**変わって増える違反で
+  ある。次のものから設定や入力が決まる場合は `changed-only` を使わないか、`push` や `schedule` の全件の検査で
+  見つける
+
+  | 変わるもの | 例 |
+  |---|---|
+  | `.github/` の外のファイルから決まる入力 | `markdownlint-globs`・`markdownlint-version`・`node-version` を、前のジョブがリポジトリのファイル（一覧・版・`package.json` など）から読んで `needs.<job>.outputs` で渡す。**そのファイルだけを変える PR は 0 件になりうる** |
+  | リポジトリのファイル以外から決まる入力 | `vars`・`secrets` に由来する値、PR のラベルや本文、ブランチ名、日時、外部 API の応答（同じ PR の再実行でも変わりうる） |
+  | 呼び出し元の workflow が別の場所にある | 別のリポジトリの reusable workflow や、ruleset の required workflow から本 workflow を呼ぶ |
+  | 本 workflow と道具の版 | `@latest` の更新、既定の `markdownlint-version` の更新、`node-version: lts/*` が指す版、版を範囲で指定している markdownlint-cli の依存（markdownlint 本体など） |
+  | runner の環境 | ホーム・`/etc`・作業ディレクトリの上位にある `.markdownlintrc` など、環境変数 `markdownlint_*`、git の設定（`core.autocrlf`・`core.attributesFile`・`filter` など、ファイルの取り出し方を変えるもの） |
+  | PR の後に変わる base | 差分は実行時のテストマージコミットで見る。マージまでに base の設定が変わると、その設定では検査していない（strict の必須チェックか、マージ後の全件の検査で見つける） |
+
+  `markdownlint-globs` に `--config` などのオプションを書く使い方と、`extends` で読む設定は、どのファイルを
+  読むか分からないので常に全件になる
 - `reviewdog` と併用すると、報告の対象も検査したファイルだけになる。`reviewdog-filter-mode: nofilter` では、
   変えていないファイルの指摘が出なくなる。それ以外（既定の `added` など）は PR の差分に絞って報告するので
   ほぼ変わらないが、reviewdog の差分は base との分岐点から取り、本機能の差分は base の先端から取る。**同じ
