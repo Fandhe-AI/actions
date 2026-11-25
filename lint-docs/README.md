@@ -247,23 +247,30 @@ gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
   同じ glob に「変更したファイル以外を除外する」`--ignore-path` を足す。`.markdownlintignore` の内容は
   その後ろに続けるので、除外したファイルは変更しても検査しない（`!` で除外を解いたファイルは、変更して
   いなくても検査する）
-- 対象が 0 件なら markdownlint を導入も実行もせず、ジョブは成功で終わる（reviewdog も呼ばない）。すべての
-  glob が `.md` で終わるときは、名前に `.md` を含まない変更を対象に数えない。対象がすべて glob の範囲外か
-  除外のときは、検査するファイルが無いまま成功で終わる
+- 対象が 0 件なら markdownlint を導入も実行もせず、ジョブは成功で終わる。`reviewdog: true` なら、全件で違反が
+  無いときと同じに reviewdog を空の入力で呼ぶ（古いコメントの削除や check の作成を省かない。reviewdog 自体が
+  失敗すればジョブも失敗する）。すべての glob が英数字と `.`・`_`・`/`・`*`・`-` だけで書かれ `.md` で終わるときは、
+  名前に `.md` を含まない変更を対象に数えない（波括弧や空白を含む glob、ディレクトリの指定では、どの変更も
+  対象に数える）。対象がすべて glob の範囲外か除外のときは、検査するファイルが無いまま成功で終わる
 - 次のときは**全件を検査する**（ログの `changed-only: mode=full reason=…` に理由が出る）
 
   | reason | 全件にする条件 |
   |---|---|
   | `config-change` | `.markdownlint` で始まる名前のファイルかディレクトリ（全階層）、`.gitattributes`（全階層）、`.gitmodules`、`.github/` の下が変わった（大文字小文字は区別しない） |
-  | `config-extends` | ルートの `.markdownlintrc` か `.markdownlint.{jsonc,json,yaml,yml}` に `extends`（または `\u`・`\x` のエスケープ）がある。参照先の変更を名前では見分けられないため |
-  | `config-unreadable` | それらか `.markdownlintignore` がシンボリックリンク、または読めない |
-  | `unsupported-glob` | `markdownlint-globs` が空か、`-`・`!`・`/`・`~` で始まるか、`..`・`\`・`:` を含む行がある |
+  | `config-extends` | ルートの `.markdownlintrc` か `.markdownlint.{jsonc,json,yaml,yml}` に `extends` という文字列か `\`（エスケープや行の継続で `extends` と書ける）がある。参照先の変更を名前では見分けられないため |
+  | `config-unreadable` | それらか `.markdownlintignore` がシンボリックリンクかディレクトリ、または読めない |
+  | `unsupported-glob` | `markdownlint-globs` が空か、次の行がある: `-`・`!`・`/`・`~` で始まる、`..`・`\`・`:` を含む、`{`・`,`・`(`・`\|` の直後に `/` がある、ASCII の印字可能文字以外（日本語、全角の空白、タブなど）を含む |
   | `symlink-change` / `gitlink-change` / `type-change` | シンボリックリンク・submodule の参照・ファイルの種別が変わった |
-  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白で終わる |
+  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白で終わる。または改行を含む名前のファイルがリポジトリにある |
+  | `path-mismatch` | 対象のファイルかシンボリックリンクが、commit と同じ綴りでディスクに無い（大文字小文字や Unicode の NFC / NFD だけが違う名前を区別しない FS で起こる） |
   | `too-many-files` | 対象のファイルかシンボリックリンクが 1000 件を超える |
   | `unverified-diff` / `diff-failed` / `no-temp-dir` / `ignore-write-failed` | 差分の基準を確かめられない、または差分の取得や判定の途中で失敗した |
 
-  判定のステップ自体が失敗したときも全件を検査する
+  判定のステップ自体が失敗したとき（判定に使う `git` などのコマンドが古くて使えないときを含む。git 2.17 では
+  差分で検査できる）と、3 分で終わらないときも全件を検査する。日本語などの ASCII 以外のファイル名は差分の
+  まま検査する（上の条件に当たるときだけ全件）
+- 判定に使う一時ファイルは判定のステップが消す。`--ignore-path` に渡すファイルだけは後のステップが読むので
+  `RUNNER_TEMP` に残り、ジョブの終わりに runner が消す
 - 変わっていないシンボリックリンクとその配下は、いつも検査対象に残す（markdownlint はリンクを辿り、
   指し先の変更はリンクのパスの差分に出ないため）
 - **全件では見つかり、差分では見つからないもの。** markdownlint の組み込みルールは 1 ファイルの中だけを
@@ -272,8 +279,10 @@ gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
   いないファイルに元からある違反と、PR の差分に出ない変更による違反（本 workflow の既定の版の更新、`vars`
   などリポジトリのファイル以外から決まる入力、別のリポジトリにある呼び出し元の変更、runner のホームや
   上位ディレクトリの設定）。`push` や `schedule` の全件の検査で見つける
-- `reviewdog` と併用すると、報告の対象も検査したファイルだけになる。既定の `reviewdog-filter-mode: added` は
-  差分の行だけを報告するので結果は変わらないが、`nofilter` では変えていないファイルの指摘が出なくなる
+- `reviewdog` と併用すると、報告の対象も検査したファイルだけになる。`reviewdog-filter-mode: nofilter` では、
+  変えていないファイルの指摘が出なくなる。それ以外（既定の `added` など）は PR の差分に絞って報告するので
+  ほぼ変わらないが、reviewdog の差分は base との分岐点から取り、本機能の差分は base の先端から取る。**同じ
+  変更が分岐の後に base にも入ったファイル**は本機能では変更と数えないので、全件なら出る指摘が出ない
 
 ### その他
 

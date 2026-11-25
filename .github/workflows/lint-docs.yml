@@ -260,11 +260,13 @@ jobs:
       # 変更したファイルを引数で渡すと markdownlint-globs が効かなくなるので、実行コマンドの glob は変えず、
       # 「すべて除外し、変更したファイルだけ除外を解く」ignore を作って --ignore-path で渡す。最後に
       # .markdownlintignore の内容を続けるので、リポジトリの除外はそのまま優先される。
-      # 確かめられないときは full にする。この step 自体が失敗したときも mode が空になり、全件を検査する
+      # 確かめられないときは full にする。この step 自体が失敗・時間切れになったときも mode が空になり、
+      # 全件を検査する（出力は判定の最後に 1 回だけ書く。通常は数秒で終わる）
       - name: Detect changed files
         id: changed
         if: inputs.changed-only && github.event_name == 'pull_request'
         continue-on-error: true
+        timeout-minutes: 3
         env:
           MARKDOWNLINT_GLOBS: ${{ inputs.markdownlint-globs }}
           EVENT_NAME: ${{ github.event_name }}
@@ -282,7 +284,23 @@ jobs:
           done
           export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 
+          # 途中の一覧は残さない。ignore ファイルだけは後の step が読むので、mode が changed のときに残す
+          # （RUNNER_TEMP の中身はジョブの終わりに runner が消す）
+          work=""
+          keep=""
+          # shellcheck disable=SC2329 # EXIT trap から呼ぶ
+          cleanup() {
+            [ -n "${work}" ] || return 0
+            if [ -n "${keep}" ]; then
+              rm -f -- "${work}/diff" "${work}/tree" "${work}/want" "${work}/found" "${work}/both" 2> /dev/null || true
+            else
+              rm -rf -- "${work}" 2> /dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
           finish() { # mode reason [ignore-file]
+            keep=${3:-}
             printf 'mode=%s\nignore-file=%s\n' "$1" "${3:-}" >> "${GITHUB_OUTPUT}"
             printf 'changed-only: mode=%s reason=%s\n' "$1" "$2"
             exit 0
@@ -309,6 +327,8 @@ jobs:
           # 1 件の照合に時間がかかりすぎない上限。超えたら全件を検査する
           readonly MAX_FILES=1000
           readonly END_MARK='lint-docs:end'
+          # 波括弧などの選択肢の先頭が `/` の glob（絶対パスになりうる）
+          readonly ABSOLUTE_RE='[{,(|]/'
 
           [ "${EVENT_NAME}" = "pull_request" ] || full not-pull-request
           if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "${RUNNER_TEMP}" ] || [[ "${RUNNER_TEMP}" == *[[:cntrl:]]* ]]; then
@@ -317,6 +337,8 @@ jobs:
 
           # ---- glob（Run markdownlint と同じ分け方） ----
           # オプションになりうるもの（--config・--rules など）と、リポジトリの外を指しうるものは扱わない。
+          # ASCII の印字可能文字以外も扱わない（Unicode の空白は locale によって Run markdownlint で削られ、
+          # 結合文字は macOS で別の綴りのパスに一致しうる）。
           # すべての glob が `.md` で終わるときだけ、名前に .md を含まない変更を対象外にできる
           glob_count=0
           md_only=1
@@ -326,20 +348,21 @@ jobs:
             [ -n "${line}" ] || continue
             glob_count=$((glob_count + 1))
             case "${line}" in
-              -* | '!'* | /* | '~'* | *..* | *\\* | *:*) full unsupported-glob ;;
+              -* | '!'* | /* | '~'* | *..* | *\\* | *:* | *[!\ -~]*) full unsupported-glob ;;
             esac
+            [[ ! "${line}" =~ ${ABSOLUTE_RE} ]] || full unsupported-glob
             [[ "${line}" =~ ^[A-Za-z0-9._/*-]+\.md$ ]] || md_only=0
           done <<< "${MARKDOWNLINT_GLOBS}"
           [ "${glob_count}" -gt 0 ] || full unsupported-glob
 
           # ---- 設定ファイル ----
           # extends は任意のファイルを読み込むので、差分の名前だけでは設定の変更を見分けられない
-          # （エスケープで書かれた extends も見落とさないよう、\u・\x があれば同じ扱いにする）
+          # （エスケープや行の継続で書かれた extends も見落とさないよう、`\` があれば同じ扱いにする）
           for config in .markdownlintrc .markdownlint.jsonc .markdownlint.json .markdownlint.yaml .markdownlint.yml; do
             [ -e "${config}" ] || [ -L "${config}" ] || continue
             if [ ! -f "${config}" ] || [ -L "${config}" ]; then full config-unreadable; fi
             rc=0
-            grep -qE 'extends|\\[uUx]' -- "${config}" 2> /dev/null || rc=$?
+            grep -qE 'extends|[\]' -- "${config}" 2> /dev/null || rc=$?
             case "${rc}" in
               0) full config-extends ;;
               1) ;;
@@ -376,19 +399,19 @@ jobs:
           }
 
           # ---- 変更したファイル ----
-          git diff --raw --no-abbrev --no-renames --no-relative --no-ext-diff --ignore-submodules=none -z \
+          # cwd がルートであることは確かめたので、diff.relative の設定は結果を変えない
+          # （--no-relative は git 2.28 より古いと使えないので付けない）
+          git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
             "${base}" "${head}" -- > "${work}/diff" 2> /dev/null || full diff-failed
           # read は EOF と読み取りエラーを区別できないので、終端マーカーまで読めたときだけ読み切ったとみなす
           printf '%s\0' "${END_MARK}" >> "${work}/diff" || full diff-failed
           files=()
           ended=0
-          meta=""
           exec 4< "${work}/diff" || full diff-failed
           while IFS= read -r -d '' meta; do
             [ "${ended}" = 0 ] || full diff-failed
             if [ "${meta}" = "${END_MARK}" ]; then
               ended=1
-              meta=""
               continue
             fi
             IFS= read -r -d '' path <&4 || full diff-failed
@@ -409,11 +432,9 @@ jobs:
               files[${#files[@]}]=${path}
               [ "${#files[@]}" -le "${MAX_FILES}" ] || full too-many-files
             fi
-            meta=""
           done <&4
           exec 4<&- || full diff-failed
           [ "${ended}" = 1 ] || full diff-failed
-          [ -z "${meta}" ] || full diff-failed
 
           # ---- シンボリックリンク ----
           # markdownlint はリンクを辿るので、リンク先の変更は差分に出ない別のパスでも検査される。
@@ -423,15 +444,15 @@ jobs:
           links=()
           candidates=${#files[@]}
           ended=0
-          entry=""
           exec 4< "${work}/tree" || full diff-failed
           while IFS= read -r -d '' entry; do
             [ "${ended}" = 0 ] || full diff-failed
             if [ "${entry}" = "${END_MARK}" ]; then
               ended=1
-              entry=""
               continue
             fi
+            # 改行を含む名前は、下の綴りの照合（行単位）を紛らわせる
+            [[ "${entry}" != *$'\n'* ]] || full unsafe-path
             if [ "${entry%% *}" = "${SYMLINK}" ]; then
               [[ "${entry}" == *$'\t'* ]] || full diff-failed
               path=${entry#*$'\t'}
@@ -440,13 +461,23 @@ jobs:
               [ "${#links[@]}" -le "${MAX_FILES}" ] || full too-many-files
               if is_candidate "${path}"; then candidates=$((candidates + 1)); fi
             fi
-            entry=""
           done <&4
           exec 4<&- || full diff-failed
           [ "${ended}" = 1 ] || full diff-failed
-          [ -z "${entry}" ] || full diff-failed
           # ディレクトリのリンクの先で変わったファイルは、それ自身が差分の対象か .md のリンクとして数えられている
           [ "${candidates}" -gt 0 ] || finish none no-target
+
+          # ---- ディスク上の綴り ----
+          # markdownlint が列挙するのはディスク上の名前なので、commit のパスと 1 バイトでも違えば ignore の行が
+          # 一致せず、変更したファイルを見落とす。大文字小文字や Unicode の正規化（NFC / NFD）だけが違う名前を
+          # 同じとみなす FS では起こりうるので、すべて同じ綴りで存在することを確かめる
+          for path in ${files[@]+"${files[@]}"} ${links[@]+"${links[@]}"}; do
+            printf './%s\n' "${path}"
+          done > "${work}/want" || full diff-failed
+          find . -path ./.git -prune -o ! -type d -print > "${work}/found" 2> /dev/null || full diff-failed
+          sort -- "${work}/want" "${work}/found" | uniq -d > "${work}/both" || full diff-failed
+          matched=$(wc -l < "${work}/both") || full diff-failed
+          [ "$((matched))" = "$((${#files[@]} + ${#links[@]}))" ] || full path-mismatch
 
           # ---- ignore ファイル（先頭の `/` でルートからの一致になり、`!`・`#` 始まりの名前も字のまま扱われる） ----
           {
@@ -469,7 +500,7 @@ jobs:
       # reviewdog バイナリを host に配置するだけの action（コンテナ型ではないため
       # Docker-out-of-Docker 構成の self-hosted runner でも動作する）
       - name: Setup reviewdog
-        if: inputs.reviewdog && steps.changed.outputs.mode != 'none'
+        if: inputs.reviewdog
         uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
         with:
           reviewdog_version: ${{ inputs.reviewdog-version }}
@@ -570,9 +601,10 @@ jobs:
           fi
 
           # ---- changed-only で対象が無いとき ----
+          # markdownlint は導入も実行もしない。以降は全件で違反が無いときと同じに進め、reviewdog を使う設定なら
+          # 空の入力で呼ぶ（古いコメントの削除や check の作成を省かない）
           if [ "${CHANGED_MODE}" = "none" ]; then
             echo "changed-only: 検査対象の変更が無いため markdownlint を実行しません"
-            exit 0
           fi
 
           # ---- markdownlint の導入 ----
@@ -583,14 +615,18 @@ jobs:
           # グローバル導入（npm install -g）は self-hosted runner で書き込み権限が
           # 無い場合があるため、ジョブ専用の $RUNNER_TEMP 配下へ入れて直接叩く
           npm_prefix="${RUNNER_TEMP}/markdownlint-cli"
-          npm install --prefix "${npm_prefix}" --no-save --no-audit --no-fund \
-            "markdownlint-cli@${MARKDOWNLINT_VERSION}"
+          if [ "${CHANGED_MODE}" != "none" ]; then
+            npm install --prefix "${npm_prefix}" --no-save --no-audit --no-fund \
+              "markdownlint-cli@${MARKDOWNLINT_VERSION}"
+          fi
           markdownlint_bin="${npm_prefix}/node_modules/.bin/markdownlint"
 
           # ---- lint 実行（違反は stderr、非 0 終了） ----
           out="${RUNNER_TEMP}/markdownlint.out"
           set +e
-          if [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
+          if [ "${CHANGED_MODE}" = "none" ]; then
+            : > "${out}"
+          elif [ "${CHANGED_MODE}" = "changed" ] && [ -f "${CHANGED_IGNORE_FILE}" ]; then
             # 変更したファイルがすべて除外されると使い方が stdout に出る（終了コードは 0）ので捨てる
             "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
           else

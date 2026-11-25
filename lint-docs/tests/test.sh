@@ -34,6 +34,10 @@ chmod +x "$ROOT/bin/git" || exit 2
 export PATH="$ROOT/bin:$PATH" HOME=$ROOT/home XDG_CONFIG_HOME=$ROOT/xdg
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 
+# 検査対象は LC_ALL=C に固定する。runner の locale に左右されないことを見るため、UTF-8 の locale で起動する
+SUT_LC=$(locale -a 2> /dev/null | grep -i -E '^(C|en_US)\.utf-?8$' | head -n 1)
+SUT_LC=${SUT_LC:-C}
+
 pass=0 fail=0 skip=0 n=0
 ok() { pass=$((pass + 1)); }
 ng() {
@@ -73,11 +77,79 @@ expect() { # 名前 実際 期待
 }
 expect "changed-only の既定値" "$(awk '/^      changed-only:$/ { on = 1 } on && /^        (type|required|default):/ { print $1 $2 } on && /^        default:/ { exit }' "$WORKFLOW" | tr '\n' ' ')" \
   "type:boolean required:false default:false "
-expect "判定は changed-only の PR だけ" "$(extract "Detect changed files" 1 step | grep '^        if:')" \
-  "        if: inputs.changed-only && github.event_name == 'pull_request'"
-expect "判定の失敗は全件" "$(extract "Detect changed files" 1 step | grep -c '^        continue-on-error: true$')" 1
-expect "Setup reviewdog の条件" "$(extract "Setup reviewdog" 1 step | grep '^        if:')" \
-  "        if: inputs.reviewdog && steps.changed.outputs.mode != 'none'"
+# markdownlint ジョブの、run の本文とコメントを除いたすべて（step の順序・id・if・env・with など）を固定する
+wiring() {
+  awk '
+    /^  markdownlint:$/ { on = 1; print; next }
+    on && /^  [A-Za-z]/ { exit }
+    !on || /^ *#/ || /^ *$/ { next }
+    inrun && /^          / { next }
+    { print; inrun = ($0 == "        run: |") }
+  ' "$WORKFLOW"
+}
+expect "markdownlint ジョブの配線" "$(wiring)" "$(cat << 'YAML'
+  markdownlint:
+    name: markdownlint
+    if: inputs.markdownlint
+    runs-on: ${{ inputs.runner-label }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Resolve checkout depth
+        id: depth
+        env:
+          USE_REVIEWDOG: ${{ inputs.reviewdog }}
+          CHANGED_ONLY: ${{ inputs.changed-only }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        shell: bash
+        run: |
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ steps.depth.outputs.value }}
+      - name: Detect changed files
+        id: changed
+        if: inputs.changed-only && github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          MARKDOWNLINT_GLOBS: ${{ inputs.markdownlint-globs }}
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+      - name: Setup Node.js
+        if: steps.changed.outputs.mode != 'none'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Setup reviewdog
+        if: inputs.reviewdog
+        uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: ${{ inputs.reviewdog-version }}
+      - name: Run markdownlint
+        env:
+          MARKDOWNLINT_VERSION: ${{ inputs.markdownlint-version }}
+          MARKDOWNLINT_GLOBS: ${{ inputs.markdownlint-globs }}
+          CHANGED_MODE: ${{ steps.changed.outputs.mode }}
+          CHANGED_IGNORE_FILE: ${{ steps.changed.outputs.ignore-file }}
+          USE_REVIEWDOG: ${{ inputs.reviewdog }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWDOG_SKIP_GIT_FETCH: 'true'
+        shell: bash
+        run: |
+YAML
+)"
 # markdownlint 以外のジョブには効かない（判定の step も出力の参照も無い）
 expect "他のジョブは参照しない" "$(awk '/^  editorconfig:$/ { on = 1 } on' "$WORKFLOW" | grep -c -e 'changed-only' -e 'steps.changed' -e 'CHANGED_')" 0
 
@@ -108,8 +180,10 @@ depth depth-yamllint false true pull_request 3 1
 new_repo() {
   n=$((n + 1))
   R=$ROOT/r$n
-  git init -q -b main "$R" || exit 2
+  # git init の -b は 2.28 より古い git に無い
+  git init -q "$R" || exit 2
   cd "$R" || exit 2
+  git symbolic-ref HEAD refs/heads/main || exit 2
   mkdir -p docs/sub .hidden vendor src || exit 2
   # どのファイルにも違反（MD018）を置き、検査したファイルの集合と診断の集合が一致するようにする
   local seed
@@ -147,7 +221,7 @@ detect() {
   OUT=$ROOT/out.$n TMPD=$ROOT/tmp.$n LEAK=$ROOT/leak.$n
   rm -rf "$TMPD" && mkdir -p "$TMPD" && : > "$OUT" && : > "$LEAK" || exit 2
   LOG=$(PATH=$TEST_PATH GITHUB_OUTPUT=$OUT RUNNER_TEMP=${RT_OVERRIDE-$TMPD} MARKDOWNLINT_GLOBS=$GLOBS EVENT_NAME=$EVENT \
-    EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH LD_TEST_SUT=1 LD_TEST_LEAK=$LEAK GIT_DIR=$ROOT/nonexistent step detect 2>&1)
+    EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH LC_ALL=$SUT_LC LD_TEST_SUT=1 LD_TEST_LEAK=$LEAK GIT_DIR=$ROOT/nonexistent step detect 2>&1)
   RC=$?
   MODE=$(sed -n 's/^mode=//p' "$OUT")
   IGNORE=$(sed -n 's/^ignore-file=//p' "$OUT")
@@ -160,6 +234,9 @@ check() { # 名前 mode reason
   case "$LOG" in *"mode=$2 reason=$3"*) ;; *) good=0 ;; esac
   [ "$(wc -l < "$OUT" | tr -d ' ')" = 2 ] || good=0
   if [ "$2" = changed ]; then [ -f "$IGNORE" ] || good=0; else [ -z "$IGNORE" ] || good=0; fi
+  # 一時ファイルを残さない（changed のときの ignore ファイルだけが残る）
+  [ "$(find "$TMPD" -type f)" = "$IGNORE" ] || good=0
+  [ "$2" = changed ] || [ -z "$(find "$TMPD" -mindepth 1)" ] || good=0
   if [ "$good" = 1 ]; then ok; else ng "$name: rc=$RC mode=$MODE ignore=$IGNORE log=$LOG"; fi
   ignored=$IGNORE
   [ "$good" = 1 ] || return 0
@@ -195,7 +272,7 @@ oracle() { # 名前 mode ignore-file
   [ -z "$(LC_ALL=C comm -23 "$ROOT/want.set" "$ROOT/checked.set")" ] || ng "$1: 変更したファイルの見落とし [$CHECKED]（全件 [$FULL_SET]）"
   [ -z "$(LC_ALL=C comm -13 "$ROOT/full.set" "$ROOT/checked.set")" ] || ng "$1: 全件で検査しないファイルを検査した [$CHECKED]"
   [ -z "$CHECKED" ] || want_rc=1
-  if [ "$LINT_RC" = "$want_rc" ]; then ok; else ng "$1: markdownlint の終了コード $LINT_RC（期待 $want_rc）: $LINT_LOG"; fi
+  if [ "$LINT_RC" = "$want_rc" ]; then ok; else ng "$1: markdownlint の終了コード ${LINT_RC}（期待 ${want_rc}）: $LINT_LOG"; fi
 }
 checked() { # 名前 差分で検査した集合の期待値（実物があるときだけ）
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
@@ -214,6 +291,21 @@ new_repo; echo x >> docs/a.md; commit_merge
 check "md の変更" changed files=1; checked "md の変更の検査対象" docs/a.md
 new_repo; echo x >> src/a.rs; commit_merge
 check "md 以外だけの変更は 0 件" none no-target
+new_repo; echo '#bad' >> README.md; echo '#bad' > docs/README.md; commit_base; echo x >> README.md; commit_merge
+check "ルートのファイル" changed files=1; checked "同じ名前の別のファイルを検査しない" README.md
+new_repo; mkdir foo.md; echo '#bad' > foo.md/x.markdown; commit_base; GLOBS='foo.md'; echo x >> foo.md/x.markdown; commit_merge
+check "名前が .md で終わるディレクトリの指定" changed files=1; checked "名前が .md で終わるディレクトリの検査対象" foo.md/x.markdown
+new_repo; echo '#bad' > docs/UP.MD; commit_merge
+check "大文字の拡張子" changed files=1
+# .md を含まない変更を対象外にできるのは、英数字と . _ / * - だけで書かれ、.md で終わる glob だけ
+for g in 'docs' '{docs,a}/**/*.md' 'docs/?.md' 'a b/*.md' $'**/*.md\ndocs' '**/*.mdx' '**/*'; do
+  new_repo; GLOBS=$g; echo x >> src/a.rs; commit_merge
+  check "md 以外だけの変更: $g" changed files=1
+done
+for g in '**/*.md' 'docs/*.md' './docs/a-b_c.md' $'README.md\ndocs/**/*.md'; do
+  new_repo; GLOBS=$g; echo x >> src/a.rs; commit_merge
+  check "md 以外だけの変更は 0 件: $g" none no-target
+done
 new_repo; commit_merge
 check "差分が空" none no-target
 new_repo; git rm -q docs/a.md; commit_merge
@@ -253,7 +345,10 @@ new_repo; rm .markdownlintignore; commit_base; echo x >> vendor/v.md; commit_mer
 check "除外の指定なし" changed files=1; checked "除外の指定なしの検査対象" vendor/v.md
 
 # 使えない glob は全件（オプション・リポジトリの外を指しうる）
-for bad in '--config=x.json' '-c' '!docs/a.md' '/abs/*.md' '../*.md' 'docs/../*.md' '~/x.md' 'a\b.md' 'C:/x.md'; do
+for bad in '--config=x.json' '-c' '!docs/a.md' '/abs/*.md' '../*.md' 'docs/../*.md' '~/x.md' 'a\b.md' 'C:/x.md' \
+  '{/abs,docs}/*.md' '{docs,/abs}/*.md' '@(/abs|docs)/*.md' '@(docs|/abs)/*.md' \
+  '日本/*.md' $'\xe3\x82\xab\xe3\x82\x99/*.md' $'\xe3\x80\x80--config=x.json' $'\xc2\xa0--config=x.json' $'--rules\xe3\x80\x80' \
+  $'docs/*.md\xe2\x80\x83' $'a\tb.md' $'a\x7fb.md' $'a\xff.md'; do
   new_repo; GLOBS=$'**/*.md\n'"$bad"; echo x >> docs/a.md; commit_merge
   detect; expect "使えない glob: $bad" "$MODE" full
 done
@@ -284,8 +379,19 @@ for f in .markdownlintrc .markdownlint.jsonc .markdownlint.yaml .markdownlint.ym
   new_repo; rm .markdownlint.json; printf 'extends: base.yaml\n' > "$f"; commit_base; echo x >> docs/a.md; commit_merge
   check "extends: $f" full config-extends
 done
-new_repo; printf '{"\\u0065xtends":"./base.json"}\n' > .markdownlint.json; commit_base; echo x >> docs/a.md; commit_merge
-detect; expect "エスケープした extends" "$MODE" full
+for body in '{"\u0065xtends":"./base.json"}' '"\x65xtends": base.json' $'? "ext\\\n  ends"\n: ./base.yaml' $'? "ext\\\r\n  ends"\r\n: ./base.yaml' \
+  $'MD041: false\r\nextends: base.yaml\r\n' '"extends" = "base.toml"' 'a: {extends: base.yaml}'; do
+  for f in .markdownlint.json .markdownlint.yaml .markdownlintrc; do
+    new_repo; rm .markdownlint.json; printf '%s\n' "$body" > "$f"; commit_base; echo x >> docs/a.md; commit_merge
+    detect; expect "extends の書き方: $f $body" "$MODE:${LOG##*reason=}" full:config-extends
+  done
+done
+for f in .markdownlint.json .markdownlint.yaml .markdownlintrc .markdownlintignore; do
+  new_repo; rm -f "$f"; ln -s nowhere "$f"; commit_base; echo x >> docs/a.md; commit_merge
+  detect; expect "指し先の無いリンクの設定: $f" "$MODE:${LOG##*reason=}" full:config-unreadable
+  new_repo; rm -f "$f"; mkdir "$f"; echo x > "$f/x"; commit_base; echo x >> docs/a.md; commit_merge
+  detect; expect "ディレクトリの設定: $f" "$MODE:${LOG##*reason=}" full:config-unreadable
+done
 new_repo; mkdir cfg; mv .markdownlint.json cfg/m.json; ln -s cfg/m.json .markdownlint.json; commit_base
 echo '{"MD018":false}' > cfg/m.json; echo x >> docs/a.md; commit_merge
 check "リンクの設定" full config-unreadable
@@ -301,6 +407,10 @@ new_repo; ln -s ../README.md docs/l.md; commit_merge
 check "リンクの追加" full symlink-change
 new_repo; ln -s README.md l.md; commit_base; rm l.md; ln -s docs/a.md l.md; commit_merge
 check "リンクの変更" full symlink-change
+new_repo; ln -s README.md l.md; commit_base; rm l.md; commit_merge
+check "リンクの削除" full symlink-change
+new_repo; mkdir 'd[x]'; echo '#bad' > 'd[x]/a.txt'; ln -s a.txt 'd[x]/l.md'; commit_base; echo x >> 'd[x]/a.txt'; commit_merge
+check "扱えない名前のリンク" full unsafe-path
 new_repo; rm docs/a.md; ln -s ../README.md docs/a.md; commit_merge
 check "ファイルからリンクへの変更" full type-change
 new_repo; mkdir real; echo '#bad' > real/a.txt; ln -s ../real/a.txt docs/l.md; commit_base; echo x >> real/a.txt; commit_merge
@@ -317,14 +427,62 @@ check "リンクの先のリンク" changed files=0; checked "リンクの先の
 # submodule の参照の変更・種別の変更
 new_repo; git update-index --add --cacheinfo "160000,$BASE,sub"; commit_merge index
 check "submodule の追加" full gitlink-change
+new_repo; git update-index --add --cacheinfo "160000,$BASE,sub"; git commit -qm sub; BASE=$(git rev-parse HEAD)
+git update-index --force-remove sub; commit_merge index
+check "submodule の削除" full gitlink-change
+new_repo; git update-index --add --cacheinfo "160000,$BASE,sub"; git commit -qm sub; FIRST=$BASE; BASE=$(git rev-parse HEAD)
+[ "$FIRST" != "$BASE" ] || exit 2
+git update-index --cacheinfo "160000,$BASE,sub"; commit_merge index; git config diff.ignoreSubmodules all
+check "diff.ignoreSubmodules で参照の更新を隠せない" full gitlink-change
 
 # ファイル名（字のまま扱えないものは全件、それ以外は検査される）
 for f in '-x.md' '#x.md' '!x.md' 'a b.md' '$(id).md' '`id`.md' ';x.md' "q'x.md" '"x".md' '{a,b}.md' '(g)/x.md' 'a+b.md' '日本語/説明.md' \
-  '::error::x.md' '%0A.md' 'a|b.md' 'a&b.md' '^a$.md' ' lead.md' 'd /x.md' '--config.md' '@x/y.md' '~x.md' 'x.md.md'; do
+  '::error::x.md' '%0A.md' 'a|b.md' 'a&b.md' '^a$.md' ' lead.md' 'd /x.md' '--config.md' '@x/y.md' '~x.md' 'x.md.md' \
+  $'\xe3\x82\xac\xe3\x82\xa4\xe3\x83\x89.md' $'\xea\xb0\x80/\xed\x95\x9c.md' $'\xef\xbc\xb2\xef\xbc\xa5\xef\xbc\xa1\xef\xbc\xa4.md' \
+  $'\xf0\x9f\x98\x80.md' $'\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7/\xe2\x9d\xa4\xef\xb8\x8f.md' \
+  $'\xc3\xa9\xc3\x9f\xc5\xbf\xc4\xb0\xc4\xb1.md' $'a\xc2\xa0b.md' $'a\xe3\x80\x80.md' $'a\xe2\x80\x8bb.md' $'\xd7\xa9\xd7\x9c.md' \
+  $'\xef\xbb\xbfb.md' $'\xe3\x80\x80lead.md' $'a\xe2\x80\xaeb.md'; do
   new_repo; mkdir -p "$(dirname -- "./$f")"; echo '#bad' > "./$f"; commit_merge
   check "名前: $f" changed files=1; checked "名前の検査対象: $f" "$f"
   case "$LOG$(cat "$OUT")" in *"$f"*) ng "名前がログか出力に出た: $f" ;; *) ok ;; esac
 done
+# U+2028 を含む名前は `**` に一致しない（全件でも検査されない）
+new_repo; f=$'\xe2\x80\xa8a.md'; echo '#bad' > "./$f"; commit_merge
+check "U+2028 の名前" changed files=1; checked "U+2028 の名前は全件でも検査されない" "$(grep -Fx -- "$f" <<< "$FULL_SET")"
+# 分解形（NFD）の名前。git add は macOS で合成形に直すので、index に直接入れて書き出す
+for f in $'\xe3\x82\xab\xe3\x82\x99\xe3\x82\xa4\xe3\x83\x88\xe3\x82\x99.md' $'\xe3\x82\xab\xe3\x82\x99/e\xcc\x81.md' \
+  $'\xe1\x84\x92\xe1\x85\xa1\xe1\x86\xab.md' $'a\xcc\xa7\xcc\x81.md' $'a\xcc\x81\xcc\xa7.md' $'\xe2\x84\xaa.md'; do
+  new_repo; git config core.precomposeunicode false
+  git update-index --add --cacheinfo "100644,$(echo '#bad' | git hash-object -w --stdin),$f"; commit_merge index
+  check "分解形の名前: $f" changed files=1; checked "分解形の名前の検査対象: $f" "$f"
+done
+# 綴りだけが違う名前が 1 つのファイルになる FS（macOS など）では、commit のパスとディスクの名前がずれるので全件
+collide() { # 名前 base にあるパス PR で変えるパス
+  new_repo; git config core.precomposeunicode false; git config core.ignorecase false
+  BLOB=$(echo '#bad' | git hash-object -w --stdin)
+  git update-index --add --cacheinfo "100644,$BLOB,$2" && git commit -qm base2 || exit 2
+  BASE=$(git rev-parse HEAD) || exit 2
+  # ディスクの名前を base 側の綴りで先に作る
+  git checkout-index -f -- "$2" || exit 2
+  git update-index --add --cacheinfo "100644,$BLOB,$3"; commit_merge index
+  if [ "$(cat "$ROOT/probe/$4" 2> /dev/null)" = x ]; then
+    check "${1}（区別しない FS）" full path-mismatch
+  else
+    check "${1}（区別する FS）" changed files=1; checked "$1 の検査対象" "$3"
+  fi
+}
+mkdir "$ROOT/probe"; echo x > "$ROOT/probe/case"; echo x > "$ROOT/probe/"$'\xe3\x82\xac'; echo x > "$ROOT/probe/k"
+collide "大文字小文字だけ違うディレクトリ" up/x.md UP/y.md CASE
+collide "NFC と NFD のディレクトリ" $'\xe3\x82\xac/x.md' $'\xe3\x82\xab\xe3\x82\x99/y.md' $'\xe3\x82\xab\xe3\x82\x99'
+collide "NFD と NFC のディレクトリ" $'\xe3\x82\xab\xe3\x82\x99/x.md' $'\xe3\x82\xac/y.md' $'\xe3\x82\xab\xe3\x82\x99'
+collide "ケルビン記号と k のディレクトリ" $'\xe2\x84\xaa/x.md' k/y.md $'\xe2\x84\xaa'
+new_repo; echo x >> docs/a.md; commit_merge; rm docs/a.md
+check "ディスクに無いファイル" full path-mismatch
+new_repo; ln -s docs/b.md l.md; commit_base; echo x >> docs/a.md; commit_merge; rm l.md
+check "ディスクに無いリンク" full path-mismatch
+new_repo; git update-index --add --cacheinfo "100644,$(echo x | git hash-object -w --stdin),"$'src/a\nb.rs'
+git commit -qm newline; BASE=$(git rev-parse HEAD); git checkout-index -a -f; echo x >> docs/a.md; commit_merge
+check "改行を含む変更していない名前" full unsafe-path
 for f in 'a[1].md' 'a]b.md' 'a*b.md' 'a?b.md' 'a\b.md' $'a\nb.md' $'a\n!*.md' $'a\tb.md' $'a\rb.md' $'a\001b.md'; do
   new_repo; echo '#bad' > "./$f"; commit_merge
   detect; expect "全件にする名前: $f" "$MODE" full
@@ -332,8 +490,6 @@ for f in 'a[1].md' 'a]b.md' 'a*b.md' 'a?b.md' 'a\b.md' $'a\nb.md' $'a\n!*.md' $'
 done
 new_repo; GLOBS='docs'; echo x > 'docs/trail.md '; commit_merge
 check "末尾が空白の名前" full unsafe-path
-new_repo; git update-index --add --cacheinfo "100644,$(echo '#other' | git hash-object -w --stdin),docs/A.md"; commit_merge index
-detect; expect "大文字小文字だけ違う名前" "$MODE" changed
 # 対象にならない名前（.md を含まない）は、扱えない文字があっても結果を変えない
 new_repo; mkdir -p 'app/[id]'; echo x > 'app/[id]/p.ts'; echo x >> docs/a.md; commit_merge
 check "対象外の名前の特殊文字" changed files=1
@@ -343,6 +499,14 @@ new_repo; mkdir many; for i in $(seq 1 1000); do echo '# t' > "many/f$i.md"; don
 detect; expect "1000 件" "$MODE" changed
 new_repo; mkdir many; for i in $(seq 1 1001); do echo '# t' > "many/f$i.md"; done; commit_merge
 check "1001 件" full too-many-files
+
+many_links() { # 件数
+  new_repo; BLOB=$(printf '../docs/b.md' | git hash-object -w --stdin)
+  for i in $(seq 1 "$1"); do printf '120000 %s\tln/l%s\n' "$BLOB" "$i"; done | git update-index --index-info
+  git commit -qm links; BASE=$(git rev-parse HEAD); git checkout-index -a -f; echo x >> docs/a.md; commit_merge
+}
+many_links 1000; detect; expect "リンク 1000 件" "$MODE" changed
+many_links 1001; check "リンク 1001 件" full too-many-files
 
 # 差分の基準を確かめられないときは全件
 for event in push schedule workflow_dispatch merge_group pull_request_target ''; do
@@ -361,7 +525,7 @@ detect; expect "depth 1（親が無い）" "$MODE" full
 new_repo; echo x >> docs/a.md; commit_merge; git clone -q --depth 2 -c advice.detachedHead=false "file://$R" "$R-shallow"; cd "$R-shallow" || exit 2
 check "depth 2" changed files=1; checked "depth 2 の検査対象" docs/a.md
 new_repo; echo x >> docs/a.md; commit_merge; cd docs || exit 2
-detect; expect "リポジトリのルートでない" "$MODE" full
+detect; expect "リポジトリのルートでない" "$MODE:${LOG##*reason=}" full:unverified-diff
 new_repo; echo x >> docs/a.md; commit_merge; mkdir "$ROOT/nogit.$n"; cd "$ROOT/nogit.$n" || exit 2
 detect; expect "git のリポジトリでない" "$MODE" full
 
@@ -378,15 +542,44 @@ for body in 'exit 1' "printf ':100644 100644 $Z $Z M'; exit 0" "printf ':100644 
   "printf ':100644 100644 $Z $Z R100\\0a\\0b\\0'; exit 0" "printf 'junk\\0a\\0'; exit 0" "printf ':10064 100644 $Z $Z M\\0a\\0'; exit 0"; do
   fake diff "$body"; check "git diff の異常: $body" full diff-failed
 done
+# 終端マーカーの後にデータがある・マーカーまで読めない・小文字の status
+fake diff "printf 'lint-docs:end\\0:100644 100644 $Z $Z M\\0docs/a.md\\0'; exit 0"; check "git diff のマーカーの後" full diff-failed
+fake diff "printf ':100644 100644 $Z $Z M\\0docs/a.md\\0:100644 100644 $Z $Z m\\0docs/b.md\\0'; exit 0"; check "git diff の小文字の status" full diff-failed
+fake ls-tree "printf '100644 blob $Z\\tdocs/a.m'; exit 0"; check "git ls-tree が途中で切れた（通常ファイル）" full diff-failed
+fake ls-tree "printf 'lint-docs:end\\000100644 blob $Z\\ta\\0'; exit 0"; check "git ls-tree のマーカーの後" full diff-failed
 fake ls-tree 'exit 1'; check "git ls-tree の失敗" full diff-failed
 fake ls-tree "printf '120000 blob $Z'; exit 0"; check "git ls-tree が途中で切れた" full diff-failed
 fake ls-tree "printf '120000 blob $Z\\0'; exit 0"; check "git ls-tree の形式" full diff-failed
 new_repo; echo x >> docs/a.md; commit_merge
 RT_OVERRIDE=""; check "RUNNER_TEMP が空" full no-temp-dir
 RT_OVERRIDE=$ROOT/none; check "RUNNER_TEMP が無い" full no-temp-dir
+mkdir "$ROOT/"$'nl\nx'; RT_OVERRIDE=$ROOT/$'nl\nx'; check "RUNNER_TEMP に制御文字" full no-temp-dir
 unset RT_OVERRIDE
 git config diff.renames copies; git config diff.external /bin/false; git config core.quotePath true; git config diff.noprefix true
-check "git の設定に左右されない" changed files=1
+git config diff.relative true
+check "git の設定に左右されない" changed files=1; checked "git の設定に左右されない検査対象" docs/a.md
+new_repo; mkdir -p zz; echo x >> docs/a.md; commit_merge; git config diff.relative true
+check "diff.relative" changed files=1; checked "diff.relative の検査対象" docs/a.md
+# 置き換えの ref で差分を消せない
+new_repo; echo x >> docs/a.md; commit_merge; git replace "$BASE^{tree}" "$MERGE^{tree}" || exit 2
+check "git replace" changed files=1
+# 設定を読めない（grep の失敗）、find・sort の失敗
+tool() { # コマンド 本文
+  rm -f "$FAKE"/*; printf '#!/bin/sh\n%s\n' "$2" > "$FAKE/$1"; chmod +x "$FAKE/$1"
+  new_repo; echo x >> docs/a.md; commit_merge; TEST_PATH=$FAKE:$PATH
+}
+tool grep 'exit 2'; check "grep の失敗" full config-unreadable
+tool find 'exit 1'; check "find の失敗" full diff-failed
+tool sort 'exit 1'; check "sort の失敗" full diff-failed
+tool mktemp 'exit 1'; check "mktemp の失敗" full no-temp-dir
+tool sed 'exit 1'; check "sed の失敗" full ignore-write-failed
+TEST_PATH=$PATH
+# 時間切れ（途中で止められた）なら出力は空のままで、Run step は全件になる
+tool git 'case "$1" in diff) kill -KILL "$PPID" ;; esac
+exec "'"$ROOT"'/bin/git" "$@"'
+detect; expect "途中で止められた判定の出力" "$MODE:$IGNORE:$(cat "$OUT")" "::"
+if [ "$RC" != 0 ]; then ok; else ng "途中で止められた判定が成功した"; fi
+TEST_PATH=$PATH
 
 # --- 実行コマンド（引数を記録する偽の markdownlint）
 cat > "$ROOT/npm-stub/npm" << 'STUB'
@@ -397,18 +590,23 @@ cat > "$3/node_modules/.bin/markdownlint" << 'BIN'
 #!/bin/sh
 printf 'markdownlint' >> "$LD_REC"; printf ' [%s]' "$@" >> "$LD_REC"; printf '\n' >> "$LD_REC"
 echo stdout-line
-echo 'a.md:1 error MD000' >&2
+[ "${LD_STUB_RC:-1}" = 0 ] || echo 'a.md:1 error MD000' >&2
 exit "${LD_STUB_RC:-1}"
 BIN
 chmod +x "$3/node_modules/.bin/markdownlint"
 STUB
-chmod +x "$ROOT/npm-stub/npm"
+cat > "$ROOT/npm-stub/reviewdog" << 'STUB'
+#!/bin/sh
+{ printf 'reviewdog'; printf ' [%s]' "$@"; printf ' skip-fetch=%s stdin=[' "$REVIEWDOG_SKIP_GIT_FETCH"; cat; printf ']\n'; } >> "$LD_REC"
+exit 7
+STUB
+chmod +x "$ROOT/npm-stub/npm" "$ROOT/npm-stub/reviewdog"
 command_of() { # mode ignore-file
   REC=$ROOT/rec RT=$ROOT/run-temp
   rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
   LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'**/*.md\n docs/*.md ' \
-    CHANGED_MODE=$1 CHANGED_IGNORE_FILE=$2 USE_REVIEWDOG=${3:-false} EVENT_NAME=${4:-pull_request} HEAD_REPO=o/r BASE_REPO=o/r \
-    RD_REPORTER=${5:-local} RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none step run 2>&1)
+    CHANGED_MODE=$1 CHANGED_IGNORE_FILE=$2 USE_REVIEWDOG=${3:-false} EVENT_NAME=${4:-pull_request} HEAD_REPO=${6:-o/r} \
+    BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true RD_REPORTER=${5:-local} RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none step run 2>&1)
   RC=$?
 }
 NPM_LINE="npm [install] [--prefix] [$ROOT/run-temp/markdownlint-cli] [--no-save] [--no-audit] [--no-fund] [markdownlint-cli@1.2.3]"
@@ -431,7 +629,20 @@ command_of none ""; expect "none は何も実行しない" "$(cat "$REC")" ""; e
 # none でも入力の検証は省略しない
 command_of none "" true push; expect "none でも reviewdog のイベント検証" "$RC" 1
 command_of none "" true pull_request bad; expect "none でも reporter の検証" "$RC" 1
-command_of none "" true; expect "none では reviewdog を呼ばない" "$RC" 0
+# none の reviewdog は、全件で違反が無いときと同じ呼び出し（引数・空の入力・終了コードの伝播・診断の枠）になる
+marker_free() { sed -E 's/[0-9a-f]{32}/MARK/; /^stdout-line$/d; /^changed-only: /d' <<< "$LOG"; }
+for reporter in local github-pr-review github-pr-check github-check; do
+  LD_STUB_RC=0 command_of full "" true pull_request "$reporter"; WANT_RD=$(grep '^reviewdog' "$REC") WANT_RC=$RC WANT_LOG=$(marker_free)
+  command_of none "" true pull_request "$reporter"
+  expect "none の reviewdog（${reporter}）" "$(cat "$REC")" "$WANT_RD"
+  expect "none の reviewdog の終了コード（${reporter}）" "$RC:$WANT_RC" 7:7
+  expect "none のログ（${reporter}）" "$(marker_free)" "$WANT_LOG"
+  case "$WANT_RD" in *"[-reporter=$reporter]"*'stdin=[]') ok ;; *) ng "全件で違反なしの reviewdog: $WANT_RD" ;; esac
+done
+LD_STUB_RC=0 command_of full "" true pull_request local f/r; WANT_LOG=$(marker_free); expect "fork の全件" "$RC:$(grep -c '^reviewdog' "$REC")" 0:0
+command_of none "" true pull_request local f/r; expect "fork の none" "$RC:$(cat "$REC")" 0:
+expect "fork の none のログ" "$(marker_free)" "$WANT_LOG"
+case "$(command_of none ""; printf '%s' "$LOG")" in *'changed-only: 検査対象の変更が無いため'*) ok ;; *) ng "none のログに理由が出ない" ;; esac
 
 printf 'bash=%s pass=%s fail=%s skip=%s markdownlint=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$pass" "$fail" "$skip" \
   "$VERSION"
