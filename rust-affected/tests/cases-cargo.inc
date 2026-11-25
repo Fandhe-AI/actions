@@ -13,6 +13,10 @@ krate() { # dir 名前 [Cargo.toml に足す内容]
 dep() { # 節 名前 path [足す内容]
   printf '[%s]\n%s = { path = "%s"%s }\n' "$1" "$2" "$3" "${4:+, $4}"
 }
+# 実際の Cargo.lock を作る
+lock() {
+  LOG=$(cargo generate-lockfile --offline 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
+}
 
 # --- 逆依存の連鎖・build 依存・dev 依存だけの利用
 workspace '"crates/*"'
@@ -24,6 +28,7 @@ echo 'fn main() {}' > crates/builder/build.rs
 krate crates/devonly devonly "$(dep dev-dependencies mid ../mid)"
 krate crates/after after "$(dep dependencies devonly ../devonly)"
 krate crates/alone alone
+lock
 changed crates/base/src/lib.rs; scoped "cargo: 連鎖・build・dev" "-p base -p builder -p devonly -p mid -p top" 5/7
 changed crates/top/src/lib.rs; scoped "cargo: 末端" "-p top" 1/7
 changed crates/builder/build.rs; scoped "cargo: build script" "-p builder" 1/7
@@ -44,6 +49,7 @@ krate crates/selfdev selfdev "$(dep dev-dependencies selfdev .)"
 krate crates/outer outer
 krate crates/outer/inner inner
 krate crates/zz zz
+lock
 changed crates/base/src/lib.rs
 scoped "cargo: rename・optional・target 別・継承・版つき・循環" "-p base -p inherit -p opt -p user -p versioned -p win -p winbuild -p windev" 8/12
 changed crates/user/src/lib.rs; scoped "cargo: 循環する dev 依存" "-p base -p user" 2/12
@@ -63,8 +69,12 @@ krate crates/a a
 krate crates/z z
 krate vendor/v v
 krate crates/a/fixtures/f f
+mkdir tests; : > tests/t.rs
+lock
 changed crates/a/src/lib.rs; scoped "cargo: ルートのパッケージが使う member" "-p a -p root" 2/3
 changed src/lib.rs; scoped "cargo: ルートのパッケージ" "-p root" 1/3
+changed tests/data/x; scoped "cargo: ルートのパッケージの tests" "-p root" 1/3
+changed proto/x; full "cargo: ルートのパッケージの target の外" unmapped-path
 changed vendor/v/src/lib.rs; full "cargo: exclude したパッケージ" unmapped-path
 changed crates/a/fixtures/f/src/lib.rs; full "cargo: member の中の exclude したパッケージ" unmapped-path
 MANIFEST=crates/z/Cargo.toml; changed crates/a/src/lib.rs; scoped "cargo: member の manifest からでも workspace 全体" "-p a -p root" 2/3
@@ -77,6 +87,7 @@ krate b b
 krate d d "$(dep dev-dependencies ext ../ext)"
 krate u u "$(dep dependencies a ../a)"
 krate z z
+lock
 changed b/src/lib.rs; scoped "cargo: exclude した path 依存を経由する逆依存" "-p a -p b -p d -p u" 4/5
 changed ext/src/lib.rs; full "cargo: exclude した path 依存の変更" unmapped-path
 
@@ -87,8 +98,10 @@ krate b b $'[lib]\npath = "../z/b.rs"'
 krate c c 'build = "../z/build.rs"'
 krate z z
 mkdir shared; : > shared/t.rs; : > z/b.rs; echo 'fn main() {}' > z/build.rs
+lock
 changed z/b.rs; full "cargo: dir の外の target を持つ member は常に含める" max-percent 4/4
 krate d d; printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "z"]\n' > Cargo.toml
+lock
 scoped "cargo: dir の外の target（無関係な member は含めない）" "-p a -p b -p c -p z" 4/5
 changed shared/t.rs; full "cargo: どの member にも属さない target" unmapped-path
 
@@ -96,16 +109,28 @@ changed shared/t.rs; full "cargo: どの member にも属さない target" unmap
 workspace '"a", "b", "z"' 'exclude = ["old"]'
 krate a a "$(dep dependencies old ../old 'package = "b"')"; krate b b; krate old b; krate z z
 sed 's/0\.1\.0/0.2.0/' old/Cargo.toml > old/new && mv old/new old/Cargo.toml
+lock
 changed z/src/lib.rs; full "cargo: member と同名の別のパッケージ" ambiguous-crate-name
+# 間接依存の同名（--no-deps に現れない）。cargo は -p を曖昧として拒む
+workspace '"a", "b", "z"' 'exclude = ["old", "ext"]'
+krate a a "$(dep dependencies ext ../ext)"; krate b b; krate old b; krate z z; krate ext ext "$(dep dependencies b ../old)"
+sed 's/0\.1\.0/0.2.0/' old/Cargo.toml > old/new && mv old/new old/Cargo.toml
+lock
+changed b/src/lib.rs; full "cargo: member と同名の間接依存" ambiguous-crate-name
+LOG=$(cargo test --offline --no-run -p a -p b 2>&1); case "$LOG" in *"is ambiguous"*) ok ;; *) ng "cargo: -p は曖昧にならなかった: $LOG" ;; esac
 workspace '"a", "link", "z"'
 krate a a; krate real/l l; krate z z; ln -s real/l link
-changed real/l/src/lib.rs; full "cargo: symlink でたどる member の実体" unmapped-path
+lock
+changed real/l/src/lib.rs; full "cargo: symlink でたどる member の実体" symlinked-path
 workspace '"a", "b"'
 krate a a; krate b 'あ'
+lock
 changed a/src/lib.rs; full "cargo: ASCII でない crate 名" invalid-crate-name
 workspace '"a", "b"'
 krate a a; krate b b
 changed a/src/lib.rs
+full "cargo: Cargo.lock が無い" lockfile-invalid
+lock
 scoped "cargo: 対照" "-p a" 1/2
 printf '::error::x\n$(id)\n' >> b/Cargo.toml; full "cargo: 壊れた manifest" metadata-failed
 workspace '"a", "none"'
@@ -113,16 +138,109 @@ krate a a
 changed a/src/lib.rs; full "cargo: 無い member" metadata-failed
 workspace '"a", "b", "z"'
 krate a a $'[dependencies]\nserde = "1"'; krate b b "$(dep dependencies a ../a)"; krate z z
+# 未取得の registry 依存があると generate-lockfile は使えないので、Cargo.lock を直接書く
+for name in a b z; do printf '[[package]]\nname = "%s"\nversion = "0.1.0"\n\n' "$name"; done > Cargo.lock
+printf '[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' >> Cargo.lock
 git add -A
 changed a/src/lib.rs; scoped "cargo: 未取得の registry 依存があっても --offline で動く" "-p a -p b" 2/3
 if [ -z "$(git ls-files --others)" ] && [ -z "$(git ls-files --modified)" ]; then ok; else ng "cargo: 作業ツリーにファイルが増えた"; fi
 mkdir -p "$ROOT/tmp link"; ln -s "$R" "$ROOT/tmp link/ws"; cd "$ROOT/tmp link/ws" || exit 2
 MANIFEST=$PWD/Cargo.toml; scoped "cargo: 空白と symlink を含む作業ディレクトリ" "-p a -p b" 2/3
 
+new_repo
+mkdir sub; printf '[workspace]\nresolver = "2"\nmembers = ["a", "z"]\n' > sub/Cargo.toml
+krate sub/a a; krate sub/z z
+(cd sub && cargo generate-lockfile --offline > /dev/null 2>&1) || exit 2
+ln -s sub/a lnk; MANIFEST=lnk/../Cargo.toml
+changed sub/a/src/lib.rs; scoped "cargo: symlink の先の .. を含む manifest のパス" "-p a" 1/2
+
+# --- PR の中の toolchain と cargo の設定を、判定のために実行しない・読まない
+workspace '"a", "b", "z"'
+krate a a; krate b b "$(dep dependencies a ../a)"; krate z z
+lock
+RAN=$ROOT/ran
+mkdir -p tc/bin .cargo
+printf '#!/bin/sh\n: >> "%s"\nexec false\n' "$RAN" > tc/bin/cargo; chmod +x tc/bin/cargo
+cp tc/bin/cargo tc/bin/rustc; cp tc/bin/cargo tc/bin/wrapper
+not_run() { if [ -e "$RAN" ]; then ng "$1: PR の中の実行ファイルが動いた"; mv "$RAN" "$RAN.$n.$fail"; else ok; fi; }
+TC=$(printf '[toolchain]\npath = "%s/tc"\n' "$R")
+for f in rust-toolchain.toml a/rust-toolchain.toml; do
+  printf '%s\n' "$TC" > "$f"
+  changed a/src/lib.rs "$f"; full "cargo: toolchain の path の変更（${f}）" build-config-changed; not_run "toolchain の変更"
+  changed a/src/lib.rs tc/bin/cargo; full "cargo: toolchain の path の先の変更（${f}）" unmapped-path; not_run "toolchain の先の変更"
+  changed a/src/lib.rs; scoped "cargo: 一覧に無い toolchain（${f}）" "-p a -p b" 2/3; not_run "一覧に無い toolchain"
+  cd a || exit 2; MANIFEST=../Cargo.toml; scoped "cargo: member の dir から実行（${f}）" "-p a -p b" 2/3
+  cd "$R" || exit 2; MANIFEST=Cargo.toml
+  not_run "member の dir から実行"
+done
+# 検査が空振りでないこと（rustup の cargo なら、リポジトリの中で起動すると tc/bin/cargo が動く）
+if [ -n "$(cd / && rustup --version 2> /dev/null)" ]; then
+  cargo metadata --no-deps --format-version 1 --offline > /dev/null 2>&1
+  if [ -e "$RAN" ]; then ok; mv "$RAN" "$RAN.control"; else ng "cargo: toolchain の path を使う対照が動かない"; fi
+fi
+mv rust-toolchain.toml tc/x; mv a/rust-toolchain.toml tc/y
+printf '[toolchain]\nchannel = "1.0.0-not-installed"\n' > rust-toolchain
+changed a/src/lib.rs; scoped "cargo: 導入していない channel を取得しない" "-p a -p b" 2/3
+changed a/src/lib.rs rust-toolchain; full "cargo: channel の変更" build-config-changed
+mv rust-toolchain tc/z
+printf '[build]\nrustc-wrapper = "%s/tc/bin/wrapper"\nrustc = "%s/tc/bin/rustc"\n' "$R" "$R" > .cargo/config.toml
+changed a/src/lib.rs .cargo/config.toml; full "cargo: .cargo/config.toml の変更" build-config-changed; not_run "cargo の設定の変更"
+changed a/src/lib.rs; scoped "cargo: 一覧に無い .cargo/config.toml" "-p a -p b" 2/3; not_run "一覧に無い cargo の設定"
+cargo metadata --format-version 1 --offline > /dev/null 2>&1
+if [ -e "$RAN" ]; then ok; mv "$RAN" "$RAN.control2"; else ng "cargo: rustc-wrapper を使う対照が動かない"; fi
+printf '[[broken' > .cargo/config.toml; scoped "cargo: 壊れた .cargo/config.toml を読まない" "-p a -p b" 2/3
+mkdir "$R/rt"; RT=$R/rt; scoped "cargo: 一時ディレクトリがリポジトリの中" "-p a -p b" 2/3
+
+# --- 差し替えを経由する依存（member でないパッケージの中の依存は --no-deps に現れない）
+# 差し替える前の取得元は、ネットワークの要らない file:// の git リポジトリにする
+UP=$ROOT/upstream
+git init -q "$UP" && cd "$UP" || exit 2
+krate . reg
+{ git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm x; } || exit 2
+workspace '"a", "b", "z"' "$(printf 'exclude = ["vendor"]\n[patch."file://%s"]\nreg = { path = "vendor/reg" }' "$UP")"
+krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
+krate b b; krate z z
+krate vendor/reg reg "$(dep dependencies b ../../b)"
+LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
+changed b/src/lib.rs; scoped "cargo: [patch] を経由する逆依存" "-p a -p b" 2/3
+changed z/src/lib.rs; scoped "cargo: [patch] を経由しない変更" "-p z" 1/3
+changed vendor/reg/src/lib.rs; full "cargo: [patch] の先の変更" unmapped-path
+# 差し替え先が member のとき
+workspace '"a", "reg", "z"' "$(printf '[patch."file://%s"]\nreg = { path = "reg" }' "$UP")"
+krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
+krate reg reg; krate z z
+LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
+changed reg/src/lib.rs; full "cargo: member への [patch]" ambiguous-crate-name
+
+# --- 対象外の挙動の記録: feature の統合は --workspace と -p で変わる（affected.sh の「対象外」）
+workspace '"base", "enabler", "plain", "needs", "z1", "z2"'
+krate base base $'[features]\nextra = []'
+printf 'pub fn f() -> u32 { if cfg!(feature = "extra") { 2 } else { 1 } }\n#[cfg(feature = "extra")]\npub fn g() {}\n' > base/src/lib.rs
+krate enabler enabler "$(dep dependencies base ../base 'features = ["extra"]')"
+krate plain plain "$(dep dependencies base ../base)"
+echo '#[test] fn t() { assert_eq!(base::f(), 1); }' >> plain/src/lib.rs
+krate needs needs "$(dep dependencies base ../base)"
+echo 'pub fn h() { base::g() }' >> needs/src/lib.rs
+krate z1 z1; krate z2 z2
+lock
+changed plain/src/lib.rs; scoped "feature: 共有する依存の feature を有効にする member は範囲に入らない" "-p plain" 1/6
+if cargo test --offline --workspace > /dev/null 2>&1; then ng "feature: --workspace で落ちるはずのテストが通った"; else ok; fi
+if LOG=$(cargo test --offline -p plain 2>&1); then ok; else ng "feature: -p では通るはずのテストが落ちた: $LOG"; fi
+changed needs/src/lib.rs; scoped "feature: 宣言していない feature に頼る member" "-p needs" 1/6
+if LOG=$(cargo build --offline --workspace 2>&1); then ok; else ng "feature: --workspace でビルドできない: $LOG"; fi
+if cargo build --offline -p needs > /dev/null 2>&1; then ng "feature: -p 単独でビルドできた"; else ok; fi
+changed base/src/lib.rs; scoped "feature: 有効にされる側の変更は全員を含む" "-p base -p enabler -p needs -p plain" 4/6
+# dev で使う側の先へはたどらない（定義どおり）
+workspace '"base", "x", "y", "z"'
+krate base base; krate x x "$(dep dev-dependencies base ../base)"; krate y y "$(dep dependencies x ../x)"; krate z z
+lock
+changed base/src/lib.rs; scoped "dev で使う側の先へはたどらない" "-p base -p x" 2/4
+
 # --- changed-paths の code-files をそのまま渡せる
 workspace '"a", "b", "z"'
 krate a a; krate b b "$(dep dependencies a ../a)"; krate z z
 printf 'x\n' > CLAUDE.md
+lock
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 { git add -A && git commit -qm base && git checkout -q -b pr; } || exit 2
 BASE=$(git rev-parse HEAD) || exit 2
@@ -151,6 +269,7 @@ for name in user devuser; do
   mkdir -p "crates/$name/tests"; echo '#[test] fn t() { assert_eq!(base::f(), 1); }' > "crates/$name/tests/t.rs"
 done
 echo '#[test] fn must_not_run() { panic!(); }' >> crates/alone/src/lib.rs
+lock
 changed crates/base/src/lib.rs; scoped "cargo test: 範囲" "-p base -p devuser -p user" 3/4
 read -r -a scope <<< "${SCOPE:---workspace}"
 if LOG=$(cargo test --offline "${scope[@]}" 2>&1); then ok; else ng "cargo test: 正しい変更: $LOG"; fi

@@ -3,21 +3,41 @@
 #   $root     リポジトリのルートの絶対パス
 #   $max      全体実行にする割合（%）
 #   $changed  「最も近い Cargo.toml のあるディレクトリ<TAB>変更ファイル」の行（ルートからの相対。ルートは空）
+#   $links    先が変わったか分からない symlink と submodule の `git ls-files -s` の行
+#   $lock     workspace の Cargo.lock の中身
 #   出力      「理由|再テストする crate の数|member の数|scope」の 1 行。scope が空なら全体実行
 # 想定した形と違うものはすべて全体実行にする。jq 1.6 で動く機能だけを使う。
 
 def stop($reason): error({reason: $reason});
 def need(cond): if cond then . else stop("metadata-invalid") end;
+def need_lock(cond): if cond then . else stop("lockfile-invalid") end;
 def is_text: type == "string" and length > 0;
 def has_dots: test("(\\A|/)\\.{0,2}(/|\\z)");
+def parent: split("/")[:-1] | join("/");
 
 # ルートからの相対パス。ルートの外と、正規化されていないパス（`.`・`..`・空のセグメント）は null
 def relative: if startswith($root + "/") then .[($root | length) + 1:] | if has_dots then null else . end else null end;
 
 # パスを含む member（$by_dir の値）のうち、dir が最も長いもの。セグメント単位で比べる
-def owner($by_dir):
+def nearest_member($by_dir):
   split("/") as $seg
   | [range(($seg | length) - 1; -1; -1) as $n | $by_dir[$seg[:$n] | join("/")] // empty][0];
+
+# 変更されたパスの持ち主。workspace のルートの package の dir は全 member を含む共有の場所なので、自分の target の
+# ファイルと、target のあるディレクトリ（package の dir 自身と、他の member を含むディレクトリを除く）の中だけを持つ
+def owner($by_dir; $shared):
+  . as $path
+  | nearest_member($by_dir) as $m
+  | if $m == null then null
+    elif all($shared[]; . != $m.dir) then $m
+    elif any($m.sources[]; relative as $source
+      | $source != null and ($source == $path
+        or (($source | parent) as $d
+          | $d != $m.dir
+            and ($path | startswith($d + "/"))
+            and (any($by_dir | keys[]; startswith($d + "/")) | not))))
+    then $m
+    else null end;
 
 # 依存 1 件を {name, kind, path} にする。kind は hard（normal / build）か dev
 def dependency:
@@ -38,10 +58,20 @@ def member:
   | need($manifest != null and ($manifest | test("(\\A|/)Cargo\\.toml\\z")))
   | {
       name,
-      dir: ($manifest | if . == "Cargo.toml" then "" else .[:-11] end),
+      dir: ($manifest | parent),
       deps: [.dependencies[] | dependency],
       sources: [.targets[].src_path]
     };
+
+# Cargo.lock の [[package]] を {name, deps} にする。cargo が書く形（1 行 1 件）だけを受け付ける
+def locked_packages:
+  ("\n" + gsub("\r\n"; "\n")) | split("\n[[")[1:]
+  | [.[] | split("\n") | select(.[0] == "package]]")
+      | [.[] | select(startswith("name = ")) | .[8:] | rtrimstr("\"")] as $names
+      | [.[] | select(startswith(" \"")) | .[2:] | split("\"")[0] | split(" ")[0]] as $deps
+      | need_lock(($names | length) == 1 and ($names[0] | is_text))
+      | need_lock(all(.[]; (startswith("dependencies") | not) or . == "dependencies = ["))
+      | {name: $names[0], deps: $deps}];
 
 def closure($rdeps):
   . as $set
@@ -58,48 +88,63 @@ def graph:
   # -p に渡せる名前だけにする。`\A` と `\z` を使う（`$` は末尾の改行の手前にも一致する）。先頭の - はオプションになる
   | if all(.packages[]; .name | test("\\A[A-Za-z0-9_][A-Za-z0-9_-]*\\z")) then . else stop("invalid-crate-name") end
   | need(([.packages[].id] | sort) == ($ids | sort))
+  | [(.workspace_root | if . == $root then "" else relative end), ""] as $shared
+  | need($shared[0] != null)
   | [.packages[] | member] as $members
-  | (reduce $members[] as $m ({}; .[$m.dir] = $m.name)) as $by_dir
+  | (reduce $members[] as $m ({}; .[$m.dir] = $m)) as $by_dir
   | (reduce $members[] as $m ({}; .[$m.name] = $m.dir)) as $by_name
   | need(($by_dir | length) == ($members | length) and ($by_name | length) == ($members | length))
 
-  # 依存先は名前や別名（rename）ではなく path で member に対応づける。optional と target 別の依存も常に辺にする
+  # -p は名前だけで指すので、同じ名前のパッケージが他にあると（版違いの間接依存など）曖昧になり失敗する
+  | ($lock | locked_packages) as $locked
+  | (reduce $locked[] as $p ({}; .[$p.name] += 1)) as $seen
+  | need_lock(all($members[]; $seen[.name] != null))
+  | if all($members[]; $seen[.name] == 1) then . else stop("ambiguous-crate-name") end
+
+  # 依存先は名前や別名（rename）ではなく path で member に対応づける。optional と target 別の依存も常に辺にする。
+  # member でない依存先は名前の節点にする
   | [
       $members[] as $m | $m.deps[]
       | (if .path == null then null
          elif .path == $root then ""
          else .path | relative end) as $dir
-      | (if $dir == null then null else $by_dir[$dir] end) as $to
+      | (if $dir == null then null else $by_dir[$dir].name end) as $to
       | .name as $name
       | need($to == null or $to == $name)
-      # member と同じ名前の別のパッケージがあると -p が曖昧になり、差し替えられた member の可能性も残る
+      # member と同じ名前なのに member の path でないもの（差し替えられた member の可能性もある）
       | if $to == null and ($by_name | has($name)) then stop("ambiguous-crate-name") else . end
-      | {from: $m.name, to: $to, kind, local: (.path != null)}
+      | {from: $m.name, to: $name, kind, outside: ($to == null and .path != null)}
     ] as $edges
 
-  # member でない path 依存の先は --no-deps に現れず、そこから member へ戻る依存がありうる。package の dir の外
-  # （別の member の中を含む）にある target の変更も、dir の対応づけでは分からない。どちらも常に再テストする
-  | [$edges[] | select(.to == null and .local and .kind == "hard") | .from] as $opaque
-  | [$edges[] | select(.to == null and .local and .kind == "dev") | .from] as $opaque_dev
+  # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
+  # package の dir の外（別の member の中を含む）にある target と、package の中の symlink と submodule
+  # （$links）の先は、dir の対応づけでは変更が分からない。これらを持つ member は常に再テストする
+  | [$edges[] | select(.outside and .kind == "hard") | .from] as $opaque
+  | [$edges[] | select(.outside and .kind == "dev") | .from] as $opaque_dev
   | [
       $members[] as $m
-      | select(any($m.sources[]; relative as $p | $p == null or ($p | owner($by_dir)) != $m.name))
+      | select(any($m.sources[]; relative as $p | $p == null or ($p | nearest_member($by_dir)).name != $m.name))
       | $m.name
     ] as $scattered
+  | [$links | split("\n")[] | select(. != "") | split("\t")[1:] | join("\t") | owner($by_dir; $shared) // empty | .name] as $linked
 
   | [
       $changed | need(endswith("\n")) | .[:-1] | split("\n")[] | split("\t")
       | need(length == 2)
       | . as [$nearest, $path]
-      | ($path | owner($by_dir)) as $name
-      | if $name == null or $by_name[$name] != $nearest then stop("unmapped-path") else $name end
+      | ($path | owner($by_dir; $shared)) as $m
+      | if $m == null or $m.dir != $nearest then stop("unmapped-path") else $m.name end
     ] as $touched
 
-  | (reduce ($edges[] | select(.to != null and .kind == "hard")) as $e ({}; .[$e.to] += [$e.from])) as $rdeps
-  | ($touched + $opaque + $scattered | unique | closure($rdeps)) as $closure
+  # 差し替え（[patch] など）や外の path 依存を経由して member に戻る辺は、Cargo.lock の member でないパッケージの
+  # 依存に現れる。それらの節点も通して逆向きにたどり、最後に member だけを残す
+  | (reduce ($edges[] | select(.kind == "hard")) as $e ({}; .[$e.to] += [$e.from])) as $direct
+  | (reduce ($locked[] | select(.name as $n | $by_name | has($n) | not)) as $p ($direct;
+      reduce $p.deps[] as $d (.; .[$d] += [$p.name]))) as $rdeps
+  | ($touched + $opaque + $scattered + $linked | unique | closure($rdeps)) as $closure
   | (reduce $closure[] as $n ({}; .[$n] = true)) as $in_closure
-  | [$edges[] | select(.to != null and .kind == "dev" and $in_closure[.to]) | .from] as $dev_users
-  | ($closure + $dev_users + $opaque_dev | unique) as $affected
+  | [$edges[] | select(.kind == "dev" and $in_closure[.to]) | .from] as $dev_users
+  | ($closure + $dev_users + $opaque_dev | unique | map(select(. as $n | $by_name | has($n)))) as $affected
 
   | ($affected | length) as $count
   | ($members | length) as $total

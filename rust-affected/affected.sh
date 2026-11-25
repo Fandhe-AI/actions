@@ -1,25 +1,47 @@
 #!/usr/bin/env bash
 # 変更ファイルから、再テストする crate（`cargo test` の `-p` の並び）を求める。
 # 判断できないときは必ず全体実行（scope が空）に倒す。テストすべき crate を落とすのが最も重い誤り。
-# bash 3.2 互換。cargo・git・jq（1.6 以上）と基本コマンドだけを使う。cargo は --offline で呼ぶ
-# （指定のツールチェーンが無いときに rustup が取得しうるので、導入は呼び出し側が先に済ませる）。
+# bash 3.2 互換。cargo・git・jq（1.6・1.7・1.7.1・1.8.2 で確認）と基本コマンドだけを使う。
 #
 # 入力（環境変数）:
 #   CODE_FILES     changed-paths の code-files（1 行 1 パスの一覧ファイル。パスはリポジトリのルートからの相対）
-#   MANIFEST_PATH  対象の workspace の Cargo.toml（既定 Cargo.toml。作業ディレクトリからの相対か絶対）
+#   MANIFEST_PATH  対象の workspace の Cargo.toml（既定 Cargo.toml。リポジトリの中。作業ディレクトリからの相対か絶対）
 #   MAX_PERCENT    影響を受ける crate がこの割合（%）以上なら全体実行（0〜100 の整数。既定 70）
-#   作業ディレクトリは changed-paths を実行したリポジトリの中であること
 #
 # 出力（標準出力に次の 4 行だけ。値は検証済みの文字だけで、$GITHUB_OUTPUT へそのまま書ける形）:
 #   scope=-p a -p b     crate 名の昇順。空は全体実行（--workspace）
-#   reason=<固定の語彙>  scope があるときは必ず scoped。語彙は is_full_reason の説明を参照
+#   reason=<固定の語彙>  scope があるときは必ず scoped。全体実行の理由は次のどれか
+#     no-code-files invalid-code-files unsafe-path invalid-max-percent invalid-manifest-path
+#     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
+#     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed
+#     invalid-crate-name ambiguous-crate-name unmapped-path max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
 # 全体実行も内部エラーも終了コードは 0。0 以外で終わるか 4 行が揃わないとき、呼び出し側は全体実行として扱う。
 #
-# 対象外（呼び出し側が先に判定する）: イベントの種類、Cargo.lock・ツールチェーン・.cargo などの変更、
-# [patch] / [replace] / paths による差し替え、依存グラフに現れない入力（別の crate のファイルの include など）。
-# Windows は cargo が返すパスの形が違うので常に全体実行（metadata-invalid など）になる。
+# 前提（確かめずに信頼するもの）:
+#   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致、差分の
+#     完全さ（改名の両側を含む）、削除された symlink と submodule は changed-paths が判定する（一覧からは分からない）。
+#     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない
+#   - PATH・CARGO_HOME・RUSTUP_HOME・RUSTUP_TOOLCHAIN などの環境と、ignore された生成物。PR のコードを実行する
+#     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）
+#   - cargo は / で起動し、リポジトリと祖先の rust-toolchain と .cargo を読ませない。そのため rustup の既定の
+#     toolchain（rustup default か RUSTUP_TOOLCHAIN）が要る。無いとき、それが manifest を読めない版のときは
+#     metadata-failed になる。既定の toolchain が未導入のときの自動導入は RUSTUP_AUTO_INSTALL=0 で止める
+#     （rustup 1.29.3 で確認。この変数を知らない古い rustup は取得しにいくことがある）
+#
+# 対象外（判定しない。利用側が承知して使う）:
+#   - イベントの種類（PR 以外は全体実行）。呼び出し側が先に判定する
+#   - feature の統合の差。cargo は選んだ crate だけで依存の feature を統合するので、`-p` と `--workspace` では
+#     同じ crate が違う feature の組でビルドされうる。ある member が共有する依存の feature を有効にする構成では、
+#     (1) その feature の下でだけ落ちる別の member のテストが、その member だけの変更では通る（--workspace では落ちる）。
+#     (2) その feature に頼って feature を宣言していない member は、--workspace ではビルドできても -p ではできない。
+#     再テスト対象を広げても無くせないので、PR は範囲を絞り main は常に全体実行する運用と、各 member が `-p` 単独で
+#     ビルドできることを前提にする。main の全体実行が無い repo では使わない
+#   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
+#     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
+#   - [patch] / [replace] / paths などの差し替えは、Cargo.lock に現れる辺だけを見る
+#   - Windows（cargo が返すパスの形が違うので metadata-invalid などになり、常に全体実行）
 set -euo pipefail
 export LC_ALL=C
 unset CDPATH
@@ -64,41 +86,57 @@ finish() { # 理由 [scope 再テストする crate の数 member の数]
   exit 0
 }
 
-# affected.jq が返してよい全体実行の理由。この他に本ファイルが no-code-files・invalid-code-files・
-# unsafe-path・invalid-max-percent・missing-tool・invalid-manifest-path・repo-root-failed・
-# manifest-changed・special-file・metadata-failed・graph-failed・internal-error を返す
+# affected.jq が返してよい全体実行の理由
 is_full_reason() {
   case "$1" in
-    metadata-invalid | invalid-crate-name | ambiguous-crate-name | unmapped-path | max-percent) return 0 ;;
+    metadata-invalid | lockfile-invalid | invalid-crate-name | ambiguous-crate-name | unmapped-path | max-percent) return 0 ;;
   esac
   return 1
 }
 
-# パスの変更が Cargo.toml か（大文字小文字を区別しないファイルシステムでは綴り違いも同じファイルになる）
-is_manifest() {
-  local rc=1
+# 変更されたら範囲を絞らないパスの理由を path_reason に入れる（該当しなければ空）。manifest と lockfile が変わると
+# 変更後のグラフだけでは判断できず、toolchain と cargo・git の設定は全 crate のビルドに効く。どの階層でも、
+# 大文字小文字を区別せずに判定する（区別しないファイルシステムでは綴り違いも同じファイルになる）
+classify_path() {
+  path_reason=""
   shopt -s nocasematch
-  case "$1" in
-    Cargo.toml | */Cargo.toml) rc=0 ;;
+  case "/$1" in
+    */Cargo.toml) path_reason="manifest-changed" ;;
+    */Cargo.lock | */rust-toolchain | */rust-toolchain.toml | */.cargo | */.cargo/* | /.github | /.github/* | \
+      /.gitmodules | /.lfsconfig | */.gitattributes | */.gitignore) path_reason="build-config-changed" ;;
   esac
   shopt -u nocasematch
-  return "${rc}"
 }
 
 # パスに最も近い Cargo.toml のあるディレクトリ（ルートは空）を nearest に入れる。member の中にある member でない
 # パッケージ（exclude したもの・fixture など）のファイルを、外側の member に対応づけないために使う
 find_nearest_manifest() {
+  local file
   nearest=$1
   while :; do
     case "${nearest}" in
       */*) nearest=${nearest%/*} ;;
       *) nearest="" ;;
     esac
-    local file="${root}/${nearest:+${nearest}/}Cargo.toml"
+    file="${root}/${nearest:+${nearest}/}Cargo.toml"
     if [ -e "${file}" ] || [ -L "${file}" ] || [ -z "${nearest}" ]; then
       return 0
     fi
   done
+}
+
+# ルートの下のパスの途中か末尾に symlink があるか
+has_symlink() {
+  local rest=${1#"${root}"/} current=${root}
+  while [ -n "${rest}" ]; do
+    current=${current}/${rest%%/*}
+    [ ! -L "${current}" ] || return 0
+    case "${rest}" in
+      */*) rest=${rest#*/} ;;
+      *) rest="" ;;
+    esac
+  done
+  return 1
 }
 
 max_percent=${MAX_PERCENT:-70}
@@ -108,11 +146,12 @@ max_percent=${MAX_PERCENT:-70}
 [ -n "${CODE_FILES:-}" ] || finish no-code-files
 { [ -f "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
 
-for name in cargo git jq mktemp cat tr tail dirname; do
+for name in cargo git jq mktemp cat tr tail grep dirname; do
   command -v "${name}" > /dev/null 2>&1 || finish missing-tool
 done
 
 work_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rust-affected.XXXXXX" 2> /dev/null) || finish internal-error
+work_dir=$(cd -P -- "${work_dir}" 2> /dev/null && pwd -P) || finish internal-error
 here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2> /dev/null && pwd -P) || finish internal-error
 
 # 一覧は写しを取り、以降は写しだけを読む。許可した文字（changed-paths と同じ）と改行以外を 1 文字でも
@@ -126,13 +165,14 @@ last_byte=$(tail -c 1 < "${work_dir}/list" && printf x) || finish internal-error
 printf '%s\n' "${END_MARK}" >> "${work_dir}/list" || finish internal-error
 
 # cargo は渡した綴りの絶対パスを返すので、リポジトリのルートと manifest をどちらも実体のパスに揃える
-root=$(git rev-parse --show-toplevel 2> /dev/null) || finish repo-root-failed
+root=$(git rev-parse --show-toplevel 2> /dev/null && printf x) || finish repo-root-failed
+root=${root%$'\n'x}
 case "${root}" in
   /*) ;;
   *) finish repo-root-failed ;;
 esac
-root=$(cd -P -- "${root}" 2> /dev/null && pwd -P) || finish repo-root-failed
 [[ "${root}" != *[[:cntrl:]]* ]] || finish repo-root-failed
+root=$(cd -P -- "${root}" 2> /dev/null && pwd -P) || finish repo-root-failed
 
 manifest=${MANIFEST_PATH:-Cargo.toml}
 case "${manifest}" in
@@ -141,11 +181,16 @@ case "${manifest}" in
 esac
 [ "${manifest##*/}" = Cargo.toml ] && [ -f "${manifest}" ] || finish invalid-manifest-path
 manifest_dir=$(cd -P -- "${manifest%/*}/" 2> /dev/null && pwd -P) || finish invalid-manifest-path
+case "${manifest_dir}/" in
+  "${root}"/*) ;;
+  *) finish invalid-manifest-path ;;
+esac
 
-# 入力は fd で明示的に開く（ループへのリダイレクトの失敗は set -e で途中で終わるため）
+# 一覧の全行を、cargo を起動する前に判定する
 exec 4< "${work_dir}/list" || finish internal-error
 exec 5> "${work_dir}/changed" || finish internal-error
 ended=0
+paths=()
 while IFS= read -r path <&4; do
   [ "${ended}" = 0 ] || finish internal-error
   if [ "${path}" = "${END_MARK}" ]; then
@@ -156,25 +201,91 @@ while IFS= read -r path <&4; do
   case "/${path}/" in
     *//* | *./* | *' /'*) finish unsafe-path ;;
   esac
-  # グラフは変更後の manifest からしか求められないので、manifest が変わったら信用しない
-  if is_manifest "${path}"; then
-    finish manifest-changed
-  fi
+  classify_path "${path}"
+  [ -z "${path_reason}" ] || finish "${path_reason}"
   # 通常ファイルか、削除されて無いものだけを扱う（submodule・symlink・ディレクトリに変わったパスは扱わない）
   if [ -L "${root}/${path}" ] || { [ -e "${root}/${path}" ] && [ ! -f "${root}/${path}" ]; }; then
     finish special-file
   fi
   find_nearest_manifest "${path}"
+  paths[${#paths[@]}]=${path}
   printf '%s\t%s\n' "${nearest}" "${path}" >&5 || finish internal-error
 done
 exec 4<&- || finish internal-error
 exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
 
+# 追跡している symlink と submodule（mode 120000 / 160000）のうち、先の変更が一覧のパスからは分からないものを
+# 集める。名前の改行は置き換えて 1 行 1 件にする
+git -c core.fsmonitor=false ls-files -s -z --full-name -- ':/' > "${work_dir}/index" 2> /dev/null || finish repo-root-failed
+tr '\n\0' '\001\n' < "${work_dir}/index" > "${work_dir}/entries" || finish internal-error
+rc=0
+grep -E '^1[26]0000 ' < "${work_dir}/entries" > "${work_dir}/tracked" || rc=$?
+[ "${rc}" -le 1 ] || finish internal-error
+printf '%s\n' "${END_MARK}" >> "${work_dir}/tracked" || finish internal-error
+exec 4< "${work_dir}/tracked" || finish internal-error
+exec 5> "${work_dir}/links" || finish internal-error
+ended=0
+while IFS= read -r entry <&4; do
+  if [ "${entry}" = "${END_MARK}" ]; then
+    ended=1
+    continue
+  fi
+  # 指し先が通常ファイルなら、それが一覧にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
+  file=${root}/${entry#*$'\t'}
+  if [ -f "${file}" ]; then
+    hit=0
+    for path in "${paths[@]}"; do
+      if [ "${file}" -ef "${root}/${path}" ]; then
+        hit=1
+        break
+      fi
+    done
+    [ "${hit}" = 1 ] || continue
+  fi
+  printf '%s\n' "${entry}" >&5 || finish internal-error
+done
+exec 4<&- || finish internal-error
+exec 5>&- || finish internal-error
+[ "${ended}" = 1 ] || finish internal-error
+
+# --no-deps を外さない。外すと依存の解決のために rustc が起動し、.cargo/config.toml の rustc-wrapper などで PR の
+# コードが動きうる（レジストリの取得も要る）。/ で起動するのは、rustup が cwd の祖先の rust-toolchain（path は任意の
+# cargo を指せる）を、cargo が cwd の祖先の .cargo/config.toml を読むため。変更の有無に依らず読ませない。
 # cargo と jq のエラー出力には Cargo.toml の中身が出る（workflow command になりうる）ので捨てる
-cargo metadata --no-deps --format-version 1 --offline --manifest-path "${manifest_dir%/}/Cargo.toml" \
-  < /dev/null > "${work_dir}/metadata.json" 2> /dev/null || finish metadata-failed
-result=$(jq -rs --arg root "${root}" --argjson max "${max_percent}" --rawfile changed "${work_dir}/changed" \
+(cd / && RUSTUP_AUTO_INSTALL=0 cargo metadata --no-deps --format-version 1 --offline \
+  --manifest-path "${manifest_dir}/Cargo.toml") < /dev/null > "${work_dir}/metadata.json" 2> /dev/null || finish metadata-failed
+
+# manifest と target のパスに symlink があると、変更として現れるのは別のパスになるので範囲を絞らない。
+# jq は $HOME/.jq を読み込むので、HOME をそれが無い場所に向ける
+HOME=${work_dir} jq -rs --arg mark "${END_MARK}" '
+  .[0] | (.workspace_root, (.packages[] | .manifest_path, .targets[].src_path), $mark)
+  | if type == "string" and all(explode[]; . >= 32 and . != 127) then . else error("path") end
+' < "${work_dir}/metadata.json" > "${work_dir}/paths" 2> /dev/null || finish metadata-invalid
+exec 4< "${work_dir}/paths" || finish internal-error
+workspace_root=""
+ended=0
+while IFS= read -r path <&4; do
+  if [ "${path}" = "${END_MARK}" ]; then
+    ended=1
+    continue
+  fi
+  [ -n "${workspace_root}" ] || workspace_root=${path}
+  case "${path}" in
+    "${root}"/*) ! has_symlink "${path}" || finish symlinked-path ;;
+  esac
+done
+exec 4<&- || finish internal-error
+[ "${ended}" = 1 ] || finish internal-error
+case "${workspace_root}/" in
+  "${root}"/*) ;;
+  *) finish metadata-invalid ;;
+esac
+lockfile=${workspace_root}/Cargo.lock
+[ -f "${lockfile}" ] && [ ! -L "${lockfile}" ] && [ -r "${lockfile}" ] || finish lockfile-invalid
+
+result=$(HOME=${work_dir} jq -rs --arg root "${root}" --argjson max "${max_percent}" \
+  --rawfile changed "${work_dir}/changed" --rawfile links "${work_dir}/links" --rawfile lock "${lockfile}" \
   -f "${here}/affected.jq" < "${work_dir}/metadata.json" 2> /dev/null) || finish graph-failed
 
 # 結果は「理由|再テストする crate の数|member の数|scope」の 1 行。形を確かめたものだけを出力する

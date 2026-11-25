@@ -11,8 +11,12 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ra-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 ROOT=$(cd "$ROOT" && pwd -P) || exit 2
 for name in $(compgen -e); do
-  case "$name" in GIT_* | CARGO_BUILD_* | CARGO_TARGET_* | RUSTFLAGS | RUSTC_WRAPPER) unset "$name" ;; esac
+  case "$name" in GIT_* | CARGO | CARGO_* | RUSTC* | RUSTFLAGS | RUSTDOC* | RUSTUP_TOOLCHAIN | RUSTUP_AUTO_INSTALL | MAX_PERCENT | MANIFEST_PATH) unset "$name" ;; esac
 done
+# 呼び出し元の cargo の設定と、~/.jq・~/.gitconfig が検査に効かないようにする（toolchain は RUSTUP_HOME のものを使う）
+export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
+mkdir -p "$ROOT/home" "$ROOT/cargo-home" || exit 2
+export HOME=$ROOT/home CARGO_HOME=$ROOT/cargo-home
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # 以降でこれらを変えるので、実物の場所を先に控える
 REAL_PATH=$PATH
@@ -20,7 +24,7 @@ for name in git jq; do
   command -v "$name" > /dev/null || { echo "$name が無い" >&2; exit 2; }
 done
 [ "$NO_CARGO" = 1 ] || command -v cargo > /dev/null || { echo "cargo が無い" >&2; exit 2; }
-export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
+export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://127.0.0.1:9 CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
 
 n=0 pass=0 fail=0
 ok() { pass=$((pass + 1)); }
