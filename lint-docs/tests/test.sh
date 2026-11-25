@@ -61,6 +61,48 @@ extract "Resolve checkout depth" 1 run > "$ROOT/steps/depth.sh"
 extract "Resolve checkout depth" 2 run > "$ROOT/steps/depth-yamllint.sh"
 extract "Detect changed files" 1 run > "$ROOT/steps/detect.sh"
 extract "Run markdownlint" 1 run > "$ROOT/steps/run.sh"
+# UTF-8 の判定の正規表現を、python3 の厳密な decode を正解として、ランダムなバイト列の名前で照合する
+utf8_unit() {
+  local re names valid got
+  if ! command -v python3 > /dev/null 2>&1; then skip=$((skip + 1)); return 0; fi
+  re=$(grep -E "^readonly UTF8_RE=" "$ROOT/steps/detect.sh") || { ng "UTF8_RE の定義が無い"; return 0; }
+  eval "${re#readonly }"
+  names=$ROOT/utf8.names valid=$ROOT/utf8.valid
+  python3 - "$names" "$valid" << 'PYTHON'
+import random, sys
+r = random.Random(256)
+names, valid = open(sys.argv[1], 'wb'), open(sys.argv[2], 'w')
+edge = [0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef,
+        0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xf7, 0xf8, 0xfe, 0xff]
+def piece():
+    k = r.random()
+    if k < .35: return bytes(r.choice(edge) for _ in range(r.randint(1, 4)))
+    if k < .5: return bytes(r.randint(1, 255) for _ in range(r.randint(1, 4)))
+    if k < .85: return chr(r.choice([r.randint(0x80, 0x7ff), r.randint(0x800, 0xd7ff), r.randint(0xe000, 0xffff),
+                                      r.randint(0x10000, 0x10ffff)])).encode()
+    return bytes([r.randint(0x20, 0x7e)])
+cases = []
+# 正しい並びを間に挟んだもの（間を取り除くと正しく見える）
+for a in [b'\xe3', b'\xf0\x9f', b'\xc3', b'\xe0\xa0', b'\xed', b'\xf4']:
+    for mid in ['\u00e9', '\u3042', '\U0001f600', '\u00df', '\u00e9\u3042']:
+        for b in [b'\x81\x82', b'\x80', b'\xa9\x80', b'\x8f\xbf\xbf']:
+            cases.append(a + mid.encode() + b)
+cases += [bytes([x]) for x in range(1, 256) if x != 10]
+cases += [b''.join(piece() for _ in range(r.randint(1, 6))) for _ in range(5000)]
+for i, c in enumerate(cases, 1):
+    c = c.replace(b'\n', b'n').replace(b'\0', b'z')
+    try:
+        c.decode('utf-8')
+        valid.write('%d\n' % i)
+    except UnicodeDecodeError:
+        pass
+    names.write(c + b'\n')
+PYTHON
+  got=$(LC_ALL=C grep -aExn -- "${UTF8_RE}" "$names" | LC_ALL=C sed -n 's/^\([0-9]*\):.*/\1/p') || got=""
+  expect "UTF-8 の判定と python3 の decode（$(wc -l < "$names" | tr -d ' ') 件）" "$got" "$(cat "$valid")"
+  expect "UTF-8 の判定で不正なもの" "$(LC_ALL=C grep -aEvxc -- "${UTF8_RE}" "$names")" \
+    "$(($(wc -l < "$names") - $(wc -l < "$valid")))"
+}
 for f in depth depth-yamllint detect run; do
   [ -s "$ROOT/steps/$f.sh" ] || { echo "$f の run を取り出せない" >&2; exit 2; }
   case "$(cat "$ROOT/steps/$f.sh")" in
@@ -75,6 +117,7 @@ step() { "$SUT_BASH" --noprofile --norc -eo pipefail "$ROOT/steps/$1.sh"; }
 expect() { # 名前 実際 期待
   if [ "$2" = "$3" ]; then ok; else ng "$1: [$2] （期待 [$3]）"; fi
 }
+utf8_unit
 expect "changed-only の既定値" "$(awk '/^      changed-only:$/ { on = 1 } on && /^        (type|required|default):/ { print $1 $2 } on && /^        default:/ { exit }' "$WORKFLOW" | tr '\n' ' ')" \
   "type:boolean required:false default:false "
 # markdownlint ジョブの、run の本文とコメントを除いたすべて（step の順序・id・if・env・with など）を固定する
@@ -493,12 +536,23 @@ check "名前を同一視する FS の ASCII 以外の指し先" full ambiguous-
 new_repo; mkdir d; for i in $(seq 1 10); do echo '# t' > "d/f$i.md"; done
 for i in $(seq 1 101); do ln -s d "l$i"; done; commit_base; for i in $(seq 1 10); do echo x >> "d/f$i.md"; done; commit_merge
 check "リンク経由の対象 1010 件" full too-many-files
+# 上限は、.md の絞り込みの後の件数と、先に数えた指し先の無いリンクの数で決まる
+new_repo; mkdir d; for i in $(seq 1 1001); do echo x > "d/f$i.txt"; done; ln -s d lnk; commit_base
+for i in $(seq 1 1001); do echo y >> "d/f$i.txt"; done; commit_merge
+check "リンク経由の .md でない変更 1001 件" changed files=0
+many_alias() { # 指し先の無いリンクの数 リンク経由の対象の数
+  new_repo; mkdir d; for i in $(seq 1 "$2"); do echo '# t' > "d/f$i.md"; done; ln -s d lnk
+  for i in $(seq 1 "$1"); do ln -s nowhere "x$i.md"; done; commit_base
+  for i in $(seq 1 "$2"); do echo x >> "d/f$i.md"; done; commit_merge
+}
+many_alias 5 995; check "指し先の無いリンク 5 件とリンク経由の対象 995 件" changed files=1995
+many_alias 5 996; check "指し先の無いリンク 5 件とリンク経由の対象 996 件" full too-many-files
 new_repo; mkdir -p .agents/skills/s; echo '#bad' > .agents/skills/s/SKILL.md; ln -s .agents/skills skills; commit_base
 echo x >> src/a.rs; commit_merge
 check "ディレクトリのリンクがあっても 0 件" changed files=0
 new_repo; ln -s . docs/self; commit_base; echo x >> src/a.rs; commit_merge
 detect; expect "自分のディレクトリを指すリンク" "$MODE:${LOG##*reason=}" full:link-target
-for t in / /etc/hosts ../../x ../.. ./a.md a.md/. sub/../a.md sub//c.md x/./y .. $'a\tb' ; do
+for t in / /etc/hosts ../../x ../.. ./a.md a.md/. sub/../a.md sub//c.md x/./y .. $'a\tb' ..//b.md ../..//x.md .//b.md //b.md b.md// ../ ; do
   new_repo; ln -s "$t" docs/l.md; commit_base; echo x >> docs/b.md; commit_merge
   # 指し先はこのテストの外かもしれないので、全件の検査とは照合しない
   detect; expect "解決しない指し先: $t" "$MODE:${LOG##*reason=}" full:link-target
@@ -509,6 +563,9 @@ MERGE=$(git commit-tree "HEAD^{tree}" -p "$BASE" -p "$PR" -m merge); git update-
 check "NUL を含む指し先" full link-target
 new_repo; mkdir real; echo '#bad' > real/a.txt; ln -s a.txt real/x.md; ln -s real lnk; commit_base; echo x >> real/a.txt; commit_merge
 check "リンクを含む指し先" full link-chain
+# `../` を取り除くと空のセグメントが先頭の `/` に見える指し先（取り除いた後だけを見ると、変更を見落とす）
+new_repo; echo '#bad' > x.txt; ln -s ..//x.txt docs/l.md; commit_base; echo y >> x.txt; commit_merge
+detect; expect "取り除くと / で始まる指し先" "$MODE:${LOG##*reason=}" full:link-target
 new_repo; mkdir real; echo '#bad' > real/a.md; ln -s real d1; ln -s d1/a.md l.md; commit_base; echo x >> real/a.md; commit_merge
 check "リンクを経由する指し先" changed files=3; checked "リンクを経由する指し先の検査対象" $'d1/a.md\nl.md\nreal/a.md'
 new_repo; mkdir real; echo '#bad' > real/a.md; echo '#bad' > real/b.md; ln -s real d1; ln -s d1 d2; mkdir deep; ln -s ../d2 deep/d3; commit_base; echo x >> real/a.md; commit_merge
@@ -759,9 +816,12 @@ for f in 'docs/a~' 'docs/a!' 'docs/aZ' 'docs/a0'; do
   new_repo; GLOBS='docs'; echo x > "$f"; commit_merge
   check "末尾に許す文字: $f" changed files=1
 done
-# UTF-8 でない名前は、全件の検査が開けずに失敗するので全件にする（変更していなくても）。正しい UTF-8 の端の値は差分のまま
+# UTF-8 でない名前は、全件の検査が開けずに失敗するので全件にする（変更していなくても）。正しい並びを間に挟んで、
+# 取り除くと正しく見える並び（\xe3 + é + \x81\x82 など）も含める。正しい UTF-8 の端の値は差分のまま
 for f in $'\xff.md' $'\x80.md' $'\xc0\xaf.md' $'\xc3.md' $'\xe0\x9f\xbf.md' $'\xe3\x81.md' $'\xed\xa0\x80.md' $'\xf0\x8f\xbf\xbf.md' $'\xf4\x90\x80\x80.md' \
-  $'\xf5\x80\x80\x80.md' $'src/\xff.rs' $'\xff/x.rs'; do
+  $'\xf5\x80\x80\x80.md' $'src/\xff.rs' $'\xff/x.rs' \
+  $'\xe3\xc3\xa9\x81\x82.md' $'\xf0\xc3\xa9\x9f\x98\x80.md' $'\xe3\xe3\x81\x82\x81\x82.md' $'\xc3\xc3\xa9\xa9.md' $'\xed\xc3\xa9\x9f\xbf.md' \
+  $'\xf4\xe3\x81\x82\x8f\xbf\xbf.md' $'a\xe3\x81\x82\xc3.md'; do
   new_repo; git update-index --add --cacheinfo "100644,$(echo x | git hash-object -w --stdin),$f"; git commit -qm bytes; BASE=$(git rev-parse HEAD)
   git update-index --add --cacheinfo "100644,$(echo '#changed' | git hash-object -w --stdin),docs/a.md"; commit_merge index; git checkout-index -f docs/a.md
   detect; expect "UTF-8 でない名前: $f" "$MODE:${LOG##*reason=}" full:unsafe-path

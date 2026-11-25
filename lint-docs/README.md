@@ -180,9 +180,12 @@ API で解決して使う（値をでっち上げない）:
 
 ```bash
 # 例: reviewdog/action-setup の v1.5.0 タグのコミット SHA を解決
-gh api repos/reviewdog/action-setup/git/ref/tags/v1.5.0 --jq '.object'
+read -r type sha < <(gh api repos/reviewdog/action-setup/git/ref/tags/v1.5.0 --jq '.object.type + " " + .object.sha')
 # .object.type が "tag"（annotated tag）の場合はもう 1 段 dereference する
-gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
+if [ "${type}" = tag ]; then
+  sha=$(gh api "repos/reviewdog/action-setup/git/tags/${sha}" --jq '.object.sha')
+fi
+echo "${sha}"
 ```
 
 ## テスト
@@ -193,8 +196,11 @@ gh api repos/reviewdog/action-setup/git/tags/<tag-object-sha> --jq '.object.sha'
 macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
 ```bash
-npm install --prefix "<導入先>" --no-save --ignore-scripts markdownlint-cli@<markdownlint-version の既定の版>
-bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.yml "<導入先>"
+# markdownlint-version の既定の版を workflow から読み、一時ディレクトリに導入する
+version=$(awk '/^      markdownlint-version:$/ { on = 1 } on && /^        default:/ { print $2; exit }' .github/workflows/lint-docs.yml)
+prefix=$(mktemp -d)
+npm install --prefix "${prefix}" --no-save --no-audit --no-fund --ignore-scripts "markdownlint-cli@${version}"
+bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.yml "${prefix}"
 ```
 
 第 3 引数（npm の prefix）を省くと、**実物の markdownlint と照合する検査は skip になる**（最後の行の `skip=` に件数が
@@ -277,12 +283,12 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   | `ignore-negation` | `.markdownlintignore` に否定の行（`!` で始まる。前に空白や BOM、英数字と `.`・`_`・`/`・`*`・`?`・`#`・`\`・`]`・`-` 以外の文字があってもよい）がある。変更していないファイルの除外まで解くため。`\!` とコメントは否定とみなさない |
   | `unsupported-glob` | `markdownlint-globs` が空か、次の行がある: `-`・`!`・`/`・`~` で始まる、`..`・`\`・`:` を含む、`{`・`,`・`(`・`\|` の直後に `/` がある、ASCII の印字可能文字以外（日本語、全角の空白、タブなど）を含む |
   | `symlink-change` / `gitlink-change` / `type-change` | シンボリックリンク・submodule の参照・ファイルの種別が変わった |
-  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白以外の ASCII の印字可能文字で終わらない。または改行を含む名前か UTF-8 でない名前のファイルがリポジトリにあるか、制御文字を含む名前が変わった |
+  | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白以外の ASCII の印字可能文字で終わらない。または改行を含む名前か UTF-8 でない名前（overlong・サロゲート・U+10FFFF を超えるもの・途中で切れた並びを含む）のファイルがリポジトリにあるか、制御文字を含む名前が変わった |
   | `path-mismatch` | 対象のファイルかシンボリックリンクが、commit と同じ綴りでディスクに無い（大文字小文字や Unicode の NFC / NFD だけが違う名前を区別しない FS で起こる） |
   | `ambiguous-name` | 名前を同一視する FS（macOS など）で、変わったパス（削除を含む）かシンボリックリンクのパスに ASCII 以外の文字がある。ケルビン記号と `K`、長い s と `s`、合字のように、ASCII の glob や設定ファイルの名前と同じファイルになりうるため |
   | `case-collision` | 対象のファイルかシンボリックリンク（と、その祖先のディレクトリ）と大文字小文字だけが違う名前がリポジトリにある。除外の照合が大文字小文字を区別せず、変更していないファイルの除外まで解くため。ASCII・CJK・かな・ハングル・U+10000 以上（絵文字など）以外の文字は、どれも同じ文字とみなして比べる（`é.md` と `è.md` があれば全件） |
-  | `link-target` / `link-chain` | シンボリックリンクの指し先が、絶対パス・リポジトリの外・ルート・途中の `.` や `..` を含む（`link-target`）、別のリンクを含む・循環する（`link-chain`）。別のリンクを経由するものは順に解決する。変更に関わるかによらない |
-  | `too-many-files` | 対象のファイル・シンボリックリンク・リンク経由の対象のどれかが 1000 件を超える |
+  | `link-target` / `link-chain` | シンボリックリンクの指し先が、絶対パス・リポジトリの外・ルート・空のセグメント（`//`）・途中の `.` や `..` を含む（`link-target`）、別のリンクを含む・循環する（`link-chain`）。別のリンクを経由するものは順に解決する。変更に関わるかによらない |
+  | `too-many-files` | 対象のファイル・シンボリックリンク・リンク経由の対象のどれかが 1000 件を超える（リンク経由の対象は、作る途中で数えて打ち切る） |
   | `unverified-diff` / `diff-failed` / `no-temp-dir` / `ignore-write-failed` | 差分の基準を確かめられない、または差分の取得や判定の途中で失敗した |
 
   判定のステップ自体が失敗したとき（判定に使う `git` などのコマンドが古くて使えないときを含む。git 2.17 では

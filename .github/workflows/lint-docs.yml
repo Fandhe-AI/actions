@@ -505,8 +505,9 @@ jobs:
             size=$(git cat-file -s "${link_oids[i]}" 2> /dev/null) || full diff-failed
             [ "${size}" = "${#target}" ] || full link-target
             target=${target%/}
-            case "${target}" in
-              '' | /* | *[[:cntrl:]]*) full link-target ;;
+            # 空のセグメント（`//`）は、先頭の `../` を取り除く前の綴りで確かめる（`..//x` は取り除くと `/x` になる）
+            case "/${target}/" in
+              *//* | *[[:cntrl:]]*) full link-target ;;
             esac
             unambiguous "${target}" || full ambiguous-name
             parent=""
@@ -517,7 +518,7 @@ jobs:
               if [ "${target}" = .. ]; then target=""; else target=${target#../}; fi
             done
             case "/${target}/" in
-              */./* | */../* | ?*//*) full link-target ;;
+              */./* | */../* | *//*) full link-target ;;
             esac
             if [ -n "${parent}" ] && [ -n "${target}" ]; then target="${parent}/${target}"; else target="${parent}${target}"; fi
             [ -n "${target}" ] || full link-target
@@ -526,39 +527,66 @@ jobs:
             if [ ! -f "${path}" ] && is_candidate "${path}"; then targets[${#targets[@]}]=${path}; fi
           done
           # 変更したファイルに対応するリンクのパスと、その変更したファイルを 1 行ずつ返す（大文字小文字は区別しない）。
-          # 終了コード 3 は、リンクを含む指し先か、解決しきれない（循環する）指し先
+          # 名前の照合はパスの区切りごとの表引きで行い、対象（.md の絞り込みの後）を書くたびに数える。
+          # 終了コード 3 は、リンクを含む指し先か、解決しきれない（循環する）指し先。4 は対象が上限を超えた
           rc=0
-          CHANGED_LIST="${work}/changed" awk -F '\t' '
-            { link[NR] = $1; dest[NR] = $2 }
+          CHANGED_LIST="${work}/changed" LIMIT=$((MAX_FILES - ${#targets[@]})) MD_ONLY="${md_only}" awk -F '\t' '
+            # 先頭の区切りまでの部分（最初のセグメントから順に）を pre[1..n] に入れ、個数を返す
+            function prefixes(s, pre,   n, seg, m) {
+              n = split(s, seg, "/")
+              pre[1] = seg[1]
+              for (m = 2; m <= n; m++) pre[m] = pre[m - 1] "/" seg[m]
+              return n
+            }
+            {
+              link[NR] = $1
+              dest[NR] = $2
+              byname[tolower($1)] = NR
+              # リンクの祖先のディレクトリ
+              k = prefixes(tolower($1), pre)
+              for (m = 1; m < k; m++) anc[pre[m]] = 1
+            }
             END {
-              list = ENVIRON["CHANGED_LIST"]
-              while ((got = (getline line < list)) > 0) { c[++n] = line; low[n] = tolower(line) }
-              if (got < 0) exit 2
               for (i = 1; i <= NR; i++) {
                 # 指し先の先頭がリンク（リンク自身を含む）なら、その指し先に置き換える
                 r = dest[i]
                 hops = 0
                 do {
-                  for (j = 1; j <= NR; j++) if (index(tolower(r) "/", tolower(link[j]) "/") == 1) break
-                  if (j <= NR) {
-                    r = dest[j] substr(r, length(link[j]) + 1)
+                  j = 0
+                  k = prefixes(tolower(r), pre)
+                  for (m = 1; m <= k; m++) if (pre[m] in byname) { j = byname[pre[m]]; break }
+                  if (j) {
+                    r = dest[j] substr(r, length(pre[m]) + 1)
                     if (++hops > 40) exit 3
                   }
-                } while (j <= NR)
-                real[i] = r
-                for (j = 1; j <= NR; j++) if (index(tolower(link[j]), tolower(r) "/") == 1) exit 3
+                } while (j)
+                if (tolower(r) in anc) exit 3
+                r = tolower(r)
+                owners[r] = (r in owners) ? owners[r] " " i : i
               }
-              for (i = 1; i <= NR; i++) {
-                r = tolower(real[i])
-                for (j = 1; j <= n; j++) {
-                  if (low[j] == r) print link[i] "\t" c[j]
-                  else if (index(low[j], r "/") == 1) print link[i] substr(c[j], length(r) + 1) "\t" c[j]
+              limit = ENVIRON["LIMIT"] + 0
+              md_only = ENVIRON["MD_ONLY"] == "1"
+              count = 0
+              list = ENVIRON["CHANGED_LIST"]
+              while ((got = (getline line < list)) > 0) {
+                k = prefixes(tolower(line), pre)
+                for (m = 1; m <= k; m++) {
+                  if (!(pre[m] in owners)) continue
+                  q = split(owners[pre[m]], ids, " ")
+                  for (x = 1; x <= q; x++) {
+                    out = link[ids[x]] substr(line, length(pre[m]) + 1)
+                    if (md_only && tolower(out) !~ /\.md/) continue
+                    print out "\t" line
+                    if (++count > limit) exit 4
+                  }
                 }
               }
+              if (got < 0) exit 2
             }' "${work}/links" > "${work}/aliases" || rc=$?
           case "${rc}" in
             0) ;;
             3) full link-chain ;;
+            4) full too-many-files ;;
             *) full diff-failed ;;
           esac
           sources=()
@@ -573,15 +601,15 @@ jobs:
           exec 4<&- || full diff-failed
 
           # ---- UTF-8 でない名前 ----
-          # Node.js は開けず、全件の検査は変更していないファイルでも失敗する。別の名前と同じ文字列にもなる
+          # Node.js は開けず、全件の検査は変更していないファイルでも失敗する。別の名前と同じ文字列にもなる。
+          # 正しい並びだけからなる行の正規表現に、行全体が一致するかを 1 回で確かめる（並びを置換で消していくと、
+          # 消した後に離れたバイトがつながって正しい並びに見える）。overlong・サロゲート・U+10FFFF を超えるもの・
+          # 途中で切れた並びは一致しない。LC_ALL=C なので、範囲はバイトの値で比べる
+          readonly UTF8_RE=$'^([\x01-\x7f]|[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf][\x80-\xbf]|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf][\x80-\xbf]|[\xf1-\xf3][\x80-\xbf][\x80-\xbf][\x80-\xbf]|\xf4[\x80-\x8f][\x80-\xbf][\x80-\xbf])*$'
           git ls-tree -r -t --full-tree --name-only -z "${head}" 2> /dev/null | tr '\000' '\n' > "${work}/names" ||
             full diff-failed
-          sed -e $'s/[\xc2-\xdf][\x80-\xbf]//g' -e $'s/\xe0[\xa0-\xbf][\x80-\xbf]//g' \
-            -e $'s/[\xe1-\xec\xee\xef][\x80-\xbf][\x80-\xbf]//g' -e $'s/\xed[\x80-\x9f][\x80-\xbf]//g' \
-            -e $'s/\xf0[\x90-\xbf][\x80-\xbf][\x80-\xbf]//g' -e $'s/[\xf1-\xf3][\x80-\xbf][\x80-\xbf][\x80-\xbf]//g' \
-            -e $'s/\xf4[\x80-\x8f][\x80-\xbf][\x80-\xbf]//g' "${work}/names" > "${work}/both" || full diff-failed
           rc=0
-          grep -aq $'[\x80-\xff]' "${work}/both" || rc=$?
+          grep -aEvxq -- "${UTF8_RE}" "${work}/names" || rc=$?
           case "${rc}" in
             0) full unsafe-path ;;
             1) ;;
@@ -592,7 +620,8 @@ jobs:
           # ignore の照合は大文字小文字を区別しないので、変更したファイルの行が、綴りだけ違う変更していない
           # ファイルにも一致する。対象かその祖先のディレクトリと綴りだけ違う名前が tree にあれば全件にする。
           # ASCII 以外は、大文字小文字のある文字を含む範囲（CJK・かな・ハングル・U+10000 以上の外）を 1 つの印に
-          # 潰して比べる（迷うものは綴りだけ違うとみなす）
+          # 潰して比べる（迷うものは綴りだけ違うとみなす）。名前は上で正しい UTF-8 と確かめてあるので、先頭バイトの
+          # 値は文字の先頭にしか現れず、置換が文字の途中から始まったり、置換の後の並びが新しく一致したりしない
           fold() {
             tr '[:upper:]' '[:lower:]' | sed -e $'s/[\xc2-\xdf][\x80-\xbf]/\x01/g' -e $'s/[\xe0-\xe2\xea\xee\xef][\x80-\xbf][\x80-\xbf]/\x01/g'
           }
