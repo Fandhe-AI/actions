@@ -68,7 +68,8 @@ utf8_unit() {
   re=$(grep -E "^readonly UTF8_RE=" "$ROOT/steps/detect.sh") || { ng "UTF8_RE の定義が無い"; return 0; }
   eval "${re#readonly }"
   names=$ROOT/utf8.names valid=$ROOT/utf8.valid
-  python3 - "$names" "$valid" << 'PYTHON'
+  local made=0
+  python3 - "$names" "$valid" << 'PYTHON' || made=$?
 import random, sys
 r = random.Random(256)
 names, valid = open(sys.argv[1], 'wb'), open(sys.argv[2], 'w')
@@ -103,6 +104,11 @@ for i, c in enumerate(cases, 1):
         pass
     names.write(c + b'\n')
 PYTHON
+  # 作れなければ、空どうしの比較で通らないよう失敗にする
+  if [ "$made" != 0 ] || [ "$(wc -l < "$names" | tr -d ' ')" -lt 7000 ] || [ "$(wc -l < "$valid" | tr -d ' ')" -lt 1000 ]; then
+    ng "UTF-8 の照合の名前を作れない"
+    return 0
+  fi
   got=$(LC_ALL=C grep -aExn -- "${UTF8_RE}" "$names" | LC_ALL=C sed -n 's/^\([0-9]*\):.*/\1/p') || got=""
   expect "UTF-8 の判定と python3 の decode（$(wc -l < "$names" | tr -d ' ') 件）" "$got" "$(cat "$valid")"
   expect "UTF-8 の判定で不正なもの" "$(LC_ALL=C grep -aEvxc -- "${UTF8_RE}" "$names")" \
@@ -298,9 +304,17 @@ lint_set() { # mode ignore-file
     CHANGED_IGNORE_FILE=$2 USE_REVIEWDOG=false EVENT_NAME=$EVENT HEAD_REPO=o/r BASE_REPO=o/r RD_REPORTER=local \
     RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none step run 2>&1)
   LINT_RC=$?
-  SET=""
+  SET="" LINT_OK=0
   if [ -f "$tmp/markdownlint.out" ]; then
     SET=$(sed -n -E 's/:[0-9]+(:[0-9]+)? error MD.*//p' "$tmp/markdownlint.out" | LC_ALL=C sort -u)
+    # 0 は診断なしで成功、1 は診断が 1 件以上あり、すべての行が診断のときだけ、集合を比べてよい
+    # （異常終了は診断の無いまま 1 になるか、診断でない行が混ざる）
+    case "$LINT_RC" in
+      0) [ -s "$tmp/markdownlint.out" ] || LINT_OK=1 ;;
+      1) if [ -n "$SET" ] && ! LC_ALL=C grep -qvE '^.+:[0-9]+(:[0-9]+)? error MD[0-9]{3}/' "$tmp/markdownlint.out"; then
+           LINT_OK=1
+         fi ;;
+    esac
   fi
 }
 oracle() { # 名前 mode ignore-file
@@ -309,14 +323,26 @@ oracle() { # 名前 mode ignore-file
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
   local want want_rc=0
   lint_set "" ""
-  FULL_SET=$SET
+  FULL_SET=$SET FULL_RC=$LINT_RC
+  if [ "$LINT_OK" != 1 ]; then
+    ng "$1: 全件の検査が診断の形で終わらない（終了コード ${LINT_RC}）: $LINT_LOG"
+    return 0
+  fi
   lint_set "$2" "$3"
   CHECKED=$SET
+  if [ "$LINT_OK" != 1 ]; then
+    ng "$1: 差分の検査が診断の形で終わらない（終了コード ${LINT_RC}）: $LINT_LOG"
+    return 0
+  fi
   # 設定に誤りが無ければ、差分のまま検査する
   case "$LINT_LOG" in *'確かめられないため全件'*) ng "$1: 全件に倒れた" ;; esac
   # changed の ignore ファイルは、使い終わったら消える
   [ ! -e "$3" ] || ng "$1: ignore ファイルが残った"
-  GIT_NO_REPLACE_OBJECTS=1 git diff --name-only --no-renames --diff-filter=d -z "$BASE" "$MERGE" | tr '\000' '\n' | LC_ALL=C sort -u > "$ROOT/changed.set"
+  if ! GIT_NO_REPLACE_OBJECTS=1 git diff --name-only --no-renames --diff-filter=d -z "$BASE" "$MERGE" > "$ROOT/changed.z"; then
+    ng "$1: 変更したファイルの一覧を作れない"
+    return 0
+  fi
+  tr '\000' '\n' < "$ROOT/changed.z" | LC_ALL=C sort -u > "$ROOT/changed.set"
   printf '%s\n' "$FULL_SET" > "$ROOT/full.set"
   printf '%s\n' "$CHECKED" > "$ROOT/checked.set"
   want=$(LC_ALL=C comm -12 "$ROOT/full.set" "$ROOT/changed.set")
@@ -336,9 +362,14 @@ same_as_full() { # 名前 判定の mode
   detect; expect "$1: 判定" "$MODE" "$2"
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
   lint_set "" ""
+  if [ ! -f "$ROOT/lint.$n/markdownlint.out" ]; then
+    ng "$1: 全件の検査が markdownlint の実行まで届かない: $LINT_LOG"
+    return 0
+  fi
   rc=$LINT_RC out=$(cat "$ROOT/lint.$n/markdownlint.out")
   FULL_RC=$rc
   lint_set "$MODE" "$IGNORE"
+  [ -f "$ROOT/lint.$n/markdownlint.out" ] || ng "$1: 差分の検査が markdownlint の実行まで届かない: $LINT_LOG"
   expect "$1: 終了コード" "$LINT_RC" "$rc"
   expect "$1: 診断" "$(cat "$ROOT/lint.$n/markdownlint.out")" "$out"
 }
