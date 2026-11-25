@@ -194,7 +194,8 @@ lock_file "変更と無関係な member の同名" ambiguous-crate-name 'lock_ad
 # --- 大きい CRLF の Cargo.lock（全体を一度に変換すると数十秒かかる）
 lock_repo
 awk 'BEGIN { for (i = 0; i < 1500; i++) { printf "[[package]]\nname = \"x%d\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid/index\"\nchecksum = \"0123456789012345678901234567890123456789012345678901234567890123\"\ndependencies = [\n", i; for (j = 1; j < 6; j++) printf " \"x%d\",\n", (i * 7 + j) % 1500; printf "]\n\n" } }' > big
-LOCK=$LOCK_ALL$NL$(cat big)$NL; LOCK=${LOCK//$NL/$'\r'$NL}
+# 改行の変換は awk で行う（bash 3.2 の ${x//…} は数百 KB の文字列で極端に遅い）
+LOCK=$(printf '%s\n%s\n' "$LOCK_ALL" "$(cat big)" | awk '{ printf "%s\r\n", $0 }'; printf x); LOCK=${LOCK%x}
 START=$SECONDS; lock_ok "大きい CRLF"
 if [ "$((SECONDS - START))" -lt 20 ]; then ok; else ng "大きい CRLF の Cargo.lock に $((SECONDS - START)) 秒かかった"; fi
 
