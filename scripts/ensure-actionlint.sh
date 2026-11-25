@@ -2,8 +2,8 @@
 # 版と checksum を固定した actionlint バイナリを取得し、そのパスを標準出力へ 1 行だけ出す。
 #
 # 第三者の action を使わず、公式 release の tarball を取得して SHA-256 を照合する。
-# checksum は公式 release の actionlint_<VERSION>_checksums.txt の値（版を上げるときは
-# 3 つを同時に更新し、checksums.txt と照合する）。照合に失敗したら実行しない。
+# checksum は公式 release の actionlint_<VERSION>_checksums.txt の値（版を上げるときは下の
+# 全ビルドを同時に更新し、checksums.txt と照合する）。照合に失敗したら実行しない。
 #
 # 使い方: ACTIONLINT=$(scripts/ensure-actionlint.sh [取得先ディレクトリ])
 set -euo pipefail

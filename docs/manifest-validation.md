@@ -80,13 +80,17 @@
    ```
 
    `runs:` を消した `action.yml` を置いた checkout と、`action.yml` を FIFO に置き換えた checkout の両方で、待ち続けずに 0 以外で終わることも確かめる。`validate-manifests.yml` の取得の step はこの手順では動かないので、差分があるときは手順 2 で特に確認する。
-4. ruleset の `sha` をマージ commit へ更新する。
-5. 次の PR で `validate manifests` が通ることを確認する。
+4. ruleset の今の `sha` を控え、マージ commit へ更新する。
+5. 次の PR で `validate manifests` が通ることを確認する。検証器の不具合で通らなければ、`sha` を控えた値に戻す。
 
 ## 検証器の不具合で正しい PR が止まるとき
 
 修正 PR も固定中の検証器で止まるので、組織のオーナーが次を行う。無効にしている間は検証が働かないので、修正 PR 以外をマージしない。
 
-1. `main-protection` に `validate manifests` を足しているときは先に外す（`disabled` の間は check が出ず、修正 PR をマージできないため）。その後、ruleset の `enforcement` を一時的に `disabled` にする。
+1. `main-protection` に `validate manifests` を足しているときは先に外す（`disabled` の間は check が出ず、修正 PR をマージできないため）。その後、ruleset の今の `sha` を控え、`enforcement` を一時的に `disabled` にする。
 2. 修正 PR をマージする。
-3. 「検証器の更新」の手順 2 と 3 を済ませ、ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。手順 1 で外した check は、次の PR で `validate manifests` が通ることを確認した後に足し直す。止まっていた PR のマージ結果が新しい検証器で通ることも確かめる。確認に失敗したら、`sha` を変えずに `active` に戻し、この節の手順 1 からやり直す。
+3. 「検証器の更新」の手順 2 と 3 を済ませ、止まっていた PR のマージ結果が新しい検証器で通ることも確かめる。
+4. ruleset の `sha` をマージ commit へ更新し、`enforcement` を `active` に戻す。
+5. 次の PR で `validate manifests` が通ることを確認し、手順 1 で外した check を足し直す。
+
+手順 3 または 5 の確認に失敗したら、ruleset の `sha` を手順 1 で控えた値に戻して `enforcement` を `active` にし、手順 1 からやり直す。旧い検証器に戻るので、それまで正しい PR が止まることがある。外した check は、やり直した後の手順 5 で足し直す。外している間は、全 check の必須登録を求める自動マージのゲートは PR を止める。
