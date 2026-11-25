@@ -23,6 +23,10 @@ new completed failure; labeled; hook run-list 3 edit 'map(.state = "closed")'
 check "起票の直後に人が close しても、起票し直さない" 1 ""; one_create
 new completed failure; labeled; issue 1; echo '[]' > "$STUB/list.json"; echo issue-create > "$STUB/allow"; hook issues-page 3 hide list.json
 check "他の起動の Issue が一覧に遅れて現れたら、重複を close" 0 already-open; one_create; eq "最小だけ残す" "$(open_numbers)" 1
+# 行われなかった起票に成否の分からない応答を受けたら、他の起動の Issue で目標を満たしても、自分の起票が作成者の一覧で
+# 見つからない間は終わらずに失敗する（後から現れうるので。README の「応答を受け取れなかった起票」）
+new completed failure; labeled; echo '@502 gh: x' > "$STUB/fail/issue-create"; hook issue-create 1 other 7 failure
+check "起票が 502 のまま見つからなければ、他の起動の Issue があっても失敗" 1 ""; one_create; eq "残す" "$(open_numbers)" 7
 new completed failure; labeled; echo 'gh: x (HTTP 408)' > "$STUB/fail/issue-create"
 check "起票が 408（成否が分からない）" 1 ""; one_create
 # 応答の状態は状態行からだけ取る。本文・標準エラー・ヘッダに書かれた別の状態（偽の HTTP 403・201 など）では分類が変わらない

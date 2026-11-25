@@ -90,8 +90,15 @@ allowed_par() { # 操作名
       [ "${red}" = yes ] && [ "$(seen list 'map(select(managed)) | length')" = 0 ] && [ ! -s "${STUB}/create-tried${SFX}" ]
       ;;
     issue-update)
+      # 残す Issue（最小の番号）かどうかは、その起動が読んだもので決める: 最後に読んだ一覧と、単体取得した小さい番号。
+      # 単体取得の snap はその時点の全件なので、一覧を読んだ後にできた Issue（並行した起票）を含みうる（README の残る競合）
       [ "${run}" = "completed failure" ] &&
-        [ "$(seen "issue.${n}" 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:failure") | not)')" = true ]
+        [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n and (.body | contains("main-red-kind:failure") | not))')" = true ] &&
+        [ "$(seen list 'any(.[]; managed and .number < $n)')" = false ] || return 1
+      for f in "${STUB}/snap.${INST}.issue."*; do
+        m=${f##*.}
+        if [ "${m}" -lt "${n}" ] && [ "$(n=${m} seen "issue.${m}" 'any(.[]; managed and .number == $n)')" = true ]; then return 1; fi
+      done
       ;;
     issue-close)
       if [ "${reason}" = completed ]; then
@@ -208,7 +215,11 @@ before() { # 操作名。記録し、競合と失敗を再現する
     elif [ "${line}" != pass ]; then
       [ -z "${INST:-}" ] || echo "$1" >> "${STUB}/fails.${INST}"
       # 断られた起票（4xx）だけは、もう一度試してよい
-      if [ "$1" = issue-create ] && ! refused_line; then echo x > "${STUB}/create-tried${SFX}"; fi
+      # 成否の分からない起票の失敗（行われていない）は、並行のテストで「目標を見たのに失敗」から除くために印を残す
+      if [ "$1" = issue-create ] && ! refused_line; then
+        echo x > "${STUB}/create-tried${SFX}"
+        [ -z "${INST:-}" ] || echo create-unknown >> "${STUB}/fails.${INST}"
+      fi
       line_code "${line}"
       fail_out "${CODE}" "${TEXT}"
     fi
