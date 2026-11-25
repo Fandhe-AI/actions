@@ -551,7 +551,10 @@ many_alias() { # 指し先の無いリンクの数 リンク経由の対象の�
   for i in $(seq 1 "$2"); do echo x >> "d/f$i.md"; done; commit_merge
 }
 new_repo; mkdir d; echo '# t' > d/X.MD; ln -s d lnk; commit_base; echo x >> d/X.MD; commit_merge
-check "リンク経由の大文字の拡張子" changed files=2; checked "リンク経由の大文字の拡張子の検査対象" $'d/X.MD\nlnk/X.MD'
+check "リンク経由の大文字の拡張子" changed files=2
+# `**/*.md` が `.MD` に一致するのは、大文字小文字を区別しない FS だけ（markdownlint-cli の glob の設定）
+if same CASE; then want=$'d/X.MD\nlnk/X.MD'; else want=""; fi
+checked "リンク経由の大文字の拡張子の検査対象" "$want"
 many_alias 5 995; check "指し先の無いリンク 5 件とリンク経由の対象 995 件" changed files=1995
 many_alias 5 996; check "指し先の無いリンク 5 件とリンク経由の対象 996 件" full too-many-files
 new_repo; mkdir -p .agents/skills/s; echo '#bad' > .agents/skills/s/SKILL.md; ln -s .agents/skills skills; commit_base
