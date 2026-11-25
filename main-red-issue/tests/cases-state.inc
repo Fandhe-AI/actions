@@ -189,17 +189,42 @@ new completed failure; labeled; issue 1 "$unv"; tag_main
 check "同じ名前のタグがあれば、更新しない" 1 ""; no_write
 new queued ""; T_ID=1000 T_NUM=4; issue 1; tag_main
 check "同じ名前のタグがあれば、未完了でも pending にしない" 1 ""; no_write
-new completed success; issue 1; printf 'main-old\nmain/x\nmainline\nMain\nv1\n' > "$STUB/tags"
-check "名前が前方一致するだけのタグ・大文字の違うタグは別のもの" 0 closed; eq "タグは run ごとに 1 回" "$(op_count tag-list)" 1
+new completed success; issue 1; printf 'main-old\nmainline\nMain\nv1\n' > "$STUB/tags"
+check "名前が前方一致するだけのタグ・大文字の違うタグは別のもの" 0 closed; eq "タグは run ごとに 1 回" "$(op_count tag-get)" 1
+# ref がディレクトリ（refs/tags/main/x などだけがある）: 実物は 404、配列を返したときは、どれも main/ の下なら無い
+new completed success; issue 1; printf 'main/x\nmain/y/z\n' > "$STUB/tags"
+check "その下のタグだけなら（404）、同じ名前のタグは無い" 0 closed
+new completed success; issue 1; printf 'main/x\nmain/y/z\n' > "$STUB/tags"; : > "$STUB/tag-dir-array"
+check "その下のタグだけの配列なら、同じ名前のタグは無い" 0 closed
+new completed success; issue 1; printf 'main\n' > "$STUB/tags"; : > "$STUB/tag-dir-array"
+check "完全一致があれば、配列の形でも有る" 1 ""; no_write
 # 観測の途中で、新しい run と同じ名前のタグが現れたら、その run を確かめて失敗する
 new completed success; issue 1; issue 2; hook issue-close 1 run completed success; hook run-list 3 sh 'echo main > tags'
 check "途中で同じ名前のタグと新しい run が現れたら、それ以上書かない" 1 ""; eq "書き込み" "$(writes)" "issue-close"
-eq "新しい run で確かめ直す" "$(op_count tag-list)" 2
-# タグの有無を確かめられなければ（読めない・権限が無い）、観測できなかったものとして取り直し、書かずに失敗する
-new completed success; issue 1; echo 'gh: x (HTTP 502)' > "$STUB/fail/tag-list"
-check "タグの一覧の失敗を取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
-new completed success; issue 1; echo garbled > "$STUB/fail/tag-list"
-check "タグの一覧を読めなければ取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+eq "新しい run で確かめ直す" "$(op_count tag-get)" 2
+# 404 だけを「無い」とする。それ以外の状態（403 の権限不足・5xx・状態行の無い失敗）と読めない応答は、観測できなかった
+# ものとして取り直し、確かめられなければ書かずに失敗する
+new completed success; issue 1; echo 'gh: x (HTTP 502)' > "$STUB/fail/tag-get"
+check "タグの取得の失敗を取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+new completed success; issue 1; echo garbled > "$STUB/fail/tag-get"
+check "タグの取得を読めなければ取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
 eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグの有無を読めない$')" 1
-new completed success; issue 1; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 > "$STUB/fail/tag-list"
-check "タグの有無を確かめられなければ close しない" 1 ""; no_write
+for line in '@403 gh: Resource not accessible by integration (HTTP 403)' '@200 gh: x' 'gh: connection reset' '@404 gh: x (HTTP 403)'; do
+  new completed success; issue 1; printf "$line"'\n%.0s' 1 2 3 4 5 > "$STUB/fail/tag-get"
+  case $line in
+    '@404 '*) check "本文によらず、状態行の 404 は無い: $line" 0 closed ;;
+    *) check "タグの有無を確かめられなければ close しない: $line" 1 ""; no_write ;;
+  esac
+done
+# 200 でも、完全一致の ref でも、その下だけの配列でもない応答は読めない（取り直し、確かめられなければ close しない）
+for reply in '{"ref":"refs/tags/mainx"}' '{"ref":"refs/heads/main"}' '{}' '[]' '[{"ref":"refs/tags/mainx"}]' \
+  '[{"ref":"refs/tags/main/x"},{"ref":"refs/heads/main/y"}]' '[{"ref":1}]' '"main"'; do
+  new completed success; issue 1; printf '%s\n' "$reply" > "$STUB/tag-reply"
+  check "読めないタグの応答: $reply" 1 ""; no_write
+done
+new completed success; issue 1; echo '[{"ref":"refs/tags/main/x"},{"ref":"refs/tags/main"}]' > "$STUB/tag-reply"
+check "配列に完全一致があれば有る" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグ（main）があり')" 1
+new completed success; issue 1; echo '{"ref":"refs/tags/main","object":{"sha":"x"}}' > "$STUB/tag-reply"
+check "完全一致の 1 件なら有る" 1 ""; no_write
+new completed success; issue 1; echo '@404~ gh: x' > "$STUB/fail/tag-get"
+check "本文の無い 404 も無い" 0 closed; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""

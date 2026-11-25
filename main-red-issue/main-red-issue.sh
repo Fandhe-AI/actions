@@ -44,9 +44,13 @@ is_number() {
 
 [ -n "${GITHUB_OUTPUT:-}" ] || die "GITHUB_OUTPUT が空"
 is_number "${WORKFLOW_ID:-}" || die "workflow-id は先頭が 0 でない 15 桁以内の数字だけにする"
-# 先頭の - は gh のオプションに、許可外の文字は Markdown や jq の値に影響しうるので受け付けない
-if ! [[ "${BRANCH:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,99}$ ]] || [[ "${BRANCH}" == *..* ]]; then
-  die "branch は英数字か _ で始まる 100 文字以内の英数字と . _ / + - だけにする（.. は使えない）"
+# 先頭の - は gh のオプションに、許可外の文字は Markdown や jq の値に影響しうるので受け付けない。git の ref 名の規則
+# （git check-ref-format）で作れない名前も受け付けない: .. と //、. で始まる要素、末尾の / と .、.lock で終わる要素。
+# @{ は @ と { を許可していないので使えない
+if ! [[ "${BRANCH:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,99}$ ]] || [[ "${BRANCH}" == *..* ]] || [[ "${BRANCH}" == *//* ]] ||
+  [[ "${BRANCH}" == */.* ]] || [[ "${BRANCH}" == */ ]] || [[ "${BRANCH}" == *. ]] || [[ "${BRANCH}" == *.lock ]] ||
+  [[ "${BRANCH}" == *.lock/* ]]; then
+  die "branch は英数字か _ で始まる 100 文字以内の英数字と . _ / + - だけで、git の ref 名として正しいものにする（.. と //・. で始まる要素・末尾の / と .・.lock で終わる要素は使えない）"
 fi
 # GHES と ghe.com は接続先と資格情報の扱いが違い、検証できないので対象外にする
 [ "${SERVER_URL:-}" = https://github.com ] || die "github.com 以外には対応していない"
@@ -158,6 +162,13 @@ RUN_JQ='[(.id | tostring), (.run_number | tostring), (.run_attempt | tostring),
       then "watched-push" else "other" end)]
   | @tsv'
 
+# git/ref/tags/<branch> の応答の分類: exact（そのタグがある）/ under（その下の ref だけの配列）/ other（読めない）
+TAG_JQ='if type == "object" then (if .ref == "refs/tags/" + env.BRANCH then "exact" else "other" end)
+  elif type == "array" then
+    (if any(.[]; .ref == "refs/tags/" + env.BRANCH) then "exact"
+     elif length > 0 and all(.[]; (.ref | type) == "string" and (.ref | startswith("refs/tags/" + env.BRANCH + "/"))) then "under"
+     else "other" end)
+  else "other" end'
 SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED="" REF_CHECKED=""
 # 最新の run を RUN_ID / RUN_STATUS / RUN_CONCLUSION / NAME / SNAPSHOT に入れる。確かめられなければ 1
 resolve_latest() {
@@ -197,17 +208,23 @@ resolve_latest() {
   # タグへの push の run も event が push で、head_branch にタグの名前が入る（run の API に完全な ref は無い）。監視する
   # ブランチと同じ名前のタグがあれば、この run がブランチへの push か確かめられないので、Issue を変えずに失敗する。
   # 無いことを確かめられなければ、観測できなかったものとして取り直す。run の ref は run ごとに決まっているので、
-  # 確かめるのは run ごとに 1 回（タグへの push の run は、タグが作られた後にできる）
+  # 確かめるのは run ごとに 1 回（タグへの push の run は、タグが作られた後にできる）。完全一致の取得で読み、状態行が
+  # 404 なら無い、200 で応答の ref が完全に一致すれば有る。ref が「ディレクトリ」（refs/tags/<branch>/... がある）で
+  # 配列が返ったときは、どれも refs/tags/<branch>/ の下なら無い（git では refs/tags/<branch> と同時には存在できない）。
+  # それ以外の状態と読めない応答は、観測できなかったものとして取り直す
   if [ "${RUN_ID}" != "${REF_CHECKED}" ]; then
     spend 1
-    gh_try api -X GET "repos/${GH_REPO}/git/matching-refs/tags/${BRANCH}" \
-      --jq '[length, (map(select(.ref == "refs/tags/" + env.BRANCH)) | length)] | map(tostring) | join(" ")' || return 1
-    if ! [[ "${OUT}" =~ ^(0|[1-9][0-9]{0,5})\ ([01])$ ]]; then
-      echo "main-red-issue: 同じ名前のタグの有無を読めない"
+    if gh_status "repos/${GH_REPO}/git/ref/tags/${BRANCH}" --jq "${TAG_JQ}"; then
+      case "${OUT%%$'\n'*}" in
+        exact) die "監視するブランチと同じ名前のタグ（${BRANCH}）があり、最新の run がブランチへの push か確かめられない" ;;
+        under) ;;
+        *)
+          echo "main-red-issue: 同じ名前のタグの有無を読めない"
+          return 1
+          ;;
+      esac
+    elif [ "${STATUS}" != "HTTP 404" ]; then
       return 1
-    fi
-    if [ "${BASH_REMATCH[2]}" = 1 ]; then
-      die "監視するブランチと同じ名前のタグ（${BRANCH}）があり、最新の run がブランチへの push か確かめられない"
     fi
     REF_CHECKED=${RUN_ID}
   fi

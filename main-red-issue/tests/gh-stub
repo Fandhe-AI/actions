@@ -7,6 +7,8 @@
 #   issues.json      Issue と PR の全件（REST の形）
 #   labels           ラベル名を 1 行 1 件
 #   tags             タグ名を 1 行 1 件（無ければタグ無し）
+#   tag-dir-array    あれば、タグの単体取得がディレクトリのときに配列を返す
+#   tag-reply        あれば、タグの単体取得はその JSON を 200 で返す
 #   list.json / creator.json / get-<番号>.json
 #                    反映の遅れ。あれば、ラベルの一覧・作成者の一覧・単体取得が issues.json の代わりに使う
 #                    （空の get-<番号>.json は 404）
@@ -293,14 +295,34 @@ case "${method} ${path}" in
     snap "${STUB}/run-${path##*/}.json" run
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
     ;;
-  "GET repos/o/r/git/matching-refs/tags/"*)
-    need_include 0
-    before tag-list
-    if [ "${GARBLED}" = 1 ]; then echo "x 0"; exit 0; fi
-    [ -e "${STUB}/tags" ] || : > "${STUB}/tags"
-    jq -R -s --arg p "refs/tags/${path#repos/o/r/git/matching-refs/tags/}" \
-      '[split("\n")[] | select(. != "") | "refs/tags/" + . | select(startswith($p)) | {ref: ., object: {sha: "x"}}]' "${STUB}/tags" |
-      jq -r "${jq_expr}"
+  "GET repos/o/r/git/ref/tags/"*)
+    # 完全一致の取得。あれば 200 と 1 件、無ければ 404。ディレクトリ（その下のタグだけがある）は、tag-dir-array があれば
+    # その下の ref の配列（200）、無ければ 404（実物の今の挙動）
+    need_include 1
+    before tag-get
+    name=${path#repos/o/r/git/ref/tags/}
+    if [ "${GARBLED}" = 1 ]; then
+      status_line 200
+      jq -nc '{ref: "refs/heads/x"}' | jq -r "${jq_expr}"
+      exit 0
+    fi
+    if [ -e "${STUB}/tag-reply" ]; then
+      status_line 200
+      jq -r "${jq_expr}" "${STUB}/tag-reply"
+      exit 0
+    fi
+    tags=${STUB}/tags
+    [ -e "${tags}" ] || tags=/dev/null
+    if grep -qxF "${name}" "${tags}"; then
+      status_line 200
+      jq -nc --arg r "refs/tags/${name}" '{ref: $r, object: {sha: "x", type: "commit"}}' | jq -r "${jq_expr}"
+    elif [ -e "${STUB}/tag-dir-array" ] && grep -qF "${name}/" "${tags}"; then
+      status_line 200
+      jq -R -s --arg p "refs/tags/${name}/" '[split("\n")[] | select(. != "") | "refs/tags/" + . | select(startswith($p)) | {ref: ., object: {sha: "x"}}]' "${tags}" |
+        jq -r "${jq_expr}"
+    else
+      missing
+    fi
     ;;
   "GET repos/o/r/issues")
     if [ -n "${creator}" ] && [ -z "${labels}" ]; then

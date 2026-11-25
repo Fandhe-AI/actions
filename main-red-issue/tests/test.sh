@@ -154,7 +154,7 @@ last() { jq -r "last | $1" "$STUB/issues.json"; }
 for st in queued in_progress waiting requested pending; do
   new "$st" ""; T_ID=1000 T_NUM=4; issue 1
   check "未完了: $st" 0 pending; no_write
-  eq "Issue を調べない" "$(grep -cvE '^(run-(list|get)|tag-list)$' "$STUB/ops")" 0
+  eq "Issue を調べない" "$(grep -cvE '^(run-(list|get)|tag-get)$' "$STUB/ops")" 0
 done
 new queued ""; T_ID=1000 T_NUM=4; issue 1; yes 'gh: x (HTTP 502)' | head -n 8 > "$STUB/fail/issues-page"; yes 'gh: x (HTTP 503)' | head -n 8 > "$STUB/fail/issue-get"
 check "未完了なら Issue の API の障害で失敗しない" 0 pending; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
@@ -472,11 +472,14 @@ new completed success; issue 1; BR=dev T_BRANCH=dev
 check "最新の run のブランチが違う" 1 ""; no_write; eq "run を取得した" "$(op_count run-get)" 5
 new completed success; issue 1; BR=dev T_BRANCH=dev T_ID=1002 T_NUM=6; run_json 1001 5 1 completed success '| .head_branch = "dev"'
 check "同じブランチの起動元は鮮度の比較に使う" 1 ""; no_write
-for good in main a 0 _x v1.0 a-b a+b feature/a_b "$(printf 'a%.0s' $(seq 1 100))"; do
+# git の ref 名の境界: 要素の途中の . と .lock、要素の末尾以外の lock は使える
+for good in main a 0 _x v1.0 a-b a+b feature/a_b a/b.c a.lockx a.lock.x a/b.lock1 lock/x a/x.y/z "$(printf 'a%.0s' $(seq 1 100))"; do
   new completed failure; BR=$good T_BRANCH=$good; run_json 1001 5 1 completed failure "| .head_branch = \"$good\""
   check "使える branch: $good" 0 opened
 done
-for bad in "" -x --limit=9 .x /x a..b .. 'a b' $'a\nb' $'main\n' 'a`b' 'a@b' 'a:b' 'a#b' 'a*' '<a>' 'a"b' 'a\b' '$(id)' 'a,b' 'a~1' 'ブランチ' "$(printf 'a%.0s' $(seq 1 101))"; do
+# git の ref 名として作れないもの: // ・ . で始まる要素・末尾の / と .・.lock で終わる要素・@{
+for bad in "" -x --limit=9 .x /x a..b .. 'a b' $'a\nb' $'main\n' 'a`b' 'a@b' 'a:b' 'a#b' 'a*' '<a>' 'a"b' 'a\b' '$(id)' 'a,b' 'a~1' 'ブランチ' "$(printf 'a%.0s' $(seq 1 101))" \
+  a//b a/.b a/.b/c a/ a/b/ a. a/b. a.lock a/b.lock a.lock/b a/b.lock/c 'a@{1}' 'a@{' 'a{b}'; do
   new completed failure; BR=$bad T_BRANCH=$bad
   check "使えない branch: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
 done
@@ -567,7 +570,7 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 # 書き込みの入口は gh_write だけ。gh の呼び出しは gh_try（状態を見ない）と gh_status（状態行から状態を取る）だけ
 CASE="書き込みの入口"; LOG=""
 eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh (api --include )?"' "$SUT" | grep -c .)" 2
-eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 3 gh_try api -X GET;'
+eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 2 gh_try api -X GET;'
 eq "gh_status の書き込み" "$(grep -cE 'gh_status -X "\$@"' "$SUT")" 1
 eq "状態を標準エラーから取らない" "$(grep -cE '\$\{ERR\}"? *\|([^|]|$)|< *"\$\{ERR\}"|grep[^|]*HTTP' "$SUT")" 0
 eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'
