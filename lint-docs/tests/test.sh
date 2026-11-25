@@ -286,8 +286,10 @@ same() { [ -e "$ROOT/probe/$1" ]; }
 FOLDS=0
 if same CASE || same $'\xe2\x84\xaa'; then FOLDS=1; fi
 # ASCII 以外の名前を差分で検査できるのは、名前を同一視しない FS だけ
+# 文字の範囲は locale の照合順で変わるので、C の locale で比べる（`local LC_ALL` は関数を抜けると戻る）
+non_ascii() { local LC_ALL=C; [[ "$1" == *[!\ -~]* ]]; }
 check_name() { # 名前 パス 検査対象の期待値
-  if [ "$FOLDS" = 1 ] && [[ "$2" == *[!\ -~]* ]]; then
+  if [ "$FOLDS" = 1 ] && non_ascii "$2"; then
     check "$1" full ambiguous-name
   else
     check "$1" changed files=1; checked "$1 の検査対象" "$3"
@@ -480,7 +482,7 @@ collide() { # 名前 base にあるパス PR で変えるパス
   # ディスクの名前を base 側の綴りで先に作る
   git checkout-index -f -- "$2" || exit 2
   git update-index --add --cacheinfo "100644,$BLOB,$3"; commit_merge index
-  if same "$4" && [[ "$3" != *[!\ -~]* ]]; then
+  if same "$4" && ! non_ascii "$3"; then
     check "$1（区別しない FS）" full path-mismatch
   else
     check_name "$1" "$3" "$3"
