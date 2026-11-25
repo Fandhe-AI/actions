@@ -138,7 +138,10 @@ check "上限に達した後も、反映を待って正常に終わる" 0 closed
 new completed success; issue 1; issue 2; issue 3; hook issue-close 3 run queued
 check "上限に達した後に未完了になる" 0 pending
 SUT=$FULL
-# 実際の上限での件数。観測の回数が件数の 2 乗で増え、macOS では時間がかかるので Linux だけで流す
+# 実際の上限での件数。観測の回数が件数の 2 乗で増え、macOS では時間がかかるので Linux だけで流す。書き込みの上限だけを
+# 見るため、API の呼び出しの予算を広げた版で流す（予算との組み合わせは cases-budget.inc）
+sed 's/^API_BUDGET=300$/API_BUDGET=100000/' "$SUT" > "$ROOT/small/wide.sh" || exit 2
+SUT=$ROOT/small/wide.sh
 if [ "$(uname -s)" != Darwin ]; then
   limit_case 20 success 19 0 closed 0 19
   limit_case 20 success 20 0 closed 0 20
@@ -146,6 +149,7 @@ if [ "$(uname -s)" != Darwin ]; then
   limit_case 20 failure 21 0 already-open 1 20
   limit_case 20 failure 22 1 "" 2 20
 fi
+SUT=$FULL
 
 # --- README の「残る競合」と「API の呼び出し」
 next_run() { NRUN=$((NRUN + 1)); : > "$STUB/sleeps"; }
@@ -163,10 +167,39 @@ check "次の起動が重複を整理する" 0 already-open; eq "open" "$(open_n
 new completed success; issue 1; echo lost > "$STUB/fail/issue-close"; hook issue-close 1 sh 'jq ".[0]" issues.json > get-1.json'; hook issue-get 5 hide get-1.json; echo issue-close > "$STUB/allow"
 check "応答の無い close の反映が単体取得でも遅れる" 0 closed
 new completed success; : > "$STUB/calls"
-check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "REST（run 3・一覧 1）" "$(rest_calls)" 4
+check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "REST（run 3・タグ 1・一覧 1）" "$(rest_calls)" 5
 new completed success; issue 1
-# 観測（run 3・一覧 1・残す Issue 1）、直前の確認（run 3・一覧 1・Issue 1）、close 1、観測（run 3・一覧 1・close したもの 1）
-check "API の呼び出し（close 1 件）" 0 closed; eq "REST" "$(rest_calls)" 16
+# 観測（run 3・タグ 1・一覧 1・残す Issue 1）、直前の確認（run 3・一覧 1・Issue 1）、close 1、観測（run 3・一覧 1・close したもの 1）
+# （タグは run ごとに 1 回）
+check "API の呼び出し（close 1 件）" 0 closed; eq "REST" "$(rest_calls)" 17
 new completed failure; labeled
-# 観測（run 3・一覧 1・ラベル 1）、直前の確認（run 3・一覧 1・ラベル 1）、起票 1、観測（run 3・一覧 1・起票 1）
-check "API の呼び出し（起票 1 件）" 0 opened; eq "REST" "$(rest_calls)" 16
+# 観測（run 3・タグ 1・一覧 1・ラベル 1）、直前の確認（run 3・一覧 1・ラベル 1）、起票 1、観測（run 3・一覧 1・起票 1）
+check "API の呼び出し（起票 1 件）" 0 opened; eq "REST" "$(rest_calls)" 17
+
+# --- 監視するブランチと同じ名前のタグ。タグへの push の run も event が push で、head_branch にタグの名前が入るので、
+# 同じ名前のタグがあれば、run がブランチへの push か確かめられない。Issue を変えずに失敗する
+tag_main() { echo main > "$STUB/tags"; }
+new completed success; issue 1; tag_main
+check "同じ名前のタグがあれば、緑でも close しない" 1 ""; no_write; eq "残す" "$(open_numbers)" 1
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグ（main）があり、最新の run がブランチへの push か確かめられない$')" 1
+eq "取り直さない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
+new completed failure; labeled; tag_main
+check "同じ名前のタグがあれば、赤でも起票しない" 1 ""; no_write
+new completed failure; labeled; issue 1 "$unv"; tag_main
+check "同じ名前のタグがあれば、更新しない" 1 ""; no_write
+new queued ""; T_ID=1000 T_NUM=4; issue 1; tag_main
+check "同じ名前のタグがあれば、未完了でも pending にしない" 1 ""; no_write
+new completed success; issue 1; printf 'main-old\nmain/x\nmainline\nMain\nv1\n' > "$STUB/tags"
+check "名前が前方一致するだけのタグ・大文字の違うタグは別のもの" 0 closed; eq "タグは run ごとに 1 回" "$(op_count tag-list)" 1
+# 観測の途中で、新しい run と同じ名前のタグが現れたら、その run を確かめて失敗する
+new completed success; issue 1; issue 2; hook issue-close 1 run completed success; hook run-list 3 sh 'echo main > tags'
+check "途中で同じ名前のタグと新しい run が現れたら、それ以上書かない" 1 ""; eq "書き込み" "$(writes)" "issue-close"
+eq "新しい run で確かめ直す" "$(op_count tag-list)" 2
+# タグの有無を確かめられなければ（読めない・権限が無い）、観測できなかったものとして取り直し、書かずに失敗する
+new completed success; issue 1; echo 'gh: x (HTTP 502)' > "$STUB/fail/tag-list"
+check "タグの一覧の失敗を取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+new completed success; issue 1; echo garbled > "$STUB/fail/tag-list"
+check "タグの一覧を読めなければ取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグの有無を読めない$')" 1
+new completed success; issue 1; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 > "$STUB/fail/tag-list"
+check "タグの有無を確かめられなければ close しない" 1 ""; no_write

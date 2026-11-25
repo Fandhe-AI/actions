@@ -20,14 +20,20 @@ within() { # 名前
 }
 # README の例の回数
 new queued ""; T_ID=1000 T_NUM=4; issue 1
-check "未完了で何も書き込んでいない" 0 pending; eq "REST" "$(rest_calls)" 3
+check "未完了で何も書き込んでいない" 0 pending; eq "REST" "$(rest_calls)" 4
 new completed failure; labeled; issue 1
-check "Issue が 1 件の赤" 0 already-open; eq "REST" "$(rest_calls)" 5
+check "Issue が 1 件の赤" 0 already-open; eq "REST" "$(rest_calls)" 6
 new completed success; managed_issues 1 20
-check "緑で 20 件（ラベルの一覧 1 ページ）" 0 closed; eq "REST" "$(rest_calls)" 244
+check "緑で 20 件（ラベルの一覧 1 ページ）" 0 closed; eq "REST" "$(rest_calls)" 245
+new completed success; managed_issues 1 21
+check "緑で 21 件なら、予算の中で 20 件を close して書き込みの上限で失敗" 1 ""; eq "close" "$(op_count issue-close)" 20; within "緑で 21 件"
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（20 回）に達した$')" 1
+new completed failure; labeled; managed_issues 1 21
+check "赤で 21 件（重複 20 件）なら、19 件を close した後に予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 19
+within "赤で 21 件"; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '予算（300 回）が、次の書き込みとその確認に足りない')" 1
 # 緑で 20 件を close する（書き込みの上限ちょうど）。ラベルの一覧は 2 ページ
 new completed success; managed_issues 1 20; others_labeled 1000 150
-check "緑で 20 件と、ラベルの一覧 2 ページなら、18 件で予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 18
+check "緑で 20 件と、ラベルの一覧 2 ページなら、17 件で予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 17
 within "2 ページ"; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '予算（300 回）が、次の書き込みとその確認に足りない')" 1
 new completed success; managed_issues 1 20; others_labeled 1000 250
 check "ラベルの一覧が 3 ページなら、20 件は予算に届いて書き込む前に失敗" 1 ""; within "3 ページ"
@@ -73,13 +79,13 @@ check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-u
 # --- 予算の境界: 書き込みの種類ごとに、書き込みの直前のログ（使った回数 U と確保する回数 m）の m が README の式どおりで、
 # 予算 U + m ちょうどなら書き込み、その後は反映が遅れて待ちを使い切っても予算で止まらず（確かめる観測を最後まで行う）、
 # U + m - 1 なら書き込む前に失敗する
-# 式（直前の観測の一覧 P ページ・単体取得 F 件、残りの待ち R = 3）: K = 3 + (P + 1) + 2、O = 3 + P + (F + 1) + 1
+# 式（直前の観測の一覧 P ページ・単体取得 F 件、残りの待ち R = 3）: K = 3 + 1 + (P + 1) + 2、O = 3 + 1 + P + (F + 1) + 1
 # （起票は P + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に作成者の一覧 10 を足し、後始末の
 # (K + 1) + 1 + N × (O + 1) を足す
 mkdir -p "$ROOT/boundary" || exit 2
 FULL=$SUT
 need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]
-  local k=$((3 + $1 + 1 + 2)) o=$((3 + $1 + $3 + $2 + 1 + 1)) l=0 n=${5:-5}
+  local k=$((3 + 1 + $1 + 1 + 2)) o=$((3 + 1 + $1 + $3 + $2 + 1 + 1)) l=0 n=${5:-5}
   [ "$3$4" = 00 ] || l=10
   if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k + 1 + 1 + n * (o + 1))); else echo $((k + 1 + n * (o + l))); fi
 }

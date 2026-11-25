@@ -116,16 +116,24 @@ gh_try() {
 }
 
 # gh api を --include 付きで呼ぶ。応答の状態は、gh が本文より前に書く状態行（HTTP/<版> <3 桁>）からだけ取り、STATUS に
-# 「HTTP 404」の形で入れる（状態行が無ければ空）。本文（--jq の結果）は、状態行とヘッダの後の空行より後を OUT に入れる。
-# 本文や標準エラーに書かれた文字列からは状態を取らない。成功は、終了コード 0 で状態が 2xx のときだけ
+# 「HTTP 404」の形で入れる（状態行が無ければ空）。状態は出力の 1 行目だけで決め、ヘッダの終わりの空行や本文の有無に
+# よらない（本文の無い 403 や 204 も状態行で分類する）。本文（--jq の結果）は、ヘッダの後の空行より後を OUT に入れる
+# （無ければ空。末尾の改行は残るが、読む側は read で 1 行目だけを読む）。本文や標準エラーに書かれた文字列からは状態を
+# 取らない。成功は、終了コード 0 で状態が 2xx のときだけ
 gh_status() { # gh api の引数
-  local rc=0 raw line re='^HTTP/[0-9.]+ ([1-5][0-9][0-9])( |$)'
+  local rc raw line re='^HTTP/[0-9.]+ ([1-5][0-9][0-9])( |$)'
   STATUS="" OUT=""
-  raw=$(gh api --include "$@" 2> "${ERR}") || rc=$?
+  # $(...) は末尾の改行を削るので、終了コードを末尾に付けて出力をそのまま受け取る
+  raw=$(
+    code=0
+    gh api --include "$@" 2> "${ERR}" || code=$?
+    printf '/%s' "${code}"
+  )
+  rc=${raw##*/} raw=${raw%/*}
   line=${raw%%$'\n'*}
   line=${line%$'\r'}
-  if [[ "${line}" =~ ${re} ]] && [[ "${raw}" == *$'\n\r\n'* ]]; then
-    STATUS="HTTP ${BASH_REMATCH[1]}"
+  if [[ "${line}" =~ ${re} ]]; then STATUS="HTTP ${BASH_REMATCH[1]}"; fi
+  if [ -n "${STATUS}" ] && [[ "${raw}" == *$'\n\r\n'* ]]; then
     OUT=${raw#*$'\n\r\n'}
   fi
   if [ "${rc}" = 0 ] && [[ "${STATUS}" == "HTTP 2"* ]]; then return 0; fi
@@ -144,13 +152,13 @@ LIST_JQ='.[0] // empty
   | @tsv'
 # 一覧は反映が遅れうるので、状態は run の単体取得の 1 応答から取る
 RUN_JQ='[(.id | tostring), (.run_number | tostring), (.run_attempt | tostring),
-     (.status // "none"), (.conclusion // "none"),
+     (.status // "none"), (if .conclusion == null or .conclusion == "" then "-" else .conclusion end),
      (if .event == "push" and .head_branch == env.BRANCH and (.workflow_id | tostring) == env.WORKFLOW_ID
          and (.repository.id | tostring) == env.REPOSITORY_ID and (.head_repository.id | tostring) == env.REPOSITORY_ID
       then "watched-push" else "other" end)]
   | @tsv'
 
-SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED=""
+SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED="" REF_CHECKED=""
 # 最新の run を RUN_ID / RUN_STATUS / RUN_CONCLUSION / NAME / SNAPSHOT に入れる。確かめられなければ 1
 resolve_latest() {
   local id number attempt origin name_state
@@ -180,6 +188,29 @@ resolve_latest() {
       return 1
       ;;
   esac
+  # 完了した run の conclusion が欠けていれば（null・空・項目なし）、観測できなかったものとして取り直す。未知の値は、
+  # 値があるので「検証されないまま終わった」として扱う
+  if [ "${RUN_STATUS}" = completed ] && [ "${RUN_CONCLUSION}" = - ]; then
+    echo "main-red-issue: 完了した run の conclusion が無い"
+    return 1
+  fi
+  # タグへの push の run も event が push で、head_branch にタグの名前が入る（run の API に完全な ref は無い）。監視する
+  # ブランチと同じ名前のタグがあれば、この run がブランチへの push か確かめられないので、Issue を変えずに失敗する。
+  # 無いことを確かめられなければ、観測できなかったものとして取り直す。run の ref は run ごとに決まっているので、
+  # 確かめるのは run ごとに 1 回（タグへの push の run は、タグが作られた後にできる）
+  if [ "${RUN_ID}" != "${REF_CHECKED}" ]; then
+    spend 1
+    gh_try api -X GET "repos/${GH_REPO}/git/matching-refs/tags/${BRANCH}" \
+      --jq '[length, (map(select(.ref == "refs/tags/" + env.BRANCH)) | length)] | map(tostring) | join(" ")' || return 1
+    if ! [[ "${OUT}" =~ ^(0|[1-9][0-9]{0,5})\ ([01])$ ]]; then
+      echo "main-red-issue: 同じ名前のタグの有無を読めない"
+      return 1
+    fi
+    if [ "${BASH_REMATCH[2]}" = 1 ]; then
+      die "監視するブランチと同じ名前のタグ（${BRANCH}）があり、最新の run がブランチへの push か確かめられない"
+    fi
+    REF_CHECKED=${RUN_ID}
+  fi
   # 起動元の run より古い値と、起動元の run と矛盾する値は使わない
   if [ "${number}" -lt "${TRIGGER_RUN_NUMBER}" ]; then
     echo "main-red-issue: 一覧の最新の run が起動元の run より古い"
@@ -670,8 +701,8 @@ act() {
 
 # 書き込みの前に確保する API の呼び出しの数を NEED に入れる。書いた後に、予算の都合で確かめられなくなることが無いように、
 # その書き込みの後に要りうる最大の回数を取る。直前の観測の回数（一覧のページ P・単体取得 F）と、残りの待ちの数 R から、
-#   直前の確認 K = run 3 + 一覧 (P + 1) + ラベルか Issue 2
-#   観測 1 回 O = run 3 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 (F + 1。書き込みの対象)
+#   直前の確認 K = run 3 + タグ 1 + 一覧 (P + 1) + ラベルか Issue 2
+#   観測 1 回 O = run 3 + タグ 1 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 (F + 1。書き込みの対象)
 #     + ラベル 1 + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
 #   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
 # として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（一覧が 1 ページ・
@@ -683,8 +714,8 @@ reserve() {
     create/* | */refused) lookup=${LOOKUP_PAGES} ;;
   esac
   [ "${ACTION}" != create ] || grow=1
-  check=$((3 + LIST_PAGES + 1 + 2))
-  observe=$((3 + LIST_PAGES + grow + FETCHES + 1 + 1))
+  check=$((3 + 1 + LIST_PAGES + 1 + 2))
+  observe=$((3 + 1 + LIST_PAGES + grow + FETCHES + 1 + 1))
   NEED=$((check + 1 + rounds * (observe + lookup)))
   if [ "${ACTION}" = create ]; then NEED=$((NEED + check + 1 + 1 + rounds * (observe + 1))); fi
 }

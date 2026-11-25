@@ -154,7 +154,7 @@ last() { jq -r "last | $1" "$STUB/issues.json"; }
 for st in queued in_progress waiting requested pending; do
   new "$st" ""; T_ID=1000 T_NUM=4; issue 1
   check "未完了: $st" 0 pending; no_write
-  eq "Issue を調べない" "$(grep -cvE '^run-(list|get)$' "$STUB/ops")" 0
+  eq "Issue を調べない" "$(grep -cvE '^(run-(list|get)|tag-list)$' "$STUB/ops")" 0
 done
 new queued ""; T_ID=1000 T_NUM=4; issue 1; yes 'gh: x (HTTP 502)' | head -n 8 > "$STUB/fail/issues-page"; yes 'gh: x (HTTP 503)' | head -n 8 > "$STUB/fail/issue-get"
 check "未完了なら Issue の API の障害で失敗しない" 0 pending; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
@@ -226,7 +226,21 @@ for c in cancelled timed_out startup_failure action_required stale neutral skipp
   eq "未検証と書く" "$(last .body | grep -c '検証されないまま終わりました')" 1
   eq "失敗と書かない" "$(last .body | grep -c '\*\*失敗\*\*しました')" 0
 done
-for c in "" new_value Success '`@x` ::error::x'; do
+# 完了した run の conclusion が欠けていれば（null・空文字・項目なし）、未知の値とは扱わず、観測できなかったものとして
+# 取り直し、確かめられなければ書かずに失敗する
+for e in '.conclusion = null' '.conclusion = ""' 'del(.conclusion)'; do
+  for r in failure success; do
+    new completed "$r"; labeled; issue 1 "| .body = \"<!-- main-red-issue:123 -->\\n$K_U\\nx\""; issue 2
+    jq "$e" "$STUB/run-1001.json" > "$STUB/x" && cat "$STUB/x" > "$STUB/run-1001.json" || exit 2
+    check "完了した run の conclusion が欠けている（$r・$e）" 1 ""; no_write
+    eq "取り直す" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
+    eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'conclusion が無い$')" 5
+  done
+done
+new completed failure; labeled; jq '.conclusion = null' "$STUB/run-1001.json" > "$STUB/x" && cat "$STUB/x" > "$STUB/run-1001.json" || exit 2
+hook run-get 2 sh 'jq ".conclusion = \"failure\"" run-1001.json > x; cat x > run-1001.json'
+check "取り直して conclusion が現れたら続ける" 0 opened; eq "種別" "$(last .body | grep -c "$K_F")" 1
+for c in new_value Success '`@x` ::error::x'; do
   new completed "$c"; issue 1 '| .user = {login: "someone", type: "User"}'
   check "未知の conclusion は未検証として起票: $c" 0 opened
   eq "値を出さない" "$(last .body | grep -c '^- conclusion: `unknown`$')" 1
@@ -553,9 +567,9 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 # 書き込みの入口は gh_write だけ。gh の呼び出しは gh_try（状態を見ない）と gh_status（状態行から状態を取る）だけ
 CASE="書き込みの入口"; LOG=""
 eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh (api --include )?"' "$SUT" | grep -c .)" 2
-eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 2 gh_try api -X GET;'
+eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 3 gh_try api -X GET;'
 eq "gh_status の書き込み" "$(grep -cE 'gh_status -X "\$@"' "$SUT")" 1
-eq "状態を標準エラーから取らない" "$(grep -cE '\$\{ERR\}"? *\||< *"\$\{ERR\}"|grep[^|]*HTTP' "$SUT")" 0
+eq "状態を標準エラーから取らない" "$(grep -cE '\$\{ERR\}"? *\|([^|]|$)|< *"\$\{ERR\}"|grep[^|]*HTTP' "$SUT")" 0
 eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'
 eq "メソッドを変えうる指定が無い" "$(grep -cE -- '--method|--input' "$SUT")" 0
 

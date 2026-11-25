@@ -6,11 +6,14 @@
 #   run-<id>.json    run の単体取得の応答
 #   issues.json      Issue と PR の全件（REST の形）
 #   labels           ラベル名を 1 行 1 件
+#   tags             タグ名を 1 行 1 件（無ければタグ無し）
 #   list.json / creator.json / get-<番号>.json
 #                    反映の遅れ。あれば、ラベルの一覧・作成者の一覧・単体取得が issues.json の代わりに使う
 #                    （空の get-<番号>.json は 404）
 #   fail/<操作>      1 行ずつ消費する。空でない行があればその文を標準エラーに出して失敗する。応答の状態は、行が @NNN で
 #                    始まればその NNN、そうでなければ 1 行目の末尾の (HTTP NNN)、どちらも無ければ状態行なし（接続の失敗）。
+#                    @NNN~ は本文なし（ヘッダの後の空行で終わる）、@NNN_ は空の本文（空行 1 行）。この 2 つは NNN が 2xx なら
+#                    成功（終了コード 0。書き込みは何も変えない）
 #                    --include のときは状態行を本文より前に出す（本文と標準エラーには行の文をそのまま出す）。pass は成功、
 #                    lost は書き込みだけ行って応答を失う（lost403 は断られたように見える）、garbled は起票して読めない応答を返す、
 #                    ignored は何も変えずに今の状態を返す）
@@ -142,10 +145,11 @@ allowed() { # 操作名
 LOST=0 IGNORED=0 GARBLED=0 INCLUDE=0
 # 注入した失敗の行の、本当の応答の状態（無ければ空）と、表に出す文
 line_code() { # 行
-  local re='^@([0-9][0-9][0-9]) (.*)$' first re2='\(HTTP ([0-9][0-9][0-9])\)$'
-  CODE="" TEXT=$1
+  local re='^@([0-9][0-9][0-9])([~_]?) (.*)$' first re2='\(HTTP ([0-9][0-9][0-9])\)$'
+  CODE="" TEXT=$1 BODY=json
   if [[ "$1" =~ ${re} ]]; then
-    CODE=${BASH_REMATCH[1]} TEXT=${BASH_REMATCH[2]}
+    CODE=${BASH_REMATCH[1]} TEXT=${BASH_REMATCH[3]}
+    case "${BASH_REMATCH[2]}" in "~") BODY=none ;; _) BODY=empty ;; esac
     return
   fi
   first=${1%%'\n'*}
@@ -165,8 +169,14 @@ status_line() { # 状態
 fail_out() { # 状態（空なら接続の失敗） 文
   if [ -n "$1" ]; then
     status_line "$1"
-    jq -nc --arg m "$2" '{message: $m}'
+    case "${BODY:-json}" in
+      none) ;;
+      empty) echo ;;
+      *) jq -nc --arg m "$2" '{message: $m}' ;;
+    esac
   fi
+  # 本文の無い 2xx は成功（gh は 0 で終わる）
+  if [ "${BODY:-json}" != json ] && [[ "$1" == 2?? ]]; then exit 0; fi
   printf '%b\n' "$2" >&2
   exit 1
 }
@@ -271,6 +281,15 @@ case "${method} ${path}" in
     before run-get
     snap "${STUB}/run-${path##*/}.json" run
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
+    ;;
+  "GET repos/o/r/git/matching-refs/tags/"*)
+    need_include 0
+    before tag-list
+    if [ "${GARBLED}" = 1 ]; then echo "x 0"; exit 0; fi
+    [ -e "${STUB}/tags" ] || : > "${STUB}/tags"
+    jq -R -s --arg p "refs/tags/${path#repos/o/r/git/matching-refs/tags/}" \
+      '[split("\n")[] | select(. != "") | "refs/tags/" + . | select(startswith($p)) | {ref: ., object: {sha: "x"}}]' "${STUB}/tags" |
+      jq -r "${jq_expr}"
     ;;
   "GET repos/o/r/issues")
     if [ -n "${creator}" ] && [ -z "${labels}" ]; then

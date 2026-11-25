@@ -36,6 +36,27 @@ for line in '@403 gh: upstream said (HTTP 502)' '@422 gh: Validation Failed (HTT
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
   check "起票を断られた応答なら、やり直す: $line" 0 opened; eq "2 回" "$(op_count issue-create)" 2
 done
+# 本文の無い応答と空の本文でも、状態行で分類する（$(...) が出力の末尾の改行を削っても、状態は 1 行目から取る）
+for line in '@403~ gh: Forbidden' '@403_ gh: Forbidden' '@422~ gh: x' '@429~ gh: x'; do
+  new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
+  check "本文の無い・空の拒否の応答なら、起票をやり直す: $line" 0 opened; eq "2 回" "$(op_count issue-create)" 2
+done
+for line in '@502~ gh: x' '@408~ gh: x' '@500_ gh: x'; do
+  new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
+  check "本文の無い・空の成否不明の応答: $line" 1 ""; one_create
+done
+new completed success; issue 1; echo '@403~ gh: x' > "$STUB/fail/issue-close"
+check "本文の無い 403 の close は後でやり直す" 0 closed; eq "2 回" "$(op_count issue-close)" 2
+# 204（本文の無い成功）の書き込みは応答を受け取ったものとし、再送せずに観測で確かめる（gh-stub は何も変えない）
+new completed success; issue 1; echo '@204~ x' > "$STUB/fail/issue-close"
+check "204 の close は再送せず、反映されなければ失敗" 1 ""; eq "1 回" "$(op_count issue-close)" 1
+new completed failure; labeled; echo '@204~ x' > "$STUB/fail/issue-create"
+check "204 の起票は番号が読めないので、作成者の一覧で探す" 1 ""; one_create; eq "作成者の一覧" "$([ "$(op_count lookup)" -ge 1 ] && echo yes)" yes
+# 読み取り: 本文の無い 404 はラベルが無いもの、本文の無い 204 の単体取得は読めないもの
+new completed failure; echo '@404~ gh: x' > "$STUB/fail/label-get"
+check "本文の無い 404 のラベルは無いもの" 0 opened; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
+new completed success; issue 1; echo '@204~ x' > "$STUB/fail/issue-get"
+check "本文の無い 204 の単体取得は読めない（取り直す）" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
 # 読み取りでも同じ: 偽の 404・410 で、ラベルが無い・Issue が削除済みとはみなさない
 new completed failure; printf '@502 gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 > "$STUB/fail/label-get"
 check "ラベルの取得の偽の 404" 1 ""; no_write
@@ -122,7 +143,7 @@ check "更新が遅れて反映される" 0 updated; eq "1 回" "$(op_count issu
 new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'
 check "更新が反映されないまま" 1 ""; eq "1 回" "$(op_count issue-update)" 1
 new completed failure; labeled; issue 1; hook issue-get 1 sh 'echo " " > get-1.json'
-check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'gh api が失敗した')" 5
+check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'Issue の状態を読めない')" 5
 
 # --- ラベル
 new completed failure; printf 'pass\npass\npass\ngh: Not Found (HTTP 404)\n' > "$STUB/fail/label-get"

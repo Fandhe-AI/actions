@@ -3,7 +3,7 @@ description: 監視する workflow の main（既定）の最新の push run が
 
 inputs:
   workflow-id:
-    description: '監視する workflow の ID（数字のみ）。`github.event.workflow_run.workflow_id` を渡す'
+    description: '監視する workflow の ID（数字のみ）。導入時に確かめた値を固定で渡す（`github.event.workflow_run.workflow_id` は同じ名前の別の workflow でも通るので渡さない）'
     required: true
   workflow-name:
     description: '監視する workflow の名前。API の値と突き合わせるだけで、Issue には API の値を正規化して使う'

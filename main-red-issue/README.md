@@ -13,7 +13,7 @@ cancel していても、新しい push に置き換えられた run では通�
 | 未完了 | 何もしない（その run の完了でもう一度起動される）。まだ何も書き込んでいなければ Issue を調べずに終わる。この起動の起票にラベルが付かなかったときの片付けだけは先に行う | `pending` |
 | `success` | 管理対象の open な Issue が 0 件（あれば close する） | `closed` / `nothing-to-close` |
 | `failure` | 管理対象の open な Issue がちょうど 1 件で、種別が「失敗」 | `opened` / `already-open` / `updated` |
-| `cancelled`・`timed_out`・`startup_failure`・`action_required`・`stale`・`neutral`・`skipped`・未知の値 | 管理対象の open な Issue がちょうど 1 件（種別は問わない）。新しく起票するときは「検証されないまま終わった」とする | `opened` / `already-open` / `updated` |
+| `cancelled`・`timed_out`・`startup_failure`・`action_required`・`stale`・`neutral`・`skipped`・未知の値（完了しているのに conclusion が欠けている〔null・空・項目なし〕ときは観測できなかったものとして取り直し、確かめられなければ何も変えずに失敗する） | 管理対象の open な Issue がちょうど 1 件（種別は問わない）。新しく起票するときは「検証されないまま終わった」とする | `opened` / `already-open` / `updated` |
 
 **管理対象**は、ラベル `main-red:<workflow_id>` が付き、作成者が `github-actions[bot]` で、本文にこの action の目印
 （HTML コメント）がある、このリポジトリの Issue です。ラベルだけで決めると、手で付けたラベルで無関係な Issue を
@@ -25,8 +25,10 @@ close したり、通知が止まったりするからです。PR は対象外�
 - `gh` CLI が runner に導入済み（GitHub ホステッド runner は導入済み。self-hosted runner は要確認）。Linux と macOS で
   検証している（Windows は検証していない）
 - 対象リポジトリで Issues が有効であること
-- ジョブに `actions: read` と `issues: write` の permissions があること（`github.token` だけを使う。PAT は不要）。
-  ラベルが無いときは `issues: write` の範囲で作る
+- ジョブに `actions: read`・`contents: read`・`issues: write` の permissions があること（`github.token` だけを使う。PAT は
+  不要）。`contents: read` は、監視するブランチと同じ名前のタグが無いことを確かめるため（観測の「タグ」）。ラベルが無い
+  ときは `issues: write` の範囲で作る
+- 監視する workflow の ID を、導入時に確かめて固定で渡すこと（下の「セットアップ」）
 - `workflow_run` の `completed` から、監視する workflow の、同じリポジトリの監視するブランチへの push の run の完了で
   呼ぶこと。それ以外から呼ぶと、API を呼ばずに失敗する（取得した run が古くないかを起動元の run と照合するため）
 - github.com のリポジトリであること。GHES と ghe.com は対象外で、API を呼ばずに失敗する
@@ -36,12 +38,23 @@ close したり、通知が止まったりするからです。PR は対象外�
 Secrets の登録は不要です。checkout もしません。既定ブランチに `.github/workflows/main-red-notify.yml` を置きます
 （`workflow_run` は既定ブランチにある workflow だけを起動します）。
 
+先に、監視する workflow の ID を確かめます。ID は workflow ファイルが GitHub に載った後に付くので、監視する workflow が
+既定ブランチに入った後に、次で読みます（`<owner>/<repo>` と `ci.yml` は読み替えます）。
+
+```bash
+gh api repos/<owner>/<repo>/actions/workflows/ci.yml --jq '.id, .name, .path'
+```
+
+`workflow_run` の `workflows` は workflow を**名前**で購読するので、同じ名前の別の workflow の完了でも起動されます。
+起動元の ID（`github.event.workflow_run.workflow_id`）をそのまま `workflow-id` に渡すと、別の workflow の run も照合を
+通ってしまいます。確かめた ID をジョブの `if` と `workflow-id` の両方に固定で書きます（下の例の `123456789`）。
+
 ```yaml
 name: main-red-notify
 
 on:
   workflow_run:
-    workflows: [CI] # 監視する workflow の name を並べる
+    workflows: [CI] # 監視する workflow の name（購読は名前で行われるので、ID は下の if と workflow-id で固定する）
     types: [completed]
     branches: [main]
 
@@ -51,7 +64,9 @@ permissions: {}
 
 jobs:
   notify:
+    # 123456789 は導入時に確かめた監視する workflow の ID（workflow-id と同じ値）
     if: >-
+      github.event.workflow_run.workflow_id == 123456789 &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
@@ -59,15 +74,18 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
       issues: write
     steps:
       - uses: Fandhe-AI/actions/main-red-issue@latest
         with:
-          workflow-id: ${{ github.event.workflow_run.workflow_id }}
-          workflow-name: ${{ github.event.workflow_run.name }}
+          workflow-id: '123456789'
+          workflow-name: CI
 ```
 
-`if` は省かないでください。PR や他のブランチの run の完了でも起動し、この action が失敗します。
+`if` は省かないでください。PR や他のブランチの run、同じ名前の別の workflow の run の完了でも起動し、この action が
+失敗します。workflow ファイルの改名や作り直しで ID が変わったら、`if` と `workflow-id` を新しい ID に書き換えます
+（`workflows` の名前を変えたときも合わせます）。
 
 `main` 以外のブランチを監視するときは、`branch` と、上の例の `branches` と `if` の `main` を同じ値にします
 （`workflow_run` の workflow は、監視するブランチではなく既定ブランチの版で動きます）。1 つの workflow につき監視する
@@ -80,7 +98,7 @@ main の古い run を cancel する設定を入れるときは、先にこの�
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `workflow-id` | Yes | - | 監視する workflow の ID（先頭が 0 でない 15 桁以内の数字だけ）。起動元の run の workflow と違えば失敗する |
+| `workflow-id` | Yes | - | 監視する workflow の ID（先頭が 0 でない 15 桁以内の数字だけ）。導入時に確かめた値を固定で書く（`github.event.workflow_run.workflow_id` を渡さない）。起動元の run の workflow と違えば失敗する |
 | `workflow-name` | No | （空） | 監視する workflow の名前。API の値と突き合わせ、違えばログに出すだけで、Issue には使わない（注意事項の「Issue に入れる値」） |
 | `branch` | No | `main` | 監視するブランチ。英数字か `_` で始まる 100 文字以内の英数字と `. _ / + -`（`..` は使えない）。起動元の run のブランチと違えば失敗する |
 
@@ -138,6 +156,11 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
 
 ### 観測と書き込み
 
+- **タグ**: タグへの push の run も `event` が `push` で、`head_branch` にタグの名前が入ります（run の API には完全な ref が
+  ありません）。そのため、最新の run を新しく見るたびに、監視するブランチと同じ名前のタグ（`refs/tags/<branch>`）が無いことを
+  確かめます。あれば、その run がブランチへの push か確かめられないので、Issue を変えずに失敗します（取り直しません。
+  タグを消すか改名してから通知の run を再実行します）。無いことを確かめられなければ（API の失敗・権限の不足）、観測
+  できなかったものとして取り直します
 - **観測**: 最新の run・ラベルの一覧（作成者が `github-actions[bot]` のものの全ページ。管理対象の条件と同じで、人が同じ
   ラベルを付けた Issue は読みません）・（起票するとき）ラベルを取り直します。run が未完了で、この起動がまだ何も
   書き込んでいなければ、Issue は調べずに `pending` で終わります（Issue の API の障害で失敗しない）。起票を断られた後と、
@@ -149,7 +172,8 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
   種別・目印）を取り直し、ラベルの作成と起票ではラベル、更新と close では残す Issue（種別と目印）と対象の Issue（管理対象か
   どうか）も取り直して、判定したときと同じときだけ 1 件行います。どれかが違えば、書き込まずに判定からやり直します
 - **応答の状態**: 書き込み・Issue の単体取得・ラベルの取得は `gh api --include` で呼び、応答の状態は、`gh` が本文より前に
-  出す状態行（`HTTP/<版> <3 桁>`）からだけ取ります。本文・ヘッダ・標準エラーに書かれた文字列からは取りません。書き込みを
+  出す状態行（`HTTP/<版> <3 桁>`。出力の 1 行目）からだけ取ります。本文・ヘッダ・標準エラーに書かれた文字列からは取らず、
+  本文の有無にもよりません（本文の無い 403 も断られたもの、204 も成功として扱います）。書き込みを
   「断られた」とみなすのは状態行が 4xx（408 を除く）のときだけで、それ以外（5xx、408、状態行が無い接続の失敗、読めない
   応答）は成否不明として扱います。そのほかの読み取りは、終了コードだけで成否を決めます
 - **書き込みの成否**: 応答だけで終わりにせず、次の観測で確かめます。応答を受け取った書き込みは、応答の内容によらず
@@ -167,21 +191,22 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
   要りうる最大の回数（反映が遅れて待ちを使い切るまで観測する分を含む）を確保し、残っていなければ書き込む前に失敗します。
   このため、予算の都合で書いた後の観測が途中で止まることはありません（並行した通知が同じ間に Issue を作った場合と、
   人が同じ間に bot の Issue へ同じラベルを付けた場合を除きます）。ログには「予算 300 回のうち n 回を使い、この書き込みに m 回を確保する」と出します
-  - 観測 1 回: run 3（`gh run list` が 2、run の取得が 1）+ P + F + ラベル 1（赤で Issue が無いとき）+ 作成者の一覧
-    1〜10（起票を断られた後と応答を受け取れなかった後）。P はラベルの一覧のページ数、F は単体取得の件数。未完了で何も
-    書き込んでいなければ run の 3 だけ
-  - 書き込みの前に確保する回数: 直前の観測の P・F と残りの待ちの数 R から、直前の確認 K = 3 + (P + 1) + 2、観測 1 回
-    O = 3 + P + (F + 1) + 1（単体取得は書き込みの対象の 1 件を足す。起票は、起票した 1 件で一覧のページが増えうるので
+  - 観測 1 回: run 3（`gh run list` が 2、run の取得が 1）+ タグ 1（新しく見た run のときだけ）+ P + F + ラベル 1（赤で
+    Issue が無いとき）+ 作成者の一覧 1〜10（起票を断られた後と応答を受け取れなかった後）。P はラベルの一覧のページ数、
+    F は単体取得の件数。未完了で何も書き込んでいなければ run とタグの 4 だけ
+  - 書き込みの前に確保する回数: 直前の観測の P・F と残りの待ちの数 R から、直前の確認 K = 3 + 1 + (P + 1) + 2、観測 1 回
+    O = 3 + 1 + P + (F + 1) + 1（タグは新しい run が現れた場合の分。単体取得は書き込みの対象の 1 件を足す。起票は、起票した 1 件で一覧のページが増えうるので
     P + 1）、書いた後の観測の回数 N = 1 + R + 1（確かめる観測・待った後の観測・待ちを使い切った後の観測）として
     K + 1 + N × O。起票と、起票を断られた後の書き込みは、O に作成者の一覧の 10 を足します。起票はさらに、ラベルが
     付かなかったときの close とその確認の (K + 1) + 1 + N × (O + 1)（O は作成者の一覧を除いた起票の値）を足します。
-    たとえば赤で Issue の無いとき（P = 1、F = 0、R = 3）、ラベルの作成は 38 回、起票は 142 回、緑で 1 件を close するとき
-    （F = 1）は 43 回です
+    たとえば赤で Issue の無いとき（P = 1、F = 0、R = 3）、ラベルの作成は 44 回、起票は 154 回、緑で 1 件を close するとき
+    （F = 1）は 49 回です
   - 1 回の起動: 書き込みの数を W（20 まで）として、およそ (W + 1) × 観測 + W × (5 + P) + 待った周の観測。たとえば緑で 20 件を
-    close するとき、P = 1 なら 244 回です（F は残す Issue と close を確かめる 1 件で 2）。P = 2 なら 18 件を close した後、
+    close するとき、P = 1 なら 245 回です（F は残す Issue と close を確かめる 1 件で 2）。赤で重複が 20 件のときは 19 件、P = 2 なら
+    17 件を close した後、
     P が 3 以上ならより早く、次の close の分を確保できずに書き込む前に失敗します（次の通知が続きを行います）。一覧は作成者で
     絞るので、P が 2 以上になるのは、同じ bot が同じラベルの open な Issue を 100 件以上持つときだけです
-  - 通常は、未完了で 3 回、Issue の無い緑で 4 回、Issue が 1 件の赤で 5 回、起票 1 件で約 16 回です
+  - 通常は、未完了で 4 回、Issue の無い緑で 5 回、Issue が 1 件の赤で 6 回、起票 1 件で約 17 回です
 
 ### 残る競合
 
@@ -194,6 +219,8 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
   起票して重複します（重複は番号が最小のものに揃います）
 - 応答を受け取れなかった起票から、この起動が見つけるまでの間に人がラベルを外すと、ラベルが付かなかったものとして close
   します
+- タグへの push の run の後に、そのタグが消されていると、ブランチへの push の run と区別できません（監視するブランチと
+  同じ名前のタグを作らないでください）
 - 同じ workflow の通知は並行して動きます。重複した起票が一時的に並ぶことがありますが、最後に終わる通知が番号の最小の
   ものに揃えます。並行した通知の確認と書き込みの間の競合は、上の「書き込みの直前の確認の後に変わったもの」と同じです
 - 古い通知が、run の一覧の遅れで新しい run を見ないまま、新しい通知が終わった後に書き込むと、目標から外れたまま残る
