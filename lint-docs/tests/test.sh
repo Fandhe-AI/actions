@@ -937,8 +937,8 @@ tool tr 'case "$#:$2" in "2:\\n") exit 1 ;; esac; exec "'"$(command -v tr)"'" "$
 tool tr 'case "$2" in "[:lower:]") exit 1 ;; esac; exec "'"$(command -v tr)"'" "$@"'; check "畳み込みの tr の失敗" full diff-failed
 SED=$(command -v sed)
 tool sed 'case "$#" in 4) exit 1 ;; esac; exec "'"$SED"'" "$@"'; check "畳み込みの sed の失敗" full diff-failed
-tool sed 'case "$#" in 4) ;; *) case "$1" in -e) exit 1 ;; esac ;; esac; exec "'"$SED"'" "$@"'; check "UTF-8 の sed の失敗" full diff-failed
-tool grep 'case "$1" in -aq) exit 2 ;; esac; exec "'"$(command -v grep)"'" "$@"'; check "UTF-8 の grep の失敗" full diff-failed
+tool grep 'case "$1" in -aEvxq) exit 2 ;; esac; exec "'"$(command -v grep)"'" "$@"'; check "UTF-8 の grep の失敗" full diff-failed
+tool grep 'case "$1" in -aEvxq) exit 0 ;; esac; exec "'"$(command -v grep)"'" "$@"'; check "UTF-8 の grep が不正な名前を見つけた" full unsafe-path
 tool sed 'case "$1" in -e) exec "'"$(command -v sed)"'" "$@" ;; esac; exit 1'; check "ignore の sed の失敗" full ignore-write-failed
 tool mktemp 'exit 1'; check "mktemp の失敗" full no-temp-dir
 tool mktemp 'case "$1" in -d) exec "'"$MKTEMP"'" "$@" ;; esac
