@@ -328,6 +328,72 @@ changed z/x; scoped "無い target のファイル" "-p z" 1/2
 fsm=$ROOT/fsm; printf '#!/bin/sh\n: > %s.ran\n' "$fsm" > "$fsm"; chmod +x "$fsm"; git config core.fsmonitor "$fsm"
 scoped "git の fsmonitor" "-p z" 1/2; if [ -e "$fsm.ran" ]; then ng "fsmonitor を起動した"; else ok; fi
 
+# --- feature の引数
+json_repo a:a: 'b:b:n>a' z:z:
+changed a/x
+FEAT=""; scoped "FEATURE_ARGS が空" "-p a -p b" 2/3
+FEAT=--all-features; scoped "FEATURE_ARGS が --all-features" "-p a -p b" 2/3
+rm -f "$RA_TEST_JSON.ran"
+for f in "--features x" "--features=x" "-F x" "-Fx" "--no-default-features" "--all-features --no-default-features" \
+  "--all-features --features x" " --all-features" "--all-features " $'--all-features\n' $'\t--all-features' "--all-features=true" \
+  "--ALL-features" "--all-feature" "--all-features;id" '$(id)' "-p z" "--workspace" "--" "-" "x" "'--all-features'" '"--all-features"'; do
+  FEAT=$f; full "FEATURE_ARGS=$(printf %q "$f")" feature-args
+  if [ -e "$RA_TEST_JSON.ran" ]; then ng "feature の引数で cargo を起動した: $f"; mv "$RA_TEST_JSON.ran" "$RA_TEST_JSON.ran.$n"; else ok; fi
+done
+FEAT=""
+OUT=$(env -u FEATURE_ARGS PATH="$TEST_PATH" CODE_FILES="$LIST" MAX_PERCENT=100 "$SUT_BASH" "$SUT" 2>&1); RC=$?
+if [ "$RC" = 0 ] && [ "$OUT" = $'scope=-p a -p b\nreason=scoped\naffected-count=2\nmember-count=3' ]; then ok; else ng "FEATURE_ARGS が未設定: $OUT"; fi
+
+# --- cargo に読ませるパスの symlink（cargo を起動する前に拒否する）
+not_run() { # 名前
+  if [ -e "$RA_TEST_JSON.ran" ]; then ng "$1: cargo を起動した"; mv "$RA_TEST_JSON.ran" "$RA_TEST_JSON.ran.$n.$fail"; else ok; fi
+}
+json_repo a:sub/a: z:sub/z:
+rm Cargo.toml; : > sub/Cargo.toml; mkdir -p "$ROOT/outside$n"; : > "$ROOT/outside$n/Cargo.toml"
+changed sub/a/x; MANIFEST=sub/Cargo.toml; scoped "manifest の対照" "-p a" 1/2
+rm -f "$RA_TEST_JSON.ran"
+mv sub/Cargo.toml sub/real.toml; ln -s "$ROOT/outside$n/Cargo.toml" sub/Cargo.toml
+full "manifest がリポジトリの外のファイルを指す symlink" symlinked-path; not_run "manifest の symlink（外）"
+rm sub/Cargo.toml; ln -s real.toml sub/Cargo.toml
+full "manifest がリポジトリの中のファイルを指す symlink" symlinked-path; not_run "manifest の symlink（中）"
+rm sub/Cargo.toml; mv sub/real.toml sub/Cargo.toml
+ln -s sub lnk; MANIFEST=lnk/Cargo.toml; full "manifest のパスの途中のリポジトリの中の symlink" symlinked-path; not_run "パスの途中の symlink"
+MANIFEST=lnk/../sub/Cargo.toml; full "manifest のパスの途中の symlink と .." symlinked-path; not_run "symlink と .."
+MANIFEST=$R/lnk/Cargo.toml; full "manifest の絶対パスの途中の symlink" symlinked-path; not_run "絶対パスの途中の symlink"
+MANIFEST=./sub/./Cargo.toml; scoped "manifest のパスの . " "-p a" 1/2
+MANIFEST=sub/a/../Cargo.toml; scoped "manifest のパスの .. " "-p a" 1/2
+ln -s "$R" "$ROOT/into$n"; MANIFEST=$ROOT/into$n/sub/Cargo.toml; scoped "リポジトリに入るまでの symlink は許す" "-p a" 1/2
+MANIFEST=$'sub/Cargo.toml\n'; full "manifest のパスに改行" invalid-manifest-path
+MANIFEST=sub; full "manifest のパスがディレクトリ" invalid-manifest-path
+mkfifo sub/fifo; MANIFEST=sub/fifo; full "manifest のパスが FIFO" invalid-manifest-path
+rm -f "$RA_TEST_JSON.ran"; MANIFEST=sub/Cargo.toml
+# 追跡している symlink
+symlink_case() { # 名前 期待（scoped か理由） symlink の置き場所 指し先
+  json_repo a:a: z:z:
+  mkdir -p "$(dirname -- "$3")" "$ROOT/outdir$n" && : > "$ROOT/outdir$n/Cargo.toml" || exit 2
+  ln -s "$4" "$3" && git add -A -- "$3" || exit 2
+  rm -f "$RA_TEST_JSON.ran"
+  changed z/x
+  if [ "$2" = scoped ]; then scoped "追跡している symlink: $1" "-p z" 1/2; else full "追跡している symlink: $1" "$2"; not_run "追跡している symlink: $1"; fi
+}
+symlink_case "Cargo.toml という名前（中）" symlinked-path a/x/Cargo.toml ../Cargo.toml
+symlink_case "Cargo.toml という名前（外）" symlinked-path a/x/Cargo.toml "$ROOT/outdir$((n + 1))/Cargo.toml"
+symlink_case "大文字の CARGO.TOML" symlinked-path y/CARGO.TOML ../a/Cargo.toml
+symlink_case "指し先の無い Cargo.toml" symlinked-path y/Cargo.toml nowhere
+symlink_case "リポジトリの外のディレクトリ" symlinked-path y/ext "$ROOT/outdir$((n + 1))"
+symlink_case "リポジトリの外のディレクトリ（相対）" symlinked-path y/ext "../../outdir$((n + 1))"
+symlink_case "/ を指す" symlinked-path y/root /
+symlink_case "リポジトリのルートを指す" scoped y/root ..
+symlink_case "リポジトリの中のディレクトリ" scoped .claude/skills ../.agents
+symlink_case "リポジトリの外のファイル" scoped y/LICENSE "$ROOT/outdir$((n + 1))/Cargo.toml"
+symlink_case "指し先の無いもの" scoped y/gone nowhere
+symlink_case "Cargo.toml に似た名前" scoped y/Cargo.toml.bak ../a/Cargo.toml
+json_repo a:a: z:z:
+ln -s "$ROOT" y; changed z/x; scoped "追跡していない symlink は見ない（信頼する環境）" "-p z" 1/2
+# 一覧のファイル
+json_repo a:a: z:z:
+changed z/x; mv "$LIST" "$LIST.real"; ln -s "$LIST.real" "$LIST"; full "一覧が symlink" invalid-code-files
+
 # --- 想定外の JSON
 bad_json() { # 名前 jq の式
   json_repo a:a: 'b:b:n>a' z:z:
@@ -501,3 +567,4 @@ for c in $'\n' $'\t' $'\x01' $'\n\n'; do
     changed a/x; full "ルートの制御文字: $(printf %q "$d")" repo-root-failed
   done
 done
+INC_END=cases-json

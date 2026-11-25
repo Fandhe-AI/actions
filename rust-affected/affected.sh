@@ -7,13 +7,17 @@
 #   CODE_FILES     changed-paths の code-files（1 行 1 パスの一覧ファイル。パスはリポジトリのルートからの相対）
 #   MANIFEST_PATH  対象の workspace の Cargo.toml（既定 Cargo.toml。リポジトリの中。作業ディレクトリからの相対か絶対）
 #   MAX_PERCENT    影響を受ける crate がこの割合（%）以上なら全体実行（0〜100 の整数。既定 70）
+#   FEATURE_ARGS   呼び出し側が cargo test に渡す feature の引数をそのまま（既定は空）。空か、ちょうど `--all-features`
+#                  のときだけ範囲を絞る。それ以外（--features・-F・--no-default-features、空白や改行を含むもの）は
+#                  feature-args（全体実行）。-p で選ばない crate の feature を指定すると cargo が拒否し、
+#                  --no-default-features では下の保証が成り立たないため
 #
 # 出力（標準出力に次の 4 行だけ。値は検証済みの文字だけで、$GITHUB_OUTPUT へそのまま書ける形）:
 #   scope=-p a -p b     crate 名の昇順。空は全体実行（--workspace）
 #   reason=<固定の語彙>  scope があるときは必ず scoped。全体実行の理由は次のどれか
 #     no-code-files invalid-code-files unsafe-path invalid-max-percent invalid-manifest-path
 #     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
-#     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed
+#     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed feature-args
 #     invalid-crate-name ambiguous-crate-name unmapped-path external-required-feature max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
@@ -21,8 +25,8 @@
 #
 # 保証: scope に入れた member 自身の feature の集合は --workspace のときと同じ（required-features と cfg(feature) の
 # テストが選択から外れない）。そのために、その feature を増やしうる member と、required-features が `依存/feature` で
-# 指す依存先の member も scope に足す（外部の crate を指すときは external-required-feature）。呼び出し側が
-# --no-default-features を付けると成り立たない（default を有効にする member は足さないため）
+# 指す依存先の member も scope に足す（外部の crate を指すときは external-required-feature）。FEATURE_ARGS が空か
+# `--all-features` のときに成り立つ（--all-features では選んだ crate の feature はすべて有効になる）
 #
 # 前提（確かめずに信頼するもの）:
 #   - 一覧は changed-paths が、この作業ディレクトリのリポジトリで作ったもの。作業ツリーと HEAD の一致、差分の
@@ -34,6 +38,10 @@
 #     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）。cargo を / で起動するので、
 #     ファイルシステムのルートに書き込める永続 runner では、PR のコードが / に rust-toolchain や .cargo を残せる。
 #     その runner では特に、PR のコードを動かす step より前に使う（前の job が残したものは信頼する環境に含む）
+#   - 変更していない Cargo.toml の中身（base と同じ）。workspace の外を指す path 依存の manifest も cargo が読む。
+#     cargo の起動前に、MANIFEST_PATH のリポジトリの中の各要素、Cargo.toml という名前の追跡している symlink、
+#     リポジトリの外のディレクトリを指す追跡している symlink を拒否する（symlinked-path）。ignore されたファイル
+#     （FIFO など）は信頼する環境に含む
 #   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
 #     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）。cargo の設定の resolver.lockfile-path で別の
 #     場所に置く repo では使わない（環境変数だけは見て lockfile-invalid にする）
@@ -157,10 +165,14 @@ has_symlink() {
 
 max_percent=${MAX_PERCENT:-70}
 [[ "${max_percent}" =~ ${PERCENT_RE} ]] || finish invalid-max-percent
+case "${FEATURE_ARGS-}" in
+  '' | --all-features) ;;
+  *) finish feature-args ;;
+esac
 
 # changed-paths が全体実行を返したとき code-files は空
 [ -n "${CODE_FILES:-}" ] || finish no-code-files
-{ [ -f "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
+{ [ -f "${CODE_FILES}" ] && [ ! -L "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
 
 for name in cargo git jq mktemp cat tr tail grep dirname; do
   command -v "${name}" > /dev/null 2>&1 || finish missing-tool
@@ -191,9 +203,10 @@ esac
 root=$(cd -P -- "${root}" 2> /dev/null && pwd -P) || finish repo-root-failed
 
 manifest=${MANIFEST_PATH:-Cargo.toml}
+[[ "${manifest}" != *[[:cntrl:]]* ]] || finish invalid-manifest-path
 case "${manifest}" in
   /*) ;;
-  *) manifest=./${manifest} ;;
+  *) manifest=${PWD%/}/${manifest} ;;
 esac
 [ "${manifest##*/}" = Cargo.toml ] && [ -f "${manifest}" ] || finish invalid-manifest-path
 manifest_dir=$(cd -P -- "${manifest%/*}/" 2> /dev/null && pwd -P) || finish invalid-manifest-path
@@ -201,6 +214,23 @@ case "${manifest_dir}/" in
   "${root}"/*) ;;
   *) finish invalid-manifest-path ;;
 esac
+# 書かれたパスの要素のうち、リポジトリの中にある symlink を拒否する（リポジトリに入るまでの symlink は許す）。
+# cargo には実体のパスを渡すが、書かれたパスの意味が変わる manifest で判定しない。最後の要素も同じ
+rest=${manifest#/}
+current=""
+while [ -n "${rest}" ]; do
+  current=${current}/${rest%%/*}
+  case "${rest}" in
+    */*) rest=${rest#*/} ;;
+    *) rest="" ;;
+  esac
+  [ -L "${current}" ] || continue
+  parent=$(cd -P -- "${current%/*}/" 2> /dev/null && pwd -P) || finish invalid-manifest-path
+  case "${parent}/" in
+    "${root}"/*) finish symlinked-path ;;
+  esac
+done
+[ ! -L "${manifest_dir}/Cargo.toml" ] && [ -f "${manifest_dir}/Cargo.toml" ] || finish symlinked-path
 
 # 一覧の全行を、cargo を起動する前に判定する
 exec 4< "${work_dir}/list" || finish internal-error
@@ -246,6 +276,19 @@ while IFS= read -r entry <&4; do
   if [ "${entry}" = "${END_MARK}" ]; then
     ended=1
     continue
+  fi
+  # cargo は workspace の member を glob と path でたどって Cargo.toml を読む。cargo を起動する前に、Cargo.toml という
+  # 名前の symlink と、リポジトリの外のディレクトリを指す symlink を拒否する（リポジトリの外のファイルを読ませない）
+  if [ "${entry%% *}" = 120000 ]; then
+    case "/${entry#*$'\t'}" in
+      */[Cc][Aa][Rr][Gg][Oo].[Tt][Oo][Mm][Ll]) finish symlinked-path ;;
+    esac
+    if target=$(cd -P -- "${root}/${entry#*$'\t'}/" 2> /dev/null && pwd -P); then
+      case "${target}/" in
+        "${root}"/*) ;;
+        *) finish symlinked-path ;;
+      esac
+    fi
   fi
   # 指し先が通常ファイルなら、それが一覧にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
   file=${root}/${entry#*$'\t'}

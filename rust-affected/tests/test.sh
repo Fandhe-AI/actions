@@ -28,6 +28,8 @@ done
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://127.0.0.1:9 CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
 
 n=0 pass=0 fail=0
+# 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）
+MIN_JSON=494 MIN_LOCK=189 MIN_FEATURE=61 MIN_CARGO=104
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
@@ -37,7 +39,7 @@ new_repo() {
   R=$ROOT/r$n
   git init -q "$R" || exit 2
   cd "$R" || exit 2
-  MANIFEST=Cargo.toml PERCENT=100 TEST_PATH=$REAL_PATH
+  MANIFEST=Cargo.toml PERCENT=100 FEAT="" TEST_PATH=$REAL_PATH
   RT=$ROOT/rt$n
   mkdir -p "$RT" || exit 2
 }
@@ -50,7 +52,7 @@ changed() {
 
 run_sut() {
   ERR=$ROOT/err
-  OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST MANIFEST_PATH=$MANIFEST MAX_PERCENT=$PERCENT RUNNER_TEMP=$RT \
+  OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST MANIFEST_PATH=$MANIFEST MAX_PERCENT=$PERCENT FEATURE_ARGS=$FEAT RUNNER_TEMP=$RT \
     "$SUT_BASH" "$SUT" 2> "$ERR")
   RC=$?
   SCOPE=$(sed -n 's/^scope=//p' <<< "$OUT")
@@ -84,18 +86,27 @@ full() { # 名前 理由 [件数]
   fi
 }
 
-# shellcheck source=/dev/null
-. "${HERE}/cases-json.inc"
-# shellcheck source=/dev/null
-. "${HERE}/cases-lock.inc"
-# shellcheck source=/dev/null
-. "${HERE}/cases-feature.inc"
+# 検査ファイルを読み込む。無い・途中で止まった（構文エラーなど。各ファイルの最後の行で INC_END を自分の名前にする）・
+# 検査の件数が下限に満たない、のどれかならテスト全体を失敗にする（読み込みの失敗で fail が増えないまま通らないように）
+load() { # 名前 件数の下限
+  local before=$((pass + fail))
+  INC_END=""
+  [ -f "${HERE}/$1.inc" ] || { echo "検査ファイルが無い: $1" >&2; exit 2; }
+  # shellcheck source=/dev/null
+  . "${HERE}/$1.inc"
+  [ "$INC_END" = "$1" ] || { echo "検査ファイルを最後まで読めていない: $1" >&2; exit 2; }
+  [ "$((pass + fail - before))" -ge "$2" ] || { echo "検査の件数が足りない: $1 $((pass + fail - before)) < $2" >&2; exit 2; }
+  printf '%s: %s 件\n' "$1" "$((pass + fail - before))"
+  cd "$ROOT" || exit 2
+}
+load cases-json "$MIN_JSON"
+load cases-lock "$MIN_LOCK"
+load cases-feature "$MIN_FEATURE"
 if [ "$NO_CARGO" = 1 ]; then
   echo "cargo を使う検査を省いた（RUST_AFFECTED_TEST_NO_CARGO=1）"
 else
-  # shellcheck source=/dev/null
-  . "${HERE}/cases-cargo.inc"
+  load cases-cargo "$MIN_CARGO"
 fi
 # shellcheck disable=SC2016 # 検査対象の bash に展開させる
 printf 'bash=%s jq=%s pass=%s fail=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$(jq --version)" "$pass" "$fail"
-[ "$fail" = 0 ]
+[ "$fail" = 0 ] && [ "$pass" -gt 0 ]

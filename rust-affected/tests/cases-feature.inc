@@ -73,3 +73,4 @@ for kind in null '"build"' '"dev"'; do
   changed c/x; full "required-features: 外部の crate の feature（${kind}）" external-required-feature
   changed z/x; scoped "required-features: 外部の crate の feature（${kind}、範囲の外）" "-p z" 1/7
 done
+INC_END=cases-feature

@@ -207,3 +207,4 @@ edit_json '.packages[1].dependencies = [{name: "ext", source: "registry+x", kind
 changed a/x; scoped "Cargo.lock: 差し替えを経由する逆依存" "-p a -p b -p c -p d" 4/6
 changed z/x; scoped "Cargo.lock: 経由しない変更" "-p z" 1/6
 changed d/x; scoped "Cargo.lock: dev で経由する側の先" "-p d -p e" 2/6
+INC_END=cases-lock

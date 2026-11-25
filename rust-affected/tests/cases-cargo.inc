@@ -152,7 +152,7 @@ mkdir sub; printf '[workspace]\nresolver = "2"\nmembers = ["a", "z"]\n' > sub/Ca
 krate sub/a a; krate sub/z z
 (cd sub && cargo generate-lockfile --offline > /dev/null 2>&1) || exit 2
 ln -s sub/a lnk; MANIFEST=lnk/../Cargo.toml
-changed sub/a/src/lib.rs; scoped "cargo: symlink の先の .. を含む manifest のパス" "-p a" 1/2
+changed sub/a/src/lib.rs; full "cargo: symlink の先の .. を含む manifest のパス" symlinked-path
 
 # --- PR の中の toolchain と cargo の設定を、判定のために実行しない・読まない
 workspace '"a", "b", "z"'
@@ -212,6 +212,37 @@ krate reg reg; krate z z
 LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.lock を作れない: $LOG" >&2; exit 2; }
 changed reg/src/lib.rs; full "cargo: member への [patch]" ambiguous-crate-name
 
+# cargo test を実行し、対象のテストの結果を出力から確かめる（終了コードだけでは、コンパイルエラーと区別できない）。
+#   fail    終了コード 101、対象の Running の節が 1 つ、その中で「test 名前 ... FAILED」、「panicked at 位置」がある
+#   pass    終了コード 0、対象の Running の節が 1 つ、その中で「test 名前 ... ok」と 1 件以上の passed
+#   absent  終了コード 0、ビルドが終わり、対象の Running の節が無い（target がビルドされない）
+TEST_T='Running tests/t\.rs \('
+cargo_expect() { # 名前 期待 Running の行の正規表現 テスト名 panicked の位置（fail のとき） -- cargo test の引数…
+  local name=$1 want=$2 bin=$3 test=$4 loc=$5 rc in=0 seen=0 result="" passed=0 line good=0
+  shift 6
+  LOG=$(cargo test --offline --no-fail-fast "$@" 2>&1)
+  rc=$?
+  while IFS= read -r line; do
+    case "$line" in
+      *' Running '* | *' Doc-tests '*)
+        if [[ "$line" =~ $bin ]]; then in=1 seen=$((seen + 1)); else in=0; fi
+        ;;
+    esac
+    [ "$in" = 1 ] || continue
+    case "$line" in
+      "test $test ... ok") result=ok ;;
+      "test $test ... FAILED") result=FAILED ;;
+      "test result: "*) passed=${line#*. }; passed=${passed%% passed*} ;;
+    esac
+  done <<< "$LOG"
+  case "$want" in
+    fail) [ "$rc" = 101 ] && [ "$seen" = 1 ] && [ "$result" = FAILED ] && grep -qF "panicked at $loc" <<< "$LOG" && good=1 ;;
+    pass) [ "$rc" = 0 ] && [ "$seen" = 1 ] && [ "$result" = ok ] && [ "$passed" -ge 1 ] 2> /dev/null && good=1 ;;
+    absent) [ "$rc" = 0 ] && [ "$seen" = 0 ] && grep -q '^ *Finished ' <<< "$LOG" && good=1 ;;
+  esac
+  if [ "$good" = 1 ]; then ok; else ng "$name: 期待 $want、rc=$rc 節=$seen 結果=$result passed=$passed: $LOG"; fi
+}
+
 # --- 範囲に入れた member 自身の feature は --workspace と同じにする
 # dev 依存で使う側の feature を別の member が有効にする（required-features のテストが範囲から外れない）
 workspace '"c", "d", "y", "z1", "z2"'
@@ -224,10 +255,24 @@ lock
 echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
 changed c/src/lib.rs; scoped "feature: dev で使う側の feature を有効にする member を足す" "-p c -p d -p y" 3/5
 read -r -a scope <<< "${SCOPE:---workspace}"
-cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: 範囲のテストが rc=$RC"; fi
-cargo test --offline --workspace > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: --workspace が rc=$RC"; fi
-# 検査が空振りでないこと（y を足さなければ通る）
-cargo test --offline -p c -p d > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: y を足さない範囲が rc=$RC"; fi
+cargo_expect "feature: 範囲で required-features のテストが落ちる" fail "$TEST_T" t d/tests/t.rs:1: -- "${scope[@]}"
+cargo_expect "feature: --workspace でも落ちる" fail "$TEST_T" t d/tests/t.rs:1: -- --workspace
+# 検査が空振りでないこと（y を足さなければ target がビルドされない）
+cargo_expect "feature: y を足さない範囲" absent "$TEST_T" t "" -- -p c -p d
+# 呼び出し側が --all-features を付けても、範囲で同じテストが落ちる（feature の引数は判定に渡す）
+FEAT=--all-features; scoped "feature: --all-features" "-p c -p d -p y" 3/5; FEAT=""
+cargo_expect "feature: --all-features の範囲" fail "$TEST_T" t d/tests/t.rs:1: -- "${scope[@]}" --all-features
+echo 'pub fn f() -> u32 { 1 }' > c/src/lib.rs
+cargo_expect "feature: 正しい変更では範囲のテストが通る" pass "$TEST_T" t "" -- "${scope[@]}"
+# 範囲で選ばない crate の feature を指定すると cargo が拒否する（FEATURE_ARGS が --features なら全体実行にする理由）
+krate z1 z1 $'[features]\nextra = []'; lock
+if LOG=$(cargo test --offline --no-run --workspace --features extra 2>&1); then ok; else ng "feature: --workspace --features extra: $LOG"; fi
+LOG=$(cargo test --offline --no-run "${scope[@]}" --features extra 2>&1); RC=$?
+case "$RC:$LOG" in 101:*"contain"*"feature"*"extra"*) ok ;; *) ng "feature: -p と --features extra: rc=$RC $LOG" ;; esac
+for f in "--features extra" "-F extra" "--no-default-features" "--all-features --features extra" " --all-features"; do
+  FEAT=$f; full "feature: FEATURE_ARGS=[$f]" feature-args
+done
+FEAT=""
 
 # required-features は依存先の feature（依存/feature）も指せる
 workspace '"base", "c", "d", "en", "z1", "z2"'
@@ -239,8 +284,9 @@ lock
 echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
 changed c/src/lib.rs; scoped "feature: required-features が依存先の feature を指す" "-p base -p c -p d -p en" 4/6
 read -r -a scope <<< "${SCOPE:---workspace}"
-cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: 依存先の required-features のテストが範囲で実行されない rc=$RC"; fi
-cargo test --offline -p c -p d -p base > /dev/null 2>&1; RC=$?; if [ "$RC" = 0 ]; then ok; else ng "feature: en を足さない範囲が rc=$RC"; fi
+cargo_expect "feature: 依存先の feature を指す required-features のテストが範囲で落ちる" fail "$TEST_T" t d/tests/t.rs:1: -- "${scope[@]}"
+cargo_expect "feature: --workspace でも落ちる（依存先の feature）" fail "$TEST_T" t d/tests/t.rs:1: -- --workspace
+cargo_expect "feature: en を足さない範囲" absent "$TEST_T" t "" -- -p c -p d -p base
 # default は -p で選んだ member では有効なので、default-features だけの違いでは足さない
 for resolver in 1 2; do
   workspace '"c", "d", "y", "z1", "z2"'
@@ -254,7 +300,7 @@ for resolver in 1 2; do
   echo 'pub fn f() -> u32 { 2 }' > c/src/lib.rs
   changed c/src/lib.rs; scoped "feature: default-features だけの違い（resolver ${resolver}）" "-p c -p d" 2/5
   read -r -a scope <<< "${SCOPE:---workspace}"
-  cargo test --offline "${scope[@]}" > /dev/null 2>&1; RC=$?; if [ "$RC" = 101 ]; then ok; else ng "feature: default のテストが範囲で実行されない（resolver ${resolver}）rc=$RC"; fi
+  cargo_expect "feature: default のテストが範囲で落ちる（resolver ${resolver}）" fail "$TEST_T" t d/tests/t.rs:1: -- "${scope[@]}"
 done
 
 # --- 対象外の挙動の記録: 範囲に入らない依存先の feature は --workspace と -p で変わる（affected.sh の「対象外」）
@@ -269,11 +315,13 @@ echo 'pub fn h() { base::g() }' >> needs/src/lib.rs
 krate z1 z1; krate z2 z2
 lock
 changed plain/src/lib.rs; scoped "feature: 依存先の feature を有効にする member は足さない" "-p plain" 1/6
-if cargo test --offline --workspace > /dev/null 2>&1; then ng "feature: --workspace で落ちるはずのテストが通った"; else ok; fi
-if LOG=$(cargo test --offline -p plain 2>&1); then ok; else ng "feature: -p では通るはずのテストが落ちた: $LOG"; fi
+PLAIN='Running unittests src/lib\.rs \(.*[/\\]plain-[0-9a-f]+(\.exe)?\)'
+cargo_expect "feature: --workspace では依存先の feature で落ちる" fail "$PLAIN" t plain/src/lib.rs:2: -- --workspace
+cargo_expect "feature: -p では通る" pass "$PLAIN" t "" -- -p plain
 changed needs/src/lib.rs; scoped "feature: 宣言していない依存先の feature に頼る member" "-p needs" 1/6
 if LOG=$(cargo build --offline --workspace 2>&1); then ok; else ng "feature: --workspace でビルドできない: $LOG"; fi
-if cargo build --offline -p needs > /dev/null 2>&1; then ng "feature: -p 単独でビルドできた"; else ok; fi
+LOG=$(cargo build --offline -p needs 2>&1); RC=$?
+case "$RC:$LOG" in 101:*"needs/src/lib.rs"*) case "$LOG" in *"g"*E0425* | *E0425*"g"*) ok ;; *) ng "feature: -p needs のエラーが違う: $LOG" ;; esac ;; *) ng "feature: -p 単独でビルドできた: rc=$RC $LOG" ;; esac
 changed base/src/lib.rs; scoped "feature: 依存先の変更は全員を含む" "-p base -p enabler -p needs -p plain" 4/6
 # dev で使う側の先へはたどらない（定義どおり）
 workspace '"base", "x", "y", "z"'
@@ -317,8 +365,11 @@ echo '#[test] fn must_not_run() { panic!(); }' >> crates/alone/src/lib.rs
 lock
 changed crates/base/src/lib.rs; scoped "cargo test: 範囲" "-p base -p devuser -p user" 3/4
 read -r -a scope <<< "${SCOPE:---workspace}"
-if LOG=$(cargo test --offline "${scope[@]}" 2>&1); then ok; else ng "cargo test: 正しい変更: $LOG"; fi
+LOG=$(cargo test --offline --no-fail-fast "${scope[@]}" 2>&1); RC=$?
+if [ "$RC" = 0 ] && [ "$(grep -c '^test t \.\.\. ok$' <<< "$LOG")" = 2 ] && ! grep -q must_not_run <<< "$LOG"; then ok; else ng "cargo test: 正しい変更: $LOG"; fi
 echo 'pub fn f() -> u32 { 2 }' > crates/base/src/lib.rs
-LOG=$(cargo test --offline --no-fail-fast "${scope[@]}" 2>&1)
-if [ "$(grep -c '^test t \.\.\. FAILED' <<< "$LOG")" = 2 ] && ! grep -q must_not_run <<< "$LOG"; then ok; else ng "cargo test: 壊れた変更: $LOG"; fi
+LOG=$(cargo test --offline --no-fail-fast "${scope[@]}" 2>&1); RC=$?
+if [ "$RC" = 101 ] && [ "$(grep -c '^test t \.\.\. FAILED$' <<< "$LOG")" = 2 ] && grep -qF 'panicked at crates/user/tests/t.rs:1:' <<< "$LOG" &&
+  grep -qF 'panicked at crates/devuser/tests/t.rs:1:' <<< "$LOG" && ! grep -q must_not_run <<< "$LOG"; then ok; else ng "cargo test: 壊れた変更: $LOG"; fi
 if [ -n "$(git status --porcelain --ignored -- target)" ]; then ng "target が作業ツリーに残った"; else ok; fi
+INC_END=cases-cargo
