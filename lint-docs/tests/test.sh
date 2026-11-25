@@ -88,6 +88,11 @@ for a in [b'\xe3', b'\xf0\x9f', b'\xc3', b'\xe0\xa0', b'\xed', b'\xf4']:
         for b in [b'\x81\x82', b'\x80', b'\xa9\x80', b'\x8f\xbf\xbf']:
             cases.append(a + mid.encode() + b)
 cases += [bytes([x]) for x in range(1, 256) if x != 10]
+# 先頭バイトと、続くバイトの境界の値の組み合わせをすべて
+edge2 = [0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0]
+cases += [bytes([a, b]) for a in range(0x80, 0x100) for b in edge2]
+cases += [bytes([a, b, c]) for a in range(0xe0, 0xf0) for b in edge2 for c in [0x7f, 0x80, 0xbf, 0xc0]]
+cases += [bytes([a, b, c, d]) for a in range(0xf0, 0xf8) for b in edge2 for c in [0x80, 0xbf, 0xc0] for d in [0x80, 0xbf, 0xc0]]
 cases += [b''.join(piece() for _ in range(r.randint(1, 6))) for _ in range(5000)]
 for i, c in enumerate(cases, 1):
     c = c.replace(b'\n', b'n').replace(b'\0', b'z')
@@ -545,6 +550,8 @@ many_alias() { # 指し先の無いリンクの数 リンク経由の対象の�
   for i in $(seq 1 "$1"); do ln -s nowhere "x$i.md"; done; commit_base
   for i in $(seq 1 "$2"); do echo x >> "d/f$i.md"; done; commit_merge
 }
+new_repo; mkdir d; echo '# t' > d/X.MD; ln -s d lnk; commit_base; echo x >> d/X.MD; commit_merge
+check "リンク経由の大文字の拡張子" changed files=2; checked "リンク経由の大文字の拡張子の検査対象" $'d/X.MD\nlnk/X.MD'
 many_alias 5 995; check "指し先の無いリンク 5 件とリンク経由の対象 995 件" changed files=1995
 many_alias 5 996; check "指し先の無いリンク 5 件とリンク経由の対象 996 件" full too-many-files
 new_repo; mkdir -p .agents/skills/s; echo '#bad' > .agents/skills/s/SKILL.md; ln -s .agents/skills skills; commit_base

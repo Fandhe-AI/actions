@@ -594,9 +594,9 @@ jobs:
           while IFS=$'\t' read -r path source; do
             is_candidate "${path}" || continue
             writable "${path}" || full unsafe-path
+            # 件数の上限は awk が数えている
             targets[${#targets[@]}]=${path}
             sources[${#sources[@]}]=${source}
-            [ "${#targets[@]}" -le "${MAX_FILES}" ] || full too-many-files
           done <&4
           exec 4<&- || full diff-failed
 
