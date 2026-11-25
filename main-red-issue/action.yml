@@ -24,7 +24,9 @@ runs:
   steps:
     - name: Sync main red issue
       id: notify
-      shell: bash
+      # 外側の shell も -p で起動し、GH_TOKEN が見える時点より前に BASH_ENV・環境変数の関数・SHELLOPTS・BASHOPTS を
+      # 取り込ませない（README の「runner の環境」）。残りは GitHub の shell: bash の既定と同じ
+      shell: bash --noprofile --norc -p -e -o pipefail {0}
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}

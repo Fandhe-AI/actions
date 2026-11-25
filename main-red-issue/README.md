@@ -10,7 +10,7 @@ cancel していても、新しい push に置き換えられた run では通�
 
 | 最新の run | 目標 | `result` |
 |---|---|---|
-| 未完了 | 何もしない（その run の完了でもう一度起動される）。この起動の起票にラベルが付かなかったときの片付けだけは先に行う | `pending` |
+| 未完了 | 何もしない（その run の完了でもう一度起動される）。まだ何も書き込んでいなければ Issue を調べずに終わる。この起動の起票にラベルが付かなかったときの片付けだけは先に行う | `pending` |
 | `success` | 管理対象の open な Issue が 0 件（あれば close する） | `closed` / `nothing-to-close` |
 | `failure` | 管理対象の open な Issue がちょうど 1 件で、種別が「失敗」 | `opened` / `already-open` / `updated` |
 | `cancelled`・`timed_out`・`startup_failure`・`action_required`・`stale`・`neutral`・`skipped`・未知の値 | 管理対象の open な Issue がちょうど 1 件（種別は問わない）。新しく起票するときは「検証されないまま終わった」とする | `opened` / `already-open` / `updated` |
@@ -47,10 +47,7 @@ on:
 
 permissions: {}
 
-concurrency:
-  # event と head_repository も含める（注意事項の「concurrency」）
-  group: main-red-${{ github.event.workflow_run.workflow_id }}-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}
-  cancel-in-progress: false
+# concurrency は付けない（注意事項の「concurrency を付けない」）
 
 jobs:
   notify:
@@ -138,7 +135,8 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
 
 ### 観測と書き込み
 
-- **観測**: 最新の run・管理対象の Issue・（起票するとき）ラベルを取り直します。起票を断られた後と、起票の応答を受け取れ
+- **観測**: 最新の run・管理対象の Issue・（起票するとき）ラベルを取り直します。run が未完了で、この起動がまだ何も
+  書き込んでいなければ、Issue は調べずに `pending` で終わります（Issue の API の障害で失敗しない）。起票を断られた後と、起票の応答を受け取れ
   なかった後は、作成者の一覧も取り直します。一覧は反映が遅れうるので、run と Issue の状態は 1 件ずつの取得で決め、この起動で
   見た Issue は一覧に無くても調べます。起動元の run や、この起動で既に見た run より前に戻った値と、起動元と矛盾する値は
   使いません
@@ -153,7 +151,7 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
   20 回に達した後も観測と判定は行い、目標を満たしていれば正常に終わり、まだ書き込みが要れば失敗します（たとえば緑で open な
   Issue が 20 件なら `closed`、21 件なら 20 件を close して失敗）。rate limit の回復は待ちません。通知の run を再実行すれば、
   その時点の状態で判定します
-- **API の呼び出し**: 観測 1 回で、REST API を 4 回と、Issue 1 件ごとに 1 回、起票するときはさらに 1〜2 回呼びます（一覧が
+- **API の呼び出し**: 未完了で何も書き込んでいない起動は、run の取得だけです。それ以外の観測 1 回で、REST API を 4 回と、Issue 1 件ごとに 1 回、起票するときはさらに 1〜2 回呼びます（一覧が
   100 件を超えればその分増えます）。書き込み 1 件ごとに、観測を 2 回と、直前の取り直し（REST API で 3〜5 回）を行います
 
 ### 残る競合
@@ -165,9 +163,13 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
   管理し、無ければ open のまま残ります。失敗した起動のログを見て、手で close してください
 - 応答を受け取れなかった起票から、この起動が見つけるまでの間に人がラベルを外すと、ラベルが付かなかったものとして close
   します
-- 同じ workflow の通知が並行して動くと、重複した起票が一時的に並ぶことがあります（番号が最小のものに揃います）
+- 同じ workflow の通知は並行して動きます。重複した起票が一時的に並ぶことがありますが、最後に終わる通知が番号の最小の
+  ものに揃えます。並行した通知の確認と書き込みの間の競合は、上の「書き込みの直前の確認の後に変わったもの」と同じです
+- 古い通知が、run の一覧の遅れで新しい run を見ないまま、新しい通知が終わった後に書き込むと、目標から外れたまま残る
+  ことがあります（次の通知で直ります）。新しい run は完了よりずっと前（起動した時点）から一覧に載るので、まれです
 - 一覧に遅れて現れた Issue は、その時点で重複として整理します。終了までに現れなければ次の起動に任せます（人が開き直した
-  Issue も同じ）。単体取得まで遅れて古い内容を返すと、応答を受け取れなかった書き込みをもう一度送ることがあります
+  Issue と、並行した通知が直前に起票した Issue も同じ。緑で終わる通知が、並行した通知の直前の起票を一覧で見ないまま
+  終わると、その起票は、起票した通知がまだ動いていればその通知が close し、終わっていれば次の通知まで残ります）。単体取得まで遅れて古い内容を返すと、応答を受け取れなかった書き込みをもう一度送ることがあります
 - cancel された run の完了時に新しい run がまだ一覧に現れていないと、「検証されないまま終わった」として起票することが
   あります。新しい run が成功すると close されます
 - 監視するブランチと同じ名前の tag の push は、API の値ではブランチへの push と区別できません（作れるのは push 権限の
@@ -175,16 +177,22 @@ bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-i
 
 ### 運用
 
-- **concurrency**: 同じ workflow の通知を直列にします。`cancel-in-progress: false` でも、待機中の run は後から来た run に
-  置き換えられます。job の `if` で skip される起動（fork の `main` からの PR など）も group に入るので、
-  group に event と head_repository を含め、push の通知が置き換えられないようにしてください。同じ group の後の起動は
-  最新の run を見るので、置き換えられても取りこぼしません
-- **runner の環境**: `gh` に渡す環境変数（変数名として正しい名前のもの）を許可リスト（`PATH`・ホームと一時ディレクトリ・proxy・
+- **concurrency を付けない**: 通知の workflow に `concurrency` を付けないでください（`cancel-in-progress: false` でも）。
+  同じ group の待機枠は 1 つで、到着順に置き換わるので、新しい run の完了通知が待機中に古い run の完了通知が届くと、
+  新しい方が取り消されます。残った古い通知が新しい run の完了前を見ると `pending` で終わり、新しい run の完了は誰も
+  見ないまま残ります。付けなければ、完了通知は 1 件も取り消されません。各通知は、自分の起動元の run を下限に最新の run を
+  見ます（それより古い値は使わない）。最後に完了した run の通知は、その run かそれより新しい run の完了後の状態を見て、
+  目標の状態にしてから終わります。並行して動く通知どうしは、上の「観測と書き込み」の規則で同じ目標に揃います
+  （GitHub が完了通知を配らなかったときは取りこぼします）
+- **runner の環境**: `GH_TOKEN` が見えるのは、この action の step の環境だけです。その step の外側の shell は
+  `bash --noprofile --norc -p -e -o pipefail` で起動し、script も `bash -p` で起動するので、どちらも `BASH_ENV`・`ENV`・
+  環境変数で渡された関数（`bash`・`set` などの差し替えを含む）・`SHELLOPTS`・`BASHOPTS` を取り込みません。信頼する前提は、
+  runner 自身と、`PATH` で見つかる `bash`・`gh`・基本コマンド（`PATH` を変えうる同じ job の前の step を含む）です。
+  `gh` に渡す環境変数（変数名として正しい名前のもの）を許可リスト（`PATH`・ホームと一時ディレクトリ・proxy・
   証明書の設定と、この action が決める値）に絞り、接続先を github.com に固定し、空の `GH_CONFIG_DIR` を使います。runner の
-  `GH_HOST`・`GH_ENTERPRISE_TOKEN`・`GITHUB_TOKEN`・`GH_DEBUG` などや、保存済みの資格情報の影響は受けません。script は
-  `bash -p` で起動するので、環境変数で渡された関数・`BASH_ENV`・`SHELLOPTS`・`BASHOPTS` も取り込みません。変数名にならない
-  名前の環境変数（bash が関数を渡すもの）は `gh` の環境に残ることがありますが、`gh` は読みません。`PATH` にある `gh` などの
-  コマンドと、同じ job の前の step は信頼する前提です（上の例のように、この action だけの job にしてください）
+  `GH_HOST`・`GH_ENTERPRISE_TOKEN`・`GITHUB_TOKEN`・`GH_DEBUG` などや、保存済みの資格情報の影響は受けません。変数名にならない
+  名前の環境変数（bash が関数を渡すもの）は `gh` の環境に残ることがありますが、`gh` は読みません（上の例のように、この
+  action だけの job にしてください）
 - **`skipped` と `neutral`**: 成功ではないので起票します。job がすべて skip されうる workflow は監視の対象にしないか、
   必ず動く集約 job を置いてください
 - **承認待ちの run**: 未完了として扱うので、承認されるまで通知しません

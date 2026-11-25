@@ -15,11 +15,21 @@
 #   ignore-filter    あれば Issue の一覧が絞り込みを無視する
 #   drop-label       あれば起票でラベルを付けない
 #   hook/<操作>.<n>  あれば n 回目の操作の前に実行する。書き込みでは、上の確かめの後（確認と書き込みの間の競合）
+# INST があれば、並行して動く起動の 1 つ（cases-parallel.inc）。sched/ の合図を待ってから 1 回の呼び出しを行い、
+# 書き込みは「その起動が最後に読んだ状態」で許されるものかを確かめる（確認と書き込みの間の競合は README の残る競合）。
+# 起動ごとのファイル（by・create-tried・answered・snap）には .<INST> を付ける
 # shellcheck disable=SC2016 # jq の変数を展開させない
 set -euo pipefail
 export LC_ALL=C
+SFX=${INST:+.${INST}}
+if [ -n "${INST:-}" ]; then
+  : > "${STUB}/sched/req.${INST}"
+  while [ ! -e "${STUB}/sched/go.${INST}" ]; do /bin/sleep 0.005; done
+  rm -f "${STUB}/sched/go.${INST}" "${STUB}/sched/req.${INST}"
+  trap ': > "${STUB}/sched/done.${INST}"' EXIT
+fi
 args="$*"
-echo "${args//$'\n'/ }" >> "${STUB}/calls"
+echo "${INST:-}${INST:+ }${args//$'\n'/ }" >> "${STUB}/calls"
 
 unexpected() {
   echo "$*" >> "${STUB}/unexpected"
@@ -33,7 +43,7 @@ unexpected() {
 case "${GH_CONFIG_DIR:-}" in "${STUB}/tmp/main-red-issue."*) ;; *) unexpected "env GH_CONFIG_DIR=${GH_CONFIG_DIR:-}" ;; esac
 [ -d "${GH_CONFIG_DIR}" ] && [ -z "$(compgen -G "${GH_CONFIG_DIR}/*" || true)" ] || unexpected "GH_CONFIG_DIR が空のディレクトリではない"
 [ "${LABEL:-}" = "main-red:${WORKFLOW_ID}" ] && [ "${MARKER:-}" = "<!-- main-red-issue:${WORKFLOW_ID} -->" ] || unexpected "env LABEL/MARKER"
-read -r by < "${STUB}/by"
+read -r by < "${STUB}/by${SFX}"
 [ "${RUN_MARKER:-}" = "<!-- main-red-by:${by} -->" ] || unexpected "env RUN_MARKER=${RUN_MARKER:-}"
 for variable in $(compgen -e); do
   [[ "${variable}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
@@ -58,9 +68,50 @@ run_truth() { # 最新の run の「状態 conclusion」
   jq -r '"\(.status) \(.conclusion)"' "${STUB}/run-$(jq -r '.[0].databaseId' "${STUB}/runs.json").json"
 }
 
+# 並行して動く起動の書き込みが、その起動が最後に読んだ状態（snap.<INST>.*）で許されるか
+snap() { # ファイル 名前
+  [ -z "${INST:-}" ] || cp "$1" "${STUB}/snap.${INST}.$2"
+}
+seen() { # 名前 jq の式
+  [ -e "${STUB}/snap.${INST}.$1" ] || return 1
+  jq -r --arg wid "${WORKFLOW_ID}" --argjson n "${n:-0}" --arg by "${RUN_MARKER}" "${TRUTH} $2" "${STUB}/snap.${INST}.$1"
+}
+allowed_par() { # 操作名
+  local run red=no f m
+  run=$(jq -r '"\(.status) \(.conclusion)"' "${STUB}/snap.${INST}.run" 2> /dev/null) || return 1
+  case "${run}" in "completed success") ;; "completed "*) red=yes ;; esac
+  case "$1" in
+    label-create | issue-create)
+      [ "${red}" = yes ] && [ "$(seen list 'map(select(managed)) | length')" = 0 ] && [ ! -s "${STUB}/create-tried${SFX}" ]
+      ;;
+    issue-update)
+      [ "${run}" = "completed failure" ] &&
+        [ "$(seen "issue.${n}" 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:failure") | not)')" = true ]
+      ;;
+    issue-close)
+      if [ "${reason}" = completed ]; then
+        [ "${run}" = "completed success" ] && [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n)')" = true ]
+      elif [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n)')" = true ]; then
+        [ "${red}" = yes ] || return 1
+        for f in "${STUB}/snap.${INST}.issue."*; do
+          m=${f##*.}
+          if [ "${m}" -lt "${n}" ] && [ "$(n=${m} seen "issue.${m}" 'any(.[]; managed and .number == $n)')" = true ]; then return 0; fi
+        done
+        return 1
+      else
+        [ "$(seen "issue.${n}" 'any(.[]; .number == $n and .state == "open" and (has_label | not) and (.body | contains($by)))')" = true ]
+      fi
+      ;;
+  esac
+}
+
 # 書き込みが、その時点の本当の状態で許されるか
 allowed() { # 操作名
   local run red=no
+  if [ -n "${INST:-}" ]; then
+    allowed_par "$1"
+    return
+  fi
   if grep -qxF "$1" "${STUB}/allow" 2> /dev/null; then return 0; fi
   run=$(run_truth)
   case "${run}" in "completed success") ;; "completed "*) red=yes ;; esac
@@ -68,7 +119,7 @@ allowed() { # 操作名
     label-create) [ "${red}" = yes ] && [ "$(truth 'map(select(managed)) | length')" = 0 ] ;;
     issue-create)
       [ "${red}" = yes ] && [ "$(truth 'map(select(managed)) | length')" = 0 ] && grep -qixF "main-red:${WORKFLOW_ID}" "${STUB}/labels" &&
-        [ ! -s "${STUB}/create-tried" ]
+        [ ! -s "${STUB}/create-tried${SFX}" ]
       ;;
     issue-update)
       [ "${run}" = "completed failure" ] &&
@@ -97,9 +148,9 @@ before() { # 操作名。記録し、競合と失敗を再現する
   local line hook
   case "$1" in
     label-create | issue-create | issue-update | issue-close)
-      allowed "$1" || echo "$1 ${n:-}" >> "${STUB}/violations"
+      allowed "$1" || echo "$1 ${n:-}${INST:+ by }${INST:-}" >> "${STUB}/violations"
       # 応答を受け取った書き込みは、同じ番号へ二度と送らない
-      if grep -qxF "$1 ${n:-}" "${STUB}/answered" 2> /dev/null; then echo "再送 $1 ${n:-}" >> "${STUB}/violations"; fi
+      if grep -qxF "$1 ${n:-}" "${STUB}/answered${SFX}" 2> /dev/null; then echo "再送 $1 ${n:-} ${INST:-}" >> "${STUB}/violations"; fi
       ;;
   esac
   echo "$1" >> "${STUB}/ops"
@@ -120,7 +171,7 @@ before() { # 操作名。記録し、競合と失敗を再現する
       IGNORED=1
     elif [ "${line}" != pass ]; then
       # 断られた起票（4xx）だけは、もう一度試してよい
-      if [ "$1" = issue-create ] && ! refused_line; then echo x > "${STUB}/create-tried"; fi
+      if [ "$1" = issue-create ] && ! refused_line; then echo x > "${STUB}/create-tried${SFX}"; fi
       # 実物の gh api は失敗時に応答の本文を標準出力に出す
       echo '{"message":"x","status":"500"}'
       printf '%b\n' "${line}" >&2
@@ -135,7 +186,7 @@ lose() { # 応答を失う
   fi
 }
 answered() { # 応答を返す書き込みを記録する
-  echo "$1 ${n:-}" >> "${STUB}/answered"
+  echo "$1 ${n:-}" >> "${STUB}/answered${SFX}"
 }
 missing() {
   echo '{"message":"Not Found","status":"404"}'
@@ -191,6 +242,7 @@ done
 case "${method} ${path}" in
   "GET repos/o/r/actions/runs/"*)
     before run-get
+    snap "${STUB}/run-${path##*/}.json" run
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
     ;;
   "GET repos/o/r/issues")
@@ -206,6 +258,7 @@ case "${method} ${path}" in
     [ ! -e "${STUB}/ignore-filter" ] || all=yes
     while :; do
       before issues-page
+      [ "${page}" != 0 ] || snap "$(source_of list.json)" list
       jq --arg l "${labels}" --argjson p "${page}" --argjson n "${per_page}" \
         --arg all "${all}" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
          | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "$(source_of list.json)" > "${STUB}/page.json"
@@ -218,6 +271,7 @@ case "${method} ${path}" in
     n=${path##*/}
     [ "${ISSUE:-}" = "${n}" ] || unexpected "ISSUE=${ISSUE:-}"
     before issue-get
+    snap "${STUB}/issues.json" "issue.${n}"
     if [ -e "${STUB}/get-${n}.json" ]; then
       [ -s "${STUB}/get-${n}.json" ] || missing
       jq -r "${jq_expr}" "${STUB}/get-${n}.json"
@@ -251,7 +305,7 @@ case "${method} ${path}" in
     ;;
   "POST repos/o/r/issues")
     before issue-create
-    echo x > "${STUB}/create-tried"
+    echo x > "${STUB}/create-tried${SFX}"
     # 実物と同じく、既にあるラベルの綴り（大文字小文字）で付ける。無いラベルは作る
     if ! grep -qixF "${label_arr}" "${STUB}/labels"; then echo "${label_arr}" >> "${STUB}/labels"; fi
     label_arr=$(grep -ixF "${label_arr}" "${STUB}/labels")

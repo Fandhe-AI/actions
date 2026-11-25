@@ -13,7 +13,7 @@ ROOT=$(cd "$ROOT" && pwd -P) || exit 2
 n=0 pass=0 fail=0 EXTRA=() DASH_P=(-p)
 # 実行環境の gh・シェルの設定が検査に効かないようにする
 for name in $(compgen -e); do
-  case "$name" in PATH | HOME | TMPDIR) ;; *) unset "$name" 2> /dev/null ;; esac
+  case "$name" in PATH | HOME | TMPDIR | PAR_TRIALS | PAR_SEED) ;; *) unset "$name" 2> /dev/null ;; esac
 done
 export LC_ALL=C
 BOT='"repository_url":"https://api.github.com/repos/o/r","user":{"login":"github-actions[bot]","type":"Bot"}'
@@ -149,7 +149,12 @@ last() { jq -r "last | $1" "$STUB/issues.json"; }
 for st in queued in_progress waiting requested pending; do
   new "$st" ""; T_ID=1000 T_NUM=4; issue 1
   check "未完了: $st" 0 pending; no_write
+  eq "Issue を調べない" "$(grep -cvE '^run-(list|get)$' "$STUB/ops")" 0
 done
+new queued ""; T_ID=1000 T_NUM=4; issue 1; yes 'gh: x (HTTP 502)' | head -n 8 > "$STUB/fail/issues-page"; yes 'gh: x (HTTP 503)' | head -n 8 > "$STUB/fail/issue-get"
+check "未完了なら Issue の API の障害で失敗しない" 0 pending; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
+new completed failure; labeled; : > "$STUB/drop-label"; hook issue-create 1 run queued
+check "書き込んだ後に未完了になれば、Issue を調べて片付けてから pending" 0 pending; eq "書き込み" "$(writes)" "issue-create issue-close"
 new completed success; T_ID=1000 T_NUM=4; issue 1
 check "古い run が起動しても最新の success で close" 0 closed
 eq "close" "$(open_numbers)" ""
@@ -524,6 +529,10 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 . "${HERE}/cases-lag.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-state.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-shell.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-parallel.inc"
 
 # 書き込みの入口は gh_write だけ、gh の呼び出しは gh_try だけ
 CASE="書き込みの入口"; LOG=""
@@ -589,7 +598,9 @@ runs:
   steps:
     - name: Sync main red issue
       id: notify
-      shell: bash
+      # 外側の shell も -p で起動し、GH_TOKEN が見える時点より前に BASH_ENV・環境変数の関数・SHELLOPTS・BASHOPTS を
+      # 取り込ませない（README の「runner の環境」）。残りは GitHub の shell: bash の既定と同じ
+      shell: bash --noprofile --norc -p -e -o pipefail {0}
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}

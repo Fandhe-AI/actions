@@ -231,6 +231,11 @@ observe() {
   local number
   OWN="" KINDS="" KEEP="" KEEP_KIND="" ORPHAN="" LABEL_STATE=""
   resolve_latest || return 1
+  # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
+  if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then
+    STATE="${SNAPSHOT}|pending"
+    return 0
+  fi
   case "${CREATE}" in
     refused | unknown) lookup_created || return 1 ;;
   esac

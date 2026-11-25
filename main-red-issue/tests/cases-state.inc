@@ -91,7 +91,7 @@ for k in failure unverified both none; do kind_case "$k" success closed issue-cl
 # --- 待ちの回数（0〜3 回は続け、4 回目は失敗）
 expected=("" "5 " "5 10 " "5 10 20 ")
 for k in 0 1 2 3; do
-  new completed success; issue 1; yes 'gh: x (HTTP 502)' | head -n "$k" > "$STUB/fail/run-list"; : > "$STUB/sleeps"
+  new completed success; issue 1; { [ "$k" = 0 ] || yes 'gh: x (HTTP 502)' | head -n "$k"; } > "$STUB/fail/run-list"; : > "$STUB/sleeps"
   check "待ち $k 回" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "${expected[$k]}"
 done
 new completed success; issue 1; yes 'gh: x (HTTP 502)' | head -n 4 > "$STUB/fail/run-list"
