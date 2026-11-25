@@ -1,0 +1,2 @@
+name: verify 251
+description: 検証用。runs を持たない壊れた manifest（マージしない）
