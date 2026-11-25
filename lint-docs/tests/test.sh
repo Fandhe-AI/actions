@@ -699,6 +699,35 @@ done
 new_repo; git rm -qr docs README.md .hidden vendor; printf '{' > .markdownlintrc; commit_base; echo x >> src/a.rs; commit_merge
 same_as_full "md の無いリポジトリの構文不正な設定" changed; full_rc "md の無いリポジトリの構文不正な設定" 0
 
+# 作業ツリーの種別がツリーと違う（core.symlinks=false の checkout など）。読む内容が判定と食い違うので全件
+new_repo; ln -s docs/a.md alias.md; commit_base; echo x >> docs/a.md; commit_merge
+# 書き出し済みのリンクは index と一致するので、消してから書き出す
+rm -f alias.md && git -c core.symlinks=false checkout-index -- alias.md || exit 2
+[ -f alias.md ] && [ ! -L alias.md ] || exit 2
+check "通常ファイルとして展開されたリンク" full worktree-mismatch
+new_repo; ln -s docs lnk; commit_base; echo x >> docs/a.md; commit_merge
+# 書き出し済みのリンクは index と一致するので、消してから書き出す
+rm -f lnk && git -c core.symlinks=false checkout-index -- lnk || exit 2
+[ -f lnk ] && [ ! -L lnk ] || exit 2
+check "通常ファイルとして展開されたディレクトリのリンク" full worktree-mismatch
+new_repo; ln -s docs/a.md alias.md; commit_base; echo x >> docs/a.md; commit_merge; rm alias.md; ln -s docs/b.md alias.md
+check "指し先の違うリンク" full worktree-mismatch
+new_repo; ln -s docs lnk; commit_base; echo x >> docs/a.md; commit_merge; rm lnk; ln -s docs/ lnk
+check "指し先の綴りの違うリンク" full worktree-mismatch
+new_repo; ln -s docs lnk; commit_base; echo x >> docs/a.md; commit_merge; rm lnk; mkdir lnk
+check "ディレクトリになったリンク" full path-mismatch
+new_repo; echo x >> docs/a.md; commit_merge; rm docs/a.md; ln -s b.md docs/a.md
+check "シンボリックリンクになった対象" full worktree-mismatch
+new_repo; echo x >> docs/a.md; commit_merge; rm docs/a.md; mkfifo docs/a.md
+check "FIFO になった対象" full worktree-mismatch
+new_repo; mkdir real; echo '#bad' > real/a.md; ln -s real lnk; commit_base; echo x >> real/a.md; commit_merge; rm real/a.md; ln -s ../docs/b.md real/a.md
+check "シンボリックリンクになったリンクの先の対象" full worktree-mismatch
+new_repo; mkdir real; echo '#bad' > real/a.txt; ln -s real/a.txt x.md; commit_base; echo x >> real/a.txt; commit_merge
+rm real/a.txt; ln -s ../docs/b.md real/a.txt
+check "シンボリックリンクになった、リンク経由の .md でない対象" full worktree-mismatch
+# 種別が同じなら差分のまま（末尾の / を含む指し先も、同じ綴りなら一致する）
+new_repo; ln -s docs/ lnk; ln -s docs/a.md alias.md; commit_base; echo x >> docs/a.md; commit_merge
+check "作業ツリーでも同じリンク" changed files=3; checked "作業ツリーでも同じリンクの検査対象" $'alias.md\ndocs/a.md\nlnk/a.md'
 # submodule の参照の変更・種別の変更
 new_repo; git update-index --add --cacheinfo "160000,$BASE,sub"; commit_merge index
 check "submodule の追加" full gitlink-change
@@ -971,6 +1000,10 @@ tool() { # コマンド 本文
 tool grep 'exit 2'; check "grep の失敗" full config-unreadable
 tool grep 'case "$1" in -aqE) exit 2 ;; esac; exec "'"$(command -v grep)"'" "$@"'; check "否定の行の grep の失敗" full config-unreadable
 tool find 'exit 1'; check "find の失敗" full diff-failed
+tool readlink 'exit 1'; new_repo; ln -s docs/a.md alias.md; commit_base; echo x >> docs/a.md; commit_merge; TEST_PATH=$FAKE:$PATH
+check "readlink の失敗" full worktree-mismatch
+tool readlink 'printf "docs/a.md"'; new_repo; ln -s docs/a.md alias.md; commit_base; echo x >> docs/a.md; commit_merge; TEST_PATH=$FAKE:$PATH
+check "readlink の出力の形が違う" full worktree-mismatch
 for t in sort awk comm uniq; do tool "$t" 'exit 1'; check "$t の失敗" full diff-failed; done
 for t in -12 -23; do tool comm 'case "$1" in '"$t"') exit 1 ;; esac; exec "'"$(command -v comm)"'" "$@"'; check "comm $t の失敗" full diff-failed; done
 tool tr 'exit 1'; check "tr の失敗" full config-unreadable
@@ -1114,6 +1147,17 @@ LD_SAMPLE_RC=1 LD_SAMPLE_ERR=$'stdin:1 error MD000\nTypeError: x' probe "見本�
 LD_SAMPLE_RC=1 LD_SAMPLE_ERR='SyntaxError: x' probe "起動の失敗（Node の版など）" full
 LD_SAMPLE_RC=1 LD_SAMPLE_ERR='' probe "出力の無い失敗" full
 LD_SAMPLE_RC=1 LD_SAMPLE_ERR='x stdin:1' probe "行頭でない stdin:" full
+LD_SAMPLE_RC=1 LD_SAMPLE_ERR=$'stdin:1 error MD000\nx stdin:2 error MD001' probe "行頭でない診断の形" full
+LD_SAMPLE_RC=1 LD_SAMPLE_ERR='stdin:' probe "stdin: だけの行" full
+LD_SAMPLE_RC=1 LD_SAMPLE_ERR='stdin:1 x' probe "診断の形でない stdin: の行" full
+LD_SAMPLE_RC=1 LD_SAMPLE_ERR=$'stdin:1 error MD000\n\nstdin:2 error MD001' probe "空の行を含む出力" full
+# 診断かを確かめる grep が失敗したら（2 以上）、すべて診断（1）とは扱わない
+printf '#!/bin/sh\ncase "$1" in -aqvE) exit "$LD_GREP_RC" ;; esac\nexec "%s" "$@"\n' "$(command -v grep)" > "$ROOT/npm-stub/grep"
+chmod +x "$ROOT/npm-stub/grep"
+for grep_rc in 2 3 127; do LD_GREP_RC=$grep_rc LD_SAMPLE_RC=1 LD_SAMPLE_ERR='stdin:1 error MD000' probe "診断の確認の grep の終了コード $grep_rc" full; done
+LD_GREP_RC=1 LD_SAMPLE_RC=1 LD_SAMPLE_ERR='x' probe "診断の確認の grep がすべて診断と答える" changed
+LD_GREP_RC=0 LD_SAMPLE_RC=1 LD_SAMPLE_ERR='stdin:1 error MD000' probe "診断の確認の grep が診断でない行を見つける" full
+rm -f "$ROOT/npm-stub/grep"
 for sample_rc in 2 4 127; do LD_SAMPLE_RC=$sample_rc LD_SAMPLE_ERR='stdin:1 error MD000' probe "見本の終了コード $sample_rc" full; done
 for config in .markdownlint.jsonc .markdownlint.json; do
   for config_rc in 1 4; do LD_BAD_CONFIG=$config LD_CONFIG_RC=$config_rc probe "設定 $config の終了コード $config_rc" full; done

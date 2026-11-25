@@ -285,6 +285,7 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   | `symlink-change` / `gitlink-change` / `type-change` | シンボリックリンク・submodule の参照・ファイルの種別が変わった |
   | `unsafe-path` | 対象のパスかシンボリックリンクのパスが、制御文字・`[`・`]`・`\`・`*`・`?` を含むか、空白以外の ASCII の印字可能文字で終わらない。または改行を含む名前か UTF-8 でない名前（overlong・サロゲート・U+10FFFF を超えるもの・途中で切れた並びを含む）のファイルがリポジトリにあるか、制御文字を含む名前が変わった |
   | `path-mismatch` | 対象のファイルかシンボリックリンクが、commit と同じ綴りでディスクに無い（大文字小文字や Unicode の NFC / NFD だけが違う名前を区別しない FS で起こる） |
+  | `worktree-mismatch` | 作業ツリーの種別がツリーと違う。シンボリックリンクが、同じ指し先のシンボリックリンクとして作業ツリーに無い（`core.symlinks=false` の checkout では、指し先のパスを中身とする通常ファイルになる）、または対象のファイルが作業ツリーで通常ファイルでない |
   | `ambiguous-name` | 名前を同一視する FS（macOS など）で、変わったパス（削除を含む）かシンボリックリンクのパスに ASCII 以外の文字がある。ケルビン記号と `K`、長い s と `s`、合字のように、ASCII の glob や設定ファイルの名前と同じファイルになりうるため |
   | `case-collision` | 対象のファイルかシンボリックリンク（と、その祖先のディレクトリ）と大文字小文字だけが違う名前がリポジトリにある。除外の照合が大文字小文字を区別せず、変更していないファイルの除外まで解くため。ASCII・CJK・かな・ハングル・U+10000 以上（絵文字など）以外の文字は、どれも同じ文字とみなして比べる（`é.md` と `è.md` があれば全件） |
   | `link-target` / `link-chain` | シンボリックリンクの指し先が、絶対パス・リポジトリの外・ルート・空のセグメント（`//`）・途中の `.` や `..` を含む（`link-target`）、別のリンクを含む・循環する（`link-chain`）。別のリンクを経由するものは順に解決する。変更に関わるかによらない |
@@ -312,6 +313,7 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   | markdownlint の導入の失敗（版の誤り・ネットワーク） | 0 件でも導入するので、同じに失敗する |
   | Node の版が合わず markdownlint が起動しない | 見本の検査が失敗し、全件に切り替わって同じに失敗する |
   | `.markdownlintrc`（ホームや上位を含む）の構文の誤り | 見本の検査が失敗し、全件に切り替わる |
+  | 見本の検査そのものの判断 | 終了コード 1 は、空でない出力のすべての行が `stdin:` の診断の形のときだけ見本の違反とみなし、差分のまま続ける。それ以外の 1・2 以上・診断かを確かめる `grep` の失敗は全件に切り替わる |
   | `.markdownlint.{jsonc,json,yaml,yml}` の構文の誤り（markdownlint は黙って飛ばし、次の設定や既定のルールを使う） | 存在するものを 1 つずつ確かめ、読めないものがあれば全件に切り替わる |
   | 設定ファイルの選択の順（`.jsonc` → `.json` → `.yaml` → `.yml`） | markdownlint の選択のまま。名前の変更・追加・削除は `config-change` で全件 |
   | 設定の値の誤りで落ちる（正規表現の誤りなど） | 設定を使って見本（見出しと段落）を検査し、落ちれば全件に切り替わる（既定の版で試した 28 種の誤りのうち、全件で落ちる 7 種はどれも見本でも落ちた）。試していない誤りと、見本に無い構文でだけ落ちるものは見つからないことがある |
@@ -330,6 +332,7 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   | 大文字小文字だけ違う名前の除外まで解ける | `case-collision` で全件 |
   | ignore の行に字のまま書けない名前（改行・`[`・末尾の空白など） | `unsafe-path` で全件 |
   | ディスクの綴りが commit と違う・ASCII の名前と同一視される | `path-mismatch`・`ambiguous-name` で全件 |
+  | 作業ツリーの種別が commit と違う（`core.symlinks=false` でリンクが通常ファイルになる、対象がシンボリックリンクや FIFO になっている） | `worktree-mismatch` で全件 |
   | リンク経由で検査されるファイル | リンクのパスを対象に足す。解決できないリンクは `link-target`・`link-chain` で全件 |
   | 先頭の BOM・CRLF・末尾の改行の無い `.markdownlintignore` | BOM を外して続ける。行の分け方は変わらない |
   | 名前に `.md` を含まない変更を対象に数えない | `.md` で終わる単純な glob だけ。リンクは、リンクのパスの名前で数える |

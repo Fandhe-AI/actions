@@ -496,6 +496,7 @@ jobs:
 
           # リンクのパスと、字句的に解決した指し先を 1 行ずつ書く
           targets=()
+          link_raw=()
           : > "${work}/links" || full diff-failed
           for ((i = 0; i < ${#links[@]}; i++)); do
             path=${links[i]}
@@ -504,6 +505,7 @@ jobs:
             # コマンド置換は NUL を落とすので、長さが blob と違う指し先は扱わない
             size=$(git cat-file -s "${link_oids[i]}" 2> /dev/null) || full diff-failed
             [ "${size}" = "${#target}" ] || full link-target
+            link_raw[i]=${target}
             target=${target%/}
             # 空のセグメント（`//`）は、先頭の `../` を取り除く前の綴りで確かめる（`..//x` は取り除くと `/x` になる）
             case "/${target}/" in
@@ -647,6 +649,20 @@ jobs:
           find . -path ./.git -prune -o ! -type d -print > "${work}/found" 2> /dev/null || full diff-failed
           sort -- "${work}/found" | comm -23 "${work}/want" - > "${work}/both" || full diff-failed
           [ ! -s "${work}/both" ] || full path-mismatch
+
+          # ---- 作業ツリーの種別 ----
+          # 判定はツリーの種別で行い、markdownlint は作業ツリーを読むので、種別が違えば読む内容が判定と食い違う
+          # （core.symlinks=false の checkout では、リンクが指し先のパスを中身とする通常ファイルになる）。
+          # リンクは同じ指し先のシンボリックリンクであること、対象のファイルはシンボリックリンクでない通常ファイル
+          # であることを確かめる。readlink の出力は指し先と改行 1 つ
+          for ((i = 0; i < ${#links[@]}; i++)); do
+            [ -L "./${links[i]}" ] || full worktree-mismatch
+            actual=$(readlink "./${links[i]}" 2> /dev/null && printf x) || full worktree-mismatch
+            [ "${actual}" = "${link_raw[i]}"$'\nx' ] || full worktree-mismatch
+          done
+          for path in ${files[@]+"${files[@]}"} ${sources[@]+"${sources[@]}"}; do
+            if [ ! -f "./${path}" ] || [ -L "./${path}" ]; then full worktree-mismatch; fi
+          done
 
           # ---- ignore ファイル（先頭の `/` でルートからの一致になり、`!`・`#` 始まりの名前も字のまま扱われる） ----
           ignore_file=$(mktemp "${RUNNER_TEMP%/}/lint-docs-ignore.XXXXXX") || full ignore-write-failed
@@ -792,10 +808,19 @@ jobs:
             sample=$'# Sample\n\nText.'
             rc=0
             err=$(NODE_NO_WARNINGS=1 "${markdownlint_bin}" --stdin <<< "${sample}" 2>&1 > /dev/null) || rc=$?
-            # 見本の違反（`stdin:` で始まる行だけが出て終了コード 1）は誤りではない
-            if [ "${rc}" -gt 1 ] || { [ "${rc}" -eq 1 ] && grep -qv '^stdin:' <<< "${err}"; }; then
-              use_changed=0
-            fi
+            # 見本の違反（終了コード 1 で、空でない出力のすべての行が `stdin:` の診断）だけは誤りではない。
+            # grep の終了コードは 0（診断でない行がある）・1（すべて診断）・2 以上（grep の失敗）を分ける
+            case "${rc}" in
+              0) ;;
+              1)
+                diag=0
+                if [ -n "${err}" ]; then
+                  grep -aqvE '^stdin:[0-9]+(:[0-9]+)? error MD[0-9]+' <<< "${err}" || diag=$?
+                fi
+                [ "${diag}" = 1 ] || use_changed=0
+                ;;
+              *) use_changed=0 ;;
+            esac
             for config in .markdownlint.jsonc .markdownlint.json .markdownlint.yaml .markdownlint.yml; do
               if [ -e "${config}" ]; then
                 "${markdownlint_bin}" --stdin -c "${config}" < /dev/null > /dev/null 2>&1 || use_changed=0
