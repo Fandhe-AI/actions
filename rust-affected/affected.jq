@@ -113,6 +113,13 @@ def closure($rdeps):
   | ([$set[], ($set[] | $rdeps[.] // [] | .[])] | unique) as $next
   | if ($next | length) == ($set | length) then $next else $next | closure($rdeps) end;
 
+# 増えなくなるまで、$unify で feature を増やしうる member を足し、required-features が `依存/feature` で指す member
+# （$required）について、その member に依存しうるものすべて（$everyone。種類を問わない逆依存の閉包）を足す
+def unify_closure($unify; $required; $everyone):
+  closure($unify) as $set
+  | ($set + ([$set[] | $required[.] // [] | .[]] | unique | closure($everyone)) | unique) as $next
+  | if ($next | length) == ($set | length) then $set else $next | unify_closure($unify; $required; $everyone) end;
+
 def graph:
   need(length == 1) | .[0]
   | need(type == "object" and .version == 1)
@@ -193,13 +200,17 @@ def graph:
   # required-features のテストが外れる）。member の feature を増やせるのは、その依存の宣言の features と、依存する側の
   # [features] の `依存/feature`、feature の分からない member でないパッケージの依存だけなので、それらの持ち主を足す。
   # 足した member の feature も同じでなければならない（`依存/feature` が有効かどうかが決まる）ので、増えなくなるまで
-  # 繰り返す。required-features が `依存/feature` を指す target は依存先の feature でも外れるので、依存先の member も足す
-  # （member でない依存先の feature は分からないので全体実行にする）。default は -p で選んだ member では必ず有効なので（--no-default-features を付けない限り）、
-  # default-features の違いは見ない。足した member は変わっていないので、その逆依存と dev の利用者は足さない
+  # 繰り返す。default は -p で選んだ member では必ず有効なので（--no-default-features を付けない限り）、default-features
+  # の違いは見ない。足した member は変わっていないので、その逆依存と dev の利用者は足さない。
+  # required-features が `依存/feature` を指す target は、依存先の feature でも外れる。依存先が build 依存のとき、cargo は
+  # その feature をホスト向けの組で見るので（resolver 2 以降はターゲット向けと別に統合する）、-p で選んでも default が
+  # 有効になるとは限らない。そのため依存先の member と、それに依存しうる member すべて（種類を問わない逆依存の閉包）を
+  # 足して、依存先の両方の組を --workspace と同じにする（member でない依存先の feature は分からないので全体実行にする）
   | (reduce ($edges[] | select(if .member then .enables else true end)) as $e ({}; .[$e.to] += [$e.from])) as $enablers
-  | (reduce $foreign[] as $e ($enablers; .[$e.to] += [$e.from])) as $with_foreign
-  | (reduce ($edges[] | select(.required and .member)) as $e ($with_foreign; .[$e.from] += [$e.to])) as $unify
-  | ($base | closure($unify) | map(select(. as $n | $by_name | has($n)))) as $affected
+  | (reduce $foreign[] as $e ($enablers; .[$e.to] += [$e.from])) as $unify
+  | (reduce ($edges[] | select(.required and .member)) as $e ({}; .[$e.from] += [$e.to])) as $required
+  | (reduce ($edges[] | select(.member)) as $e ($unify; .[$e.to] += [$e.from])) as $everyone
+  | ($base | unify_closure($unify; $required; $everyone) | map(select(. as $n | $by_name | has($n)))) as $affected
   | if any($edges[] | select(.required and (.member | not)); .from as $n | any($affected[]; . == $n))
     then stop("external-required-feature") else . end
 

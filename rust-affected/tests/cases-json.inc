@@ -365,12 +365,14 @@ MANIFEST=sub/a/../Cargo.toml; scoped "manifest のパスの .. " "-p a" 1/2
 ln -s "$R" "$ROOT/into$n"; MANIFEST=$ROOT/into$n/sub/Cargo.toml; scoped "リポジトリに入るまでの symlink は許す" "-p a" 1/2
 MANIFEST=$'sub/Cargo.toml\n'; full "manifest のパスに改行" invalid-manifest-path
 MANIFEST=sub; full "manifest のパスがディレクトリ" invalid-manifest-path
+mkdir $'s\nd'; : > $'s\nd/Cargo.toml'; rm -f "$RA_TEST_JSON.ran"
+MANIFEST=$'s\nd/Cargo.toml'; full "manifest のパスの途中に改行" invalid-manifest-path; not_run "manifest のパスの改行"
 mkfifo sub/fifo; MANIFEST=sub/fifo; full "manifest のパスが FIFO" invalid-manifest-path
 rm -f "$RA_TEST_JSON.ran"; MANIFEST=sub/Cargo.toml
 # 追跡している symlink
 symlink_case() { # 名前 期待（scoped か理由） symlink の置き場所 指し先
   json_repo a:a: z:z:
-  mkdir -p "$(dirname -- "$3")" "$ROOT/outdir$n" && : > "$ROOT/outdir$n/Cargo.toml" || exit 2
+  mkdir -p "$(dirname -- "$3")" "$ROOT/outdir$n" "${R}x" && : > "$ROOT/outdir$n/Cargo.toml" || exit 2
   ln -s "$4" "$3" && git add -A -- "$3" || exit 2
   rm -f "$RA_TEST_JSON.ran"
   changed z/x
@@ -388,6 +390,8 @@ symlink_case "リポジトリの中のディレクトリ" scoped .claude/skills 
 symlink_case "リポジトリの外のファイル" scoped y/LICENSE "$ROOT/outdir$((n + 1))/Cargo.toml"
 symlink_case "指し先の無いもの" scoped y/gone nowhere
 symlink_case "Cargo.toml に似た名前" scoped y/Cargo.toml.bak ../a/Cargo.toml
+symlink_case "Cargo.toml で終わる名前" scoped y/xCargo.toml ../a/Cargo.toml
+symlink_case "名前の似たリポジトリの外のディレクトリ" symlinked-path y/ext "$ROOT/r$((n + 1))x"
 json_repo a:a: z:z:
 ln -s "$ROOT" y; changed z/x; scoped "追跡していない symlink は見ない（信頼する環境）" "-p z" 1/2
 # 一覧のファイル

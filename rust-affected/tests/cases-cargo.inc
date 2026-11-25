@@ -287,6 +287,26 @@ read -r -a scope <<< "${SCOPE:---workspace}"
 cargo_expect "feature: 依存先の feature を指す required-features のテストが範囲で落ちる" fail "$TEST_T" t d/tests/t.rs:1: -- "${scope[@]}"
 cargo_expect "feature: --workspace でも落ちる（依存先の feature）" fail "$TEST_T" t d/tests/t.rs:1: -- --workspace
 cargo_expect "feature: en を足さない範囲" absent "$TEST_T" t "" -- -p c -p d -p base
+# build 依存の feature は、ホスト向けの組で見る（resolver 2 以降はターゲット向けと別。-p で選んでも default は有効にならない）
+for resolver in 1 2; do
+  workspace '"c1", "c2", "c3", "z1", "z2"'
+  printf '[workspace]\nresolver = "%s"\nmembers = ["c1", "c2", "c3", "z1", "z2"]\n' "$resolver" > Cargo.toml
+  krate c3 c3 $'[features]\ndefault = ["fa"]\nfa = []'
+  krate c1 c1 "$(dep build-dependencies c3 ../c3)"
+  krate c2 c2 "$(dep build-dependencies r ../c3 'package = "c3", default-features = false')"$'\n[[test]]\nname = "t"\nrequired-features = ["r/fa"]'
+  echo 'fn main() {}' > c1/build.rs; echo 'fn main() {}' > c2/build.rs
+  mkdir c2/tests; echo '#[test] fn t() { panic!("c2 broken") }' > c2/tests/t.rs
+  krate z1 z1; krate z2 z2
+  lock
+  changed c2/src/lib.rs; scoped "feature: build 依存の required-features（resolver ${resolver}）" "-p c1 -p c2 -p c3" 3/5
+  read -r -a scope <<< "${SCOPE:---workspace}"
+  cargo_expect "feature: build 依存の required-features のテストが範囲で落ちる（resolver ${resolver}）" fail "$TEST_T" t c2/tests/t.rs:1: -- "${scope[@]}"
+  cargo_expect "feature: --workspace でも落ちる（resolver ${resolver}）" fail "$TEST_T" t c2/tests/t.rs:1: -- --workspace
+  if [ "$resolver" = 2 ]; then
+    cargo_expect "feature: c1 を足さない範囲ではビルドされない（resolver 2）" absent "$TEST_T" t "" -- -p c2 -p c3
+  fi
+done
+
 # default は -p で選んだ member では有効なので、default-features だけの違いでは足さない
 for resolver in 1 2; do
   workspace '"c", "d", "y", "z1", "z2"'
