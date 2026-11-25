@@ -1,0 +1,38 @@
+name: Main Red Issue
+description: 監視する workflow の main の最新の push run が成功以外なら Issue を起票し、成功なら close する
+
+inputs:
+  workflow-id:
+    description: '監視する workflow の ID（数字のみ）。`github.event.workflow_run.workflow_id` を渡す'
+    required: true
+  workflow-name:
+    description: '監視する workflow の名前。API の値と突き合わせるだけで、Issue には API の値を正規化して使う'
+    required: false
+    default: ''
+
+outputs:
+  result:
+    description: '`opened` / `already-open` / `closed` / `nothing-to-close` / `pending`（固定の語彙）'
+    value: ${{ steps.notify.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Sync main red issue
+      id: notify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        WORKFLOW_ID: ${{ inputs.workflow-id }}
+        WORKFLOW_NAME: ${{ inputs.workflow-name }}
+        TRIGGER_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+        TRIGGER_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+        TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+        TRIGGER_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        TRIGGER_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/main-red-issue.sh"
