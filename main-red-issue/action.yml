@@ -35,6 +35,8 @@ runs:
         WORKFLOW_ID: ${{ inputs.workflow-id }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
         BRANCH: ${{ inputs.branch }}
+        NOTIFY_RUN_ID: ${{ github.run_id }}
+        NOTIFY_RUN_ATTEMPT: ${{ github.run_attempt }}
         TRIGGER_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
         TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
         TRIGGER_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
@@ -44,4 +46,4 @@ runs:
         TRIGGER_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
       run: |
         set -euo pipefail
-        bash "${GITHUB_ACTION_PATH}/main-red-issue.sh"
+        bash -p "${GITHUB_ACTION_PATH}/main-red-issue.sh"

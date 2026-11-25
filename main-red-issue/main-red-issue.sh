@@ -1,37 +1,35 @@
 #!/usr/bin/env bash
-# 監視する workflow の BRANCH（既定は main）の最新の push run を調べ、成功以外なら Issue を起票し、成功なら close する。
+# 監視する workflow の BRANCH（既定は main）の最新の push run が赤なら open な Issue を 1 件、緑なら 0 件にする。
+# 「観測 → 判定 → 書き込み 1 件」を、観測した状態が目標を満たすまで繰り返す。書き込みの成否は、次の周の観測で決める。
 # 赤か緑かの判定に使うのは最新の run だけで、起動元の run は、監視対象の完了イベントであることと、取得した値が
-# 古くないことの確認に使う。確かめられないとき（起動元が監視対象でない・空・不一致・取得の失敗）は失敗し、
-# それより後の書き込みをしない。
+# 古くないことの確認に使う。確かめられないときは失敗し、それより後の書き込みをしない。
 # bash 3.2 互換。外部コマンドは gh と基本コマンドだけ。gh の出力はログに出さない
 # （workflow 名などの外部由来の値が workflow command として解釈されないようにする）。
 #
-# 入力（環境変数）: action.yml の env:
-# 出力（$GITHUB_OUTPUT）: result
-# shellcheck disable=SC2329 # retry 経由で呼ぶ関数がある
+# 起動: bash -p（action.yml）。入力（環境変数）: action.yml の env:。出力（$GITHUB_OUTPUT）: result
 set -euo pipefail
-
-# runner に残った設定（GH_HOST・GH_ENTERPRISE_TOKEN・GITHUB_TOKEN・GH_DEBUG・GH_FORCE_TTY・PAGER など）で gh の接続先・
-# 資格情報・出力が変わらないよう、子プロセスに渡す環境変数を許可リストに絞る（この script からは値を参照できる）。
-# PATH と、proxy・証明書の設定は runner のものを使う
-shopt -u nocasematch
-# shellcheck disable=SC2046 # 名前だけの一覧
-unset -f $(compgen -A function) 2> /dev/null || true
-for variable in $(compgen -e); do
-  case "${variable}" in
-    PATH | HOME | USERPROFILE | SYSTEMROOT | SystemRoot | WINDIR | TMPDIR | TEMP | TMP | GH_TOKEN | GH_REPO) ;;
-    HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | http_proxy | https_proxy | no_proxy | all_proxy) ;;
-    SSL_CERT_FILE | SSL_CERT_DIR) ;;
-    *) export -n "${variable?}" 2> /dev/null || true ;; # 変数名にならない名前は gh も読まない
-  esac
-done
-export LC_ALL=C
 
 # 固定の文だけを渡す（外部由来の値を混ぜない）
 die() {
   echo "::error::main-red-issue: $1"
   exit 1
 }
+
+# -p は、環境変数で渡された関数（組み込みの差し替えを含む）・SHELLOPTS・BASHOPTS・BASH_ENV を取り込ませない
+[[ "$-" == *p* ]] || die "bash -p で起動する"
+# runner に残った設定（GH_HOST・GH_ENTERPRISE_TOKEN・GITHUB_TOKEN・GH_DEBUG・GH_FORCE_TTY・PAGER など）で gh の接続先・
+# 資格情報・出力が変わらないよう、子プロセスに渡す変数を許可リストに絞る（この script からは値を参照できる）。
+# 変数名にならない名前の環境変数は bash では外せないので残りうるが、gh は読まない
+for variable in $(compgen -e); do
+  [[ "${variable}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+  case "${variable}" in
+    PATH | HOME | USERPROFILE | SYSTEMROOT | SystemRoot | WINDIR | TMPDIR | TEMP | TMP | GH_TOKEN | GH_REPO) ;;
+    HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | http_proxy | https_proxy | no_proxy | all_proxy) ;;
+    SSL_CERT_FILE | SSL_CERT_DIR) ;;
+    *) export -n "${variable?}" ;;
+  esac
+done
+export LC_ALL=C
 
 finish() {
   echo "result=$1" >> "${GITHUB_OUTPUT}"
@@ -69,6 +67,9 @@ fi
 if ! is_number "${TRIGGER_RUN_ID:-}" || ! is_number "${TRIGGER_RUN_NUMBER:-}" || ! is_number "${TRIGGER_RUN_ATTEMPT:-}"; then
   die "起動元の run の番号を読めない"
 fi
+if ! is_number "${NOTIFY_RUN_ID:-}" || ! is_number "${NOTIFY_RUN_ATTEMPT:-}"; then
+  die "通知の run の番号を読めない"
+fi
 command -v gh > /dev/null || die "gh CLI が見つからない"
 
 WORK=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/main-red-issue.XXXXXX")
@@ -83,28 +84,18 @@ export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_TELEMETRY=false NO_COLOR=
 export WORKFLOW_ID BRANCH REPOSITORY_ID WORKFLOW_NAME="${WORKFLOW_NAME:-}"
 export LABEL="main-red:${WORKFLOW_ID}"
 export MARKER="<!-- main-red-issue:${WORKFLOW_ID} -->"
+# この起動が起票した Issue の目印（応答を受け取れなかった起票を見つけるため。公開される run の ID と試行だけを入れる）
+export RUN_MARKER="<!-- main-red-by:${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT} -->"
 LABEL_PATH="repos/${GH_REPO}/labels/main-red%3A${WORKFLOW_ID}"
 
-# gh の標準出力を OUT に入れる。失敗したときは HTTP ステータスだけをログに出す
+# gh の標準出力を OUT に、失敗したときの HTTP ステータスを STATUS に入れる。ログにはステータスだけを出す
 gh_try() {
-  local rc=0 status
+  local rc=0
   OUT=$(gh "$@" 2> "${ERR}") || rc=$?
   [ "${rc}" != 0 ] || return 0
-  status=$(grep -oE 'HTTP [0-9]{3}' "${ERR}" | tail -n 1) || status=""
-  echo "main-red-issue: gh $1 が失敗した（終了コード ${rc} ${status:-HTTP ステータスなし}）"
-  return 1
-}
-
-# 一時的な失敗に備えて 3 回まで試す（呼ばれる関数の中では set -e が効かないので、各所で明示的に返す）。
-# 0: 成功 / 1: 失敗 / 2: 最新の run か Issue が変わった（試し直さず、判定からやり直す）
-retry() {
-  local delay rc
-  for delay in 5 10 ""; do
-    rc=0
-    "$@" || rc=$?
-    [ "${rc}" = 1 ] || return "${rc}"
-    [ -z "${delay}" ] || sleep "${delay}"
-  done
+  # 1 行目の最後のもの（gh: <本文> (HTTP 502)）。応答の本文に書かれた別のステータスを拾わない
+  STATUS=$(head -n 1 "${ERR}" | grep -oE 'HTTP [0-9]{3}' | tail -n 1) || STATUS=""
+  echo "main-red-issue: gh $1 が失敗した（終了コード ${rc} ${STATUS:-HTTP ステータスなし}）"
   return 1
 }
 
@@ -124,6 +115,7 @@ RUN_JQ='[(.id | tostring), (.run_number | tostring), (.run_attempt | tostring),
       then "watched-push" else "other" end)]
   | @tsv'
 
+SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED=""
 # 最新の run を RUN_ID / RUN_STATUS / RUN_CONCLUSION / NAME / SNAPSHOT に入れる。確かめられなければ 1
 resolve_latest() {
   local id number attempt origin name_state
@@ -166,94 +158,255 @@ resolve_latest() {
     echo "main-red-issue: 最新の run の番号が起動元の run と矛盾する"
     return 1
   fi
-  if [ "${name_state}" != same ]; then
+  # 一覧の遅れで、この起動で見た run より前に戻った値は使わない
+  if [ "${number}" -lt "${SEEN_NUMBER}" ] || { [ "${number}" = "${SEEN_NUMBER}" ] && [ "${attempt}" -lt "${SEEN_ATTEMPT}" ]; } ||
+    { [ "${number} ${attempt} completed" = "${SEEN_NUMBER} ${SEEN_ATTEMPT} ${SEEN_STATUS}" ] && [ "${RUN_STATUS}" != completed ]; }; then
+    echo "main-red-issue: 取得した run の状態が、前に取得したものより古い"
+    return 1
+  fi
+  SEEN_NUMBER=${number} SEEN_ATTEMPT=${attempt} SEEN_STATUS=${RUN_STATUS}
+  if [ "${name_state}" != same ] && [ -z "${NAME_NOTICED}" ]; then
+    NAME_NOTICED=yes
     echo "main-red-issue: workflow-name が API の workflow 名と違う（Issue には API の値を使う）"
   fi
   SNAPSHOT="${RUN_ID} ${attempt} ${RUN_STATUS} ${RUN_CONCLUSION}"
 }
 
-must_resolve() {
-  retry resolve_latest || die "最新の run を確かめられなかった"
+# 管理対象の Issue（この action が作ったもの）の条件。一覧と単体取得で同じ式を使う
+COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bot]" and .user.type == "Bot"
+    and (.repository_url | ascii_downcase) == ("https://api.github.com/repos/" + env.GH_REPO | ascii_downcase)
+    and ((.body // "") | contains(env.MARKER));
+  def labeled: (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null;
+  def kind: if .body | contains("<!-- main-red-kind:failure -->") then "failure"
+    elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;'
+LIST_OWN_JQ="${COMMON_JQ} .[] | select(mine) | .number"
+INSPECT_JQ="${COMMON_JQ} if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
+  elif labeled then kind
+  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end"
+# この起動が起票した Issue を、ラベルによらず作成者の一覧（新しい順の 1 ページ）から探す
+LOOKUP_JQ="${COMMON_JQ} [.[] | select(mine and (.body | contains(env.RUN_MARKER))) | .number] | min // empty"
+
+CREATE=none       # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
+CREATED=""        # その番号
+CREATE_LABELED="" # 起票の応答でラベルが付いていれば yes
+SEEN=""           # この起動で管理対象として見た番号
+CLOSED=""         # close の応答を受け取った番号
+UPDATED=""        # 更新の応答を受け取った番号
+REFUSED=""        # 書き込みを断られた番号（後回しにする）
+DID_CLOSE=""      # 緑の close を試みて、断られなかった
+DID_UPDATE=""     # 更新を試みて、断られなかった
+
+has() { # 番号の並び 番号
+  [[ "$1 " == *" $2 "* ]]
 }
 
-# 書き込みの唯一の入口。呼ぶたびに（再試行も）run を取り直し、判定したときと違えば書き込まずに 2 を返す。
-# 例外は write-always だけで、ラベルの付かなかった起票の後始末に使う
-gh_write() { # write / write-always、メソッド、以降は gh api の引数
-  local mode=$1 method=$2 before
-  shift 2
-  if [ "${mode}" != write-always ]; then
-    before=${SNAPSHOT}
-    must_resolve
-    [ "${SNAPSHOT}" = "${before}" ] || return 2
-  fi
-  gh_try api -X "${method}" "$@"
+# この起動の起票を作成者の一覧から探す。見つからないことは、起票されていない証拠にはしない（まだ現れていないだけかもしれない）
+lookup_created() {
+  gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
+    -F per_page=100 --jq "${LOOKUP_JQ}" || return 1
+  if [ -n "${OUT}" ]; then CREATE="done" CREATED=${OUT}; fi
 }
 
-# この action が作った open な Issue の番号を昇順で OWN に、最小の番号とその種別を KEEP / KEEP_KIND に入れる
-# （PR と、他人が同じラベルを付けた Issue は含めない）。
-# gh issue list --label は検索の索引を経由し直前の起票を見落としうるので、REST の一覧を全ページ読む
-OWN_JQ='.[]
-  | select(.pull_request == null and .state == "open"
-      and .user.login == "github-actions[bot]" and .user.type == "Bot"
-      and (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null
-      and ((.body // "") | contains(env.MARKER)))
-  | [.number,
-     (if .body | contains("<!-- main-red-kind:failure -->") then "failure"
-      elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified"
-      else "none" end)]
-  | @tsv'
-list_own() {
-  local number kind
-  OWN="" KEEP="" KEEP_KIND=""
+# 観測: run・管理対象の Issue・この起動の起票・（起票が要るとき）ラベルを取り直し、STATE にまとめる。
+# 一覧は反映が遅れうるので、Issue の状態は 1 件ずつの取得で決め、この起動で見た番号も調べる。確かめられなければ 1
+observe() {
+  local number candidates
+  OWN="" KINDS="" KEEP="" KEEP_KIND="" ORPHAN="" LABEL_STATE=""
+  resolve_latest || return 1
+  case "${CREATE}" in
+    refused | unknown) lookup_created || return 1 ;;
+  esac
   gh_try api -X GET --paginate "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -F per_page=100 \
-    --jq "${OWN_JQ}" || return 1
-  [ -n "${OUT}" ] || return 0
-  while IFS=$'\t' read -r number kind; do
-    if ! is_number "${number}"; then
-      echo "main-red-issue: Issue の番号を読めない"
-      return 1
-    fi
-    OWN="${OWN} ${number}"
-    if [ -z "${KEEP}" ]; then KEEP=${number} KEEP_KIND=${kind}; fi
-  done <<< "$(printf '%s\n' "${OUT}" | sort -n)"
-}
-
-close_issue() { # 番号 理由 [write-always]
-  gh_write "${3:-write}" PATCH "repos/${GH_REPO}/issues/$1" -f state=closed -f "state_reason=$2" --jq .state || return $?
-  [ "${OUT}" = closed ]
-}
-
-# OWN を順に close する（残す番号を渡すと、それ以外）。1 件でも失敗すれば 1、run が変われば残りを close せずに 2
-close_own() { # 理由 [残す番号]
-  local number rc failed=0
-  for number in ${OWN}; do
-    [ "${number}" != "${2:-}" ] || continue
-    rc=0
-    retry close_issue "${number}" "$1" || rc=$?
-    [ "${rc}" != 2 ] || return 2
-    [ "${rc}" = 0 ] || failed=1
+    --jq "${LIST_OWN_JQ}" || return 1
+  candidates=${OUT}
+  for number in ${SEEN} ${CREATED}; do
+    candidates="${candidates}"$'\n'"${number}"
   done
-  return "${failed}"
+  for number in $(printf '%s\n' "${candidates}" | sort -nu); do
+    inspect "${number}" || return 1
+  done
+  if [ -z "${OWN}" ] && [ "${RUN_STATUS}" = completed ] && [ "${RUN_CONCLUSION}" != success ]; then
+    observe_label || return 1
+  fi
+  STATE="${SNAPSHOT}|${KINDS}|${LABEL_STATE}"
 }
 
-# 既存のラベルの色と説明は変えない。並行して作られた場合は作成が失敗するので、存在を確かめ直す
-ensure_label() {
-  local rc=0
-  if gh_try api "${LABEL_PATH}" --jq .name; then return 0; fi
-  echo "main-red-issue: ラベルを確認できないので作成する"
-  gh_write write POST "repos/${GH_REPO}/labels" -f "name=${LABEL}" -f color=B60205 \
-    -f "description=CI の赤の通知（main-red-issue が管理）" --jq .name || rc=$?
-  [ "${rc}" = 1 ] || return "${rc}"
-  gh_try api "${LABEL_PATH}" --jq .name
+# Issue を 1 件取り直し、種別を FOUND に入れる
+fetch_kind() { # 番号
+  export ISSUE=$1
+  if gh_try api "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
+    FOUND=${OUT}
+  elif [ "${STATUS}" = "HTTP 410" ]; then
+    FOUND=other # 削除済み
+  else
+    return 1
+  fi
 }
 
-# 判定した run から KIND（failure / unverified）・TITLE・BODY を作る。conclusion は固定の語彙だけを出す
-compose() {
+inspect() { # 番号
+  if ! is_number "$1"; then
+    echo "main-red-issue: Issue の番号を読めない"
+    return 1
+  fi
+  fetch_kind "$1" || return 1
+  case "${FOUND}" in
+    failure | unverified | none)
+      OWN="${OWN} $1"
+      if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=${FOUND}; fi
+      has "${SEEN}" "$1" || SEEN="${SEEN} $1"
+      ;;
+    unlabeled)
+      # 起票の応答でラベルを確かめたものは、人が外したので触らない
+      if [ "$1" = "${CREATED}" ] && [ "${CREATE_LABELED}" != yes ]; then ORPHAN=$1; fi
+      ;;
+    other) ;;
+    *)
+      echo "main-red-issue: Issue の状態を読めない"
+      return 1
+      ;;
+  esac
+  KINDS="${KINDS} $1/${FOUND}"
+}
+
+observe_label() {
+  if gh_try api "${LABEL_PATH}" --jq .name; then
+    LABEL_STATE=exists
+  elif [ "${STATUS}" = "HTTP 404" ]; then
+    LABEL_STATE=missing
+    echo "main-red-issue: ラベルが無い"
+  else
+    return 1
+  fi
+}
+
+# 観測した状態から、次の 1 手を ACTION / TARGET に、目標を満たしていれば ACTION=done と RESULT に入れる
+judge() {
+  local number rest=""
+  ACTION="" TARGET="" RESULT="" KIND=unverified
+  if [ "${RUN_CONCLUSION}" = failure ]; then KIND=failure; fi
+  if [ -n "${ORPHAN}" ]; then
+    ACTION=close-orphan TARGET=${ORPHAN}
+    return 0
+  fi
+  if [ "${CREATE}" = unknown ]; then
+    ACTION="wait" # 不明な起票がある間は、もう一度起票も、終了もしない
+    return 0
+  fi
+  if [ "${RUN_STATUS}" != completed ]; then
+    ACTION="done" RESULT=pending
+    return 0
+  fi
+  if [ "${RUN_CONCLUSION}" = success ]; then
+    if [ -z "${OWN}" ]; then
+      ACTION="done" RESULT=${DID_CLOSE:+closed}
+      RESULT=${RESULT:-nothing-to-close}
+      return 0
+    fi
+    ACTION="close" rest=${OWN}
+  elif [ -z "${OWN}" ]; then
+    if [ "${CREATE}" = "done" ]; then
+      ACTION="wait" # 起票は起動ごとに 1 件まで。起票したものが管理対象から外れたら、起票し直さない
+    elif [ "${LABEL_STATE}" = missing ]; then
+      ACTION=label
+    else
+      ACTION=create
+    fi
+    return 0
+  else
+    # 未検証として知らせた後に失敗したら、1 度だけ内容を失敗に置き換える（失敗から未検証へは戻さない）
+    if [ "${KIND}" = failure ] && [ "${KEEP_KIND}" = unverified ]; then
+      ACTION=update TARGET=${KEEP}
+      if has "${UPDATED}" "${TARGET}"; then ACTION="wait"; fi
+      return 0
+    fi
+    # 番号が最小のものだけを残す（どの実行も同じ結論になる）
+    for number in ${OWN}; do
+      [ "${number}" = "${KEEP}" ] || rest="${rest} ${number}"
+    done
+    if [ -z "${rest}" ]; then
+      ACTION="done" RESULT=${DID_UPDATE:+updated}
+      if [ "${KEEP}" = "${CREATED}" ]; then RESULT=opened; fi
+      RESULT=${RESULT:-already-open}
+      return 0
+    fi
+    ACTION=close-duplicate
+  fi
+  # close の対象。応答を受け取ったものは反映を待ち、断られたものは後回しにする
+  for number in ${rest}; do
+    if ! has "${CLOSED}" "${number}" && ! has "${REFUSED}" "${number}"; then
+      TARGET=${number}
+      return 0
+    fi
+  done
+  REFUSED=""
+  for number in ${rest}; do
+    if ! has "${CLOSED}" "${number}"; then
+      TARGET=${number}
+      return 0
+    fi
+  done
+  ACTION="wait"
+}
+
+changed() {
+  echo "main-red-issue: 判定した後に状態が変わった"
+}
+
+# 書き込みの唯一の入口。直前に観測し直し、判定したときの状態（run・管理対象の Issue の集合・残す Issue・ラベル）と
+# 同じときだけ書き込む。観測には時間がかかるので、最後に run と、残す Issue・対象の Issue をもう一度確かめる。結果は WRITE に入れる:
+# none（書き込んでいない）/ ok / refused（HTTP 4xx。サーバーが断った）/ unknown（それ以外。成否が分からない）
+gh_write() { # メソッド、以降は gh api の引数
+  local judged=${STATE} snapshot number
+  WRITE=none
+  observe || return 1
+  if [ "${STATE}" != "${judged}" ]; then
+    changed
+    return 1
+  fi
+  snapshot=${SNAPSHOT}
+  resolve_latest || return 1
+  if [ "${SNAPSHOT}" != "${snapshot}" ]; then
+    changed
+    return 1
+  fi
+  if [ -n "${TARGET}" ]; then
+    for number in $(printf '%s\n' "${KEEP}" "${TARGET}" | uniq); do
+      fetch_kind "${number}" || return 1
+      if ! has "${KINDS}" "${number}/${FOUND}"; then
+        changed
+        return 1
+      fi
+    done
+  fi
+  WRITE=unknown
+  echo "main-red-issue: ${ACTION} ${TARGET}"
+  if gh_try api -X "$@"; then
+    WRITE=ok
+    return 0
+  fi
+  case "${STATUS}" in
+    "HTTP 408") ;;
+    "HTTP 4"*) WRITE=refused ;;
+  esac
+  return 1
+}
+
+create_label() {
+  gh_write POST "repos/${GH_REPO}/labels" -f "name=${LABEL}" -f color=B60205 \
+    -f "description=CI の赤の通知（main-red-issue が管理）" --jq .name
+}
+
+close_issue() { # 番号 理由
+  gh_write PATCH "repos/${GH_REPO}/issues/$1" -f state=closed -f "state_reason=$2" --jq .state || return 1
+  [ "${OUT}" = closed ] || return 1
+  CLOSED="${CLOSED} $1"
+}
+
+# 判定した run から TITLE・BODY を作る（KIND は judge が決める）。conclusion は固定の語彙だけを出す
+compose() { # [本文に足す目印]
   local summary guide conclusion=${RUN_CONCLUSION} name=${NAME:-名前不明の workflow}
-  KIND=unverified
   case "${conclusion}" in
-    failure) KIND=failure ;;
-    cancelled | timed_out | startup_failure | action_required | stale | neutral | skipped) ;;
+    failure | cancelled | timed_out | startup_failure | action_required | stale | neutral | skipped) ;;
     *) conclusion=unknown ;;
   esac
   if [ "${KIND}" = failure ]; then
@@ -267,7 +420,8 @@ compose() {
   fi
   BODY="${MARKER}
 <!-- main-red-kind:${KIND} -->
-${summary}
+${1:+$1
+}${summary}
 
 - workflow: \`${name}\`
 - conclusion: \`${conclusion}\`
@@ -278,81 +432,71 @@ ${guide}
 この内容は通知したときのものです。\`${BRANCH}\` の最新の実行が成功すると、この Issue は自動で close されます。"
 }
 
-# 起票を 1 回試す。応答を受け取れなかった起票が成功していた場合や、並行して起票された場合に重複しないよう、
-# 毎回一覧してから作る。自作の Issue が現れていれば、起票せずに判定からやり直す
 create_issue() {
-  local number labeled
-  list_own || return 1
-  [ -z "${OWN}" ] || return 2
-  gh_write write POST "repos/${GH_REPO}/issues" -f "title=${TITLE}" -f "body=${BODY}" -f "labels[]=${LABEL}" \
-    --jq '[(.number | tostring), (if (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null then "labeled" else "unlabeled" end)] | @tsv' ||
-    return $?
-  IFS=$'\t' read -r number labeled <<< "${OUT}"
-  is_number "${number}" || die "起票の応答を読めない"
-  if [ "${labeled}" != labeled ]; then
-    # ラベルの無い Issue は以後の一覧に現れず、close も重複の判定もできない。最新の run が変わっていても
-    # この起票が残ってよい理由は無いので、run を確かめずに close する
-    retry close_issue "${number}" not_planned write-always || true
-    die "起票した Issue にラベルが付かなかった"
-  fi
-  CREATED=${number}
-}
-
-# 題名と本文を今の内容に置き換える。open のままかどうかを UPDATED に入れる（close 済みでも開き直さない）
-update_issue() { # 番号
-  gh_write write PATCH "repos/${GH_REPO}/issues/$1" -f "title=${TITLE}" -f "body=${BODY}" \
-    --jq '[.state, (if (.body // "") | contains("<!-- main-red-kind:failure -->") then "applied" else "ignored" end)] | @tsv' ||
-    return $?
-  case "${OUT}" in
-    $'open\tapplied') UPDATED=yes ;;
-    $'closed\tapplied') UPDATED="" ;;
-    *) return 1 ;;
+  local number labels rc=0
+  compose "${RUN_MARKER}"
+  gh_write POST "repos/${GH_REPO}/issues" -f "title=${TITLE}" -f "body=${BODY}" -f "labels[]=${LABEL}" \
+    --jq "${COMMON_JQ} [(.number | tostring), (if labeled then \"yes\" else \"no\" end)] | @tsv" || rc=1
+  case "${WRITE}" in
+    none) return 1 ;;
+    refused)
+      CREATE=refused
+      return 1
+      ;;
   esac
+  CREATE=unknown
+  [ "${rc}" = 0 ] || return 1
+  IFS=$'\t' read -r number labels <<< "${OUT}"
+  is_number "${number}" || return 1
+  CREATE="done" CREATED=${number} CREATE_LABELED=${labels}
 }
 
-CREATED="" # この起動で起票した番号（判定をやり直しても残す。result は番号の一致だけで決める）
-for _ in 1 2 3; do
-  rc=0
-  must_resolve
-  [ "${RUN_STATUS}" = completed ] || finish pending
-  retry list_own || die "Issue の一覧を取得できなかった"
-  if [ "${RUN_CONCLUSION}" = success ]; then
-    [ -n "${OWN}" ] || finish nothing-to-close
-    close_own completed || rc=$?
-    [ "${rc}" != 2 ] || continue
-    [ "${rc}" = 0 ] || die "close できなかった Issue がある"
-    finish closed
-  fi
-
+# 題名と本文を今の内容に置き換える（close 済みでも開き直さない）
+update_issue() { # 番号
   compose
-  if [ -z "${OWN}" ]; then
-    retry ensure_label || rc=$?
-    [ "${rc}" != 2 ] || continue
-    [ "${rc}" = 0 ] || die "ラベルを用意できなかった（起票していない）"
-    retry create_issue || rc=$?
-    [ "${rc}" != 2 ] || continue
-    [ "${rc}" = 0 ] || die "Issue を起票できなかった"
-    # 並行して起票されていないか確かめる。自分の起票が現れない一覧は古いので、整理は次の起動に任せる
-    if ! retry list_own; then
-      echo "::warning::main-red-issue: 起票後の重複を確かめられなかった"
-      finish opened
-    fi
-    [[ "${OWN} " == *" ${CREATED} "* ]] || finish opened
+  gh_write PATCH "repos/${GH_REPO}/issues/$1" -f "title=${TITLE}" -f "body=${BODY}" --jq "${COMMON_JQ} kind" || return 1
+  [ "${OUT}" = failure ] || return 1
+  UPDATED="${UPDATED} $1"
+}
+
+# 判定した 1 手を行う。進んだと言えるとき（応答を受け取ったとき）だけ 0
+act() {
+  local rc=0
+  WRITE=none
+  case "${ACTION}" in
+    label) create_label || rc=1 ;;
+    create) create_issue || rc=1 ;;
+    update) update_issue "${TARGET}" || rc=1 ;;
+    close) close_issue "${TARGET}" completed || rc=1 ;;
+    close-duplicate | close-orphan) close_issue "${TARGET}" not_planned || rc=1 ;;
+    *) return 1 ;; # wait
+  esac
+  case "${WRITE}" in
+    ok | unknown)
+      if [ "${ACTION}" = close ]; then DID_CLOSE=yes; fi
+      if [ "${ACTION}" = update ]; then DID_UPDATE=yes; fi
+      if [ "${ACTION}" = close-orphan ]; then ORPHANED=yes; fi
+      ;;
+    refused) REFUSED="${REFUSED} ${TARGET}" ;;
+  esac
+  return "${rc}"
+}
+
+# 進まなかった周（観測できない・状態が変わった・応答が無い・反映を待つ）は 3 回まで待ってやり直す。
+# 進んだ周も含めて 20 周までにする（書き込みが続いても必ず終わる）
+ORPHANED=""
+waits="5 10 20"
+for ((round = 0; round < 20; round++)); do
+  if observe; then
+    judge
+    if [ "${ACTION}" = "done" ]; then finish "${RESULT}"; fi
+    if [ -n "${ORPHANED}" ] && [ -z "${OWN}${ORPHAN}" ]; then die "起票した Issue にラベルが付かなかった"; fi
+    if act; then continue; fi
   fi
-  result=already-open
-  if [ "${KEEP}" = "${CREATED}" ]; then result=opened; fi
-  # 未検証として知らせた後に失敗したら、1 度だけ内容を失敗に置き換える（失敗から未検証へは戻さない）
-  if [ "${KIND}" = failure ] && [ "${KEEP_KIND}" = unverified ]; then
-    retry update_issue "${KEEP}" || rc=$?
-    [ "${rc}" != 2 ] || continue
-    [ "${rc}" = 0 ] || die "Issue の内容を更新できなかった"
-    [ -n "${UPDATED}" ] || continue
-    result=updated
-  fi
-  # 番号が最小のものだけを残す（どの実行も同じ結論になるので、並行して起票されても 1 件に揃う）
-  close_own not_planned "${KEEP}" || rc=$?
-  [ "${rc}" != 2 ] || continue
-  [ "${rc}" = 0 ] || echo "::warning::main-red-issue: 重複した Issue を close できなかった"
-  finish "${result}"
+  [ -n "${waits}" ] || die "目標の状態にできなかったか、確かめられなかった（この run を再実行すると、その時点の状態で判定し直す）"
+  delay=${waits%% *}
+  waits=${waits#"${delay}"}
+  waits=${waits# }
+  sleep "${delay}"
 done
-die "判定の間に最新の run か Issue が変わり続けた"
+die "書き込みの回数が上限に達した"
