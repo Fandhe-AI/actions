@@ -10,8 +10,8 @@
 | --- | --- |
 | action manifest と workflow の形式 | `check-jsonschema` の組み込みスキーマ（版と hash を固定） |
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
-| `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白を拒否し、workflow は `workflow_call` の宣言まで確認） |
-| workflow の job が `./` で参照する workflow | 同上。存在と `workflow_call` の宣言を確認する |
+| `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白と、パスの英数字・`.`・`_`・`-`・`/` 以外の文字を拒否し、workflow は `workflow_call` の宣言まで確認） |
+| workflow の job が `./` で参照する workflow | 同上。パスの文字・存在・`workflow_call` の宣言を確認する |
 | symlink を辿らせないこと | 同上。運用ディレクトリの中に閉じる相対リンク（`..` は先頭だけ）だけを許し、それ以外は読む前に失敗にする |
 | commit の中身を検査すること | workflow の取得の step が `.git/info/attributes` で `.gitattributes` の変換（改行、`ident`、`filter`、`working-tree-encoding`）を無効にする |
 | 通常ファイルだけを読むこと | `scripts/check-manifests.py`。manifest は開いた後に種類を確かめ、FIFO やデバイスなら読まずに失敗にする。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない |
@@ -43,6 +43,7 @@
 - actionlint に教えていない runner ラベル（`runs-on: [self-hosted, fandhe-server]` など）と未対応の新しい構文（`concurrency.queue` など）。使うときは先に検証器を更新する。
 - スキーマが GitHub の実装より厳しい点（input の `default: true`・`default: 1`、composite の `if: true` など）。該当するときは文字列で書く。
 - `@latest` の自己参照のパスの末尾の `/`、`//`、`\`、`.`。runner は受け付けるものがあるが、一覧の表記どおりに書く。
+- 参照される action のディレクトリ名や workflow のファイル名に、英数字・`.`・`_`・`-` 以外の文字（空白、`+`、日本語など）があるもの。名前を変える。
 - alias を多用し、展開した大きさが上限を超えるもの。
 
 ## 初回の有効化

@@ -38,8 +38,10 @@ OPERATIONAL_DIRS = {".agents", ".claude", ".codex"}
 ROOT_SKIP_DIRS = {".git"} | OPERATIONAL_DIRS
 MANIFEST_NAMES = ("action.yml", "action.yaml")
 WORKFLOW_DIR = os.path.join(".github", "workflows")
+# 参照のパスに使える文字。runner が区切りと見なす `\` など、ファイル名の解釈がずれる文字を許さない
+PATH_RE = re.compile(r"[A-Za-z0-9._/-]+")
 # GitHub は owner / repo の大文字小文字を区別しない。パスとタグは表記どおりに評価する
-REF_RE = re.compile(r"(?ai:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
+REF_RE = re.compile(rf"(?ai:Fandhe-AI/actions)(?:/(?P<path>{PATH_RE.pattern}))?@latest")
 # alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
 TOOL_TIMEOUT_SECONDS = 120
 # 大きな候補でメモリや一時ディスクが枯渇する前に、理由を出して失敗にする（現状は最大 104 KB、計 500 KB 未満）
@@ -250,7 +252,9 @@ def is_self_ref(use):
 
 
 def check_workflow_target(rel, use, target, docs, workflows):
-    if target not in workflows:
+    if target is not None and not PATH_RE.fullmatch(target):
+        err(rel, f"参照のパスに使えない文字がある: {use!r}")
+    elif target not in workflows:
         err(rel, f"参照先が無い: {use}")
     elif not declares_workflow_call(docs[target]):
         err(rel, f"参照先が workflow_call を宣言していない: {use}")
@@ -278,7 +282,7 @@ def check_refs(docs, actions, workflows):
             count += 1
             match = REF_RE.fullmatch(use)
             if not match:
-                err(rel, f"参照の形式が不正（空白や余分な @）: {use!r}")
+                err(rel, f"参照の形式が不正（余分な @ や、パスに使えない文字）: {use!r}")
             elif kind == "workflow":
                 check_workflow_target(rel, use, match.group("path"), docs, workflows)
             else:
