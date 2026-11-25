@@ -7,7 +7,7 @@ untouched() { # 残る open な Issue
   # ラベルの付かなかった起票とはみなさない（失敗するなら、待ってから「目標の状態にできなかった」で）
   eq "ラベルなしとみなさない" "$(printf '%s\n' "$LOG" | grep -c 'ラベルが付かなかった$')" 0
 }
-new completed failure; labeled; hook run-list 4 edit 'map(.labels = [])'
+new completed failure; labeled; hook run-list 3 edit 'map(.labels = [])'
 check "起票の応答でラベルを見た後に外される" 1 ""; untouched 1
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issues-page 3 edit 'map(.labels = [])'
 check "作成者の一覧でラベルを見た後に外される" 1 ""; untouched 1
@@ -16,9 +16,9 @@ hook lookup 1 sh 'jq "map(.labels = [])" issues.json > creator.json'; hook issue
 check "ラベルの一覧でラベルを見た後に外される" 1 ""; untouched 1
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 other 40 failure
 hook lookup 1 sh 'jq "map(.labels = [])" issues.json > creator.json; jq "map(select(.number == 40))" issues.json > list.json'
-hook run-list 5 edit 'map(if .number == 41 then .labels = [] else . end)'
+hook run-list 4 edit 'map(if .number == 41 then .labels = [] else . end)'
 check "単体取得でラベルを見た後に外される" 0 already-open; untouched "40 41"
-new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 5 edit 'map(.labels = [{name: "main-red:123"}])'; hook run-list 6 edit 'map(.labels = [])'
+new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 4 edit 'map(.labels = [{name: "main-red:123"}])'; hook run-list 5 edit 'map(.labels = [])'
 check "付いていなかったラベルを人が付けて外す" 1 ""; untouched 1
 for seen in none lost; do
   new completed failure; labeled; : > "$STUB/drop-label"; [ "$seen" = none ] || echo lost > "$STUB/fail/issue-create"
@@ -36,32 +36,32 @@ stuck() { eq "再送しない" "$(op_count issue-close)" 1; eq "待つ" "$(tr '\
 freeze() { hook issue-close 1 sh "jq '[.[] | select(.number == $1)][0]' issues.json > get-$1.json"; }
 new completed failure; labeled; : > "$STUB/drop-label"; freeze 1
 check "ラベルなし起票の close が反映されない" 1 ""; stuck
-new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 8 hide get-1.json
+new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 6 hide get-1.json
 check "ラベルなし起票の close が遅れて反映される" 1 ""; eq "1 回" "$(op_count issue-close)" 1
 eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'ラベルが付かなかった$')" 1
-new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 7 edit 'map(.state = "open")'
+new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 5 edit 'map(.state = "open")'
 check "close したラベルなし起票を人が開き直す" 1 ""; stuck
-new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 7 run completed success
+new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 5 run completed success
 check "ラベルなし起票の close が反映されないまま緑になる" 1 ""; stuck
-new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 7 run queued
+new completed failure; labeled; : > "$STUB/drop-label"; freeze 1; hook run-list 5 run queued
 check "ラベルなし起票の close が反映されないまま未完了になる" 1 ""; stuck
 new completed success; issue 1; freeze 1
 check "緑の close が反映されない" 1 ""; stuck
-new completed success; issue 1; freeze 1; hook run-list 4 run completed failure; echo issue-create > "$STUB/allow"
+new completed success; issue 1; freeze 1; hook run-list 3 run completed failure; echo issue-create > "$STUB/allow"
 check "close した Issue が open に見えたまま赤になっても、起票済みとみなさない" 1 ""; stuck; eq "起票" "$(op_count issue-create)" 0
-new completed success; issue 1; freeze 1; hook run-list 4 run completed failure; hook run-list 5 hide get-1.json
+new completed success; issue 1; freeze 1; hook run-list 3 run completed failure; hook run-list 4 hide get-1.json
 check "close が反映されたら、赤なら起票し直す" 0 opened; eq "open" "$(open_numbers)" 2
 new completed failure; labeled; issue 1; issue 2; freeze 2
 check "重複の close が反映されない" 1 ""; stuck
-new completed failure; labeled; issue 1; issue 2; freeze 2; hook run-list 4 run completed success; echo issue-close > "$STUB/allow"
+new completed failure; labeled; issue 1; issue 2; freeze 2; hook run-list 3 run completed success; echo issue-close > "$STUB/allow"
 check "重複の close が反映されないまま緑になっても、close を再送しない" 1 ""; stuck
-new completed failure; labeled; issue 1; issue 2; hook run-list 4 edit 'map(if .number == 2 then .state = "open" else . end)'
+new completed failure; labeled; issue 1; issue 2; hook run-list 3 edit 'map(if .number == 2 then .state = "open" else . end)'
 check "close した重複を人が開き直す" 1 ""; stuck
 
 # --- 応答を受け取った更新・ラベル作成・起票も同じ
-new completed failure; labeled; issue 1 "$unv"; hook run-list 4 edit 'map(.body |= sub("<!-- main-red-kind:failure -->"; ""))'
+new completed failure; labeled; issue 1 "$unv"; hook run-list 3 edit 'map(.body |= sub("<!-- main-red-kind:failure -->"; ""))'
 check "更新した後に人が種別の目印を外す" 1 ""; eq "再送しない" "$(op_count issue-update)" 1
-new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; hook run-list 4 run completed cancelled
+new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; hook run-list 3 run completed cancelled
 check "更新が反映されないまま未検証になる" 1 ""; eq "再送しない" "$(op_count issue-update)" 1
 new completed failure; printf 'pass\npass\n' > "$STUB/fail/label-get"; yes 'gh: Not Found (HTTP 404)' | head -n 10 >> "$STUB/fail/label-get"
 check "作ったラベルが現れないまま、作り直さない" 1 ""; eq "1 回" "$(op_count label-create)" 1; eq "待つ" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
@@ -126,7 +126,7 @@ new completed failure; labeled; printf 'gh: x (HTTP 403)\n%.0s' 1 2 3 4 > "$STUB
 check "断られた書き込みも上限に数える" 1 ""; eq "3 回" "$(op_count issue-create)" 3; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（3 回）に達した$')" 1
 new completed success; issue 1; issue 2; printf 'gh: x (HTTP 502)\npass\ngh: x (HTTP 502)\npass\n' > "$STUB/fail/issue-close"
 check "応答の無い書き込みも上限に数える" 1 ""; eq "3 回" "$(op_count issue-close)" 3; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（3 回）に達した$')" 1
-new completed success; issue 1; issue 2; issue 3; hook issue-close 3 sh 'jq ".[2]" issues.json > get-3.json'; hook run-list 12 hide get-3.json
+new completed success; issue 1; issue 2; issue 3; hook issue-close 3 sh 'jq ".[2]" issues.json > get-3.json'; hook run-list 9 hide get-3.json
 check "上限に達した後も、反映を待って正常に終わる" 0 closed
 new completed success; issue 1; issue 2; issue 3; hook issue-close 3 run queued
 check "上限に達した後に未完了になる" 0 pending
@@ -156,8 +156,10 @@ check "次の起動が重複を整理する" 0 already-open; eq "open" "$(open_n
 new completed success; issue 1; echo lost > "$STUB/fail/issue-close"; hook issue-close 1 sh 'jq ".[0]" issues.json > get-1.json'; hook issue-get 5 hide get-1.json; echo issue-close > "$STUB/allow"
 check "応答の無い close の反映が単体取得でも遅れる" 0 closed
 new completed success; : > "$STUB/calls"
-check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "gh の呼び出し" "$(wc -l < "$STUB/calls" | tr -d ' ')" 3
+check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "REST（run 3・一覧 1）" "$(rest_calls)" 4
 new completed success; issue 1
-check "API の呼び出し（close 1 件）" 0 closed; eq "観測 3 回・取り直し・書き込み" "$(wc -l < "$STUB/calls" | tr -d ' ')" 16
+# 観測（run 3・一覧 1・残す Issue 1）、直前の確認（run 3・一覧 1・Issue 1）、close 1、観測（run 3・一覧 1・close したもの 1）
+check "API の呼び出し（close 1 件）" 0 closed; eq "REST" "$(rest_calls)" 16
 new completed failure; labeled
-check "API の呼び出し（起票 1 件）" 0 opened; eq "観測 3 回・取り直し・書き込み" "$(wc -l < "$STUB/calls" | tr -d ' ')" 15
+# 観測（run 3・一覧 1・ラベル 1）、直前の確認（run 3・一覧 1・ラベル 1）、起票 1、観測（run 3・一覧 1・起票 1）
+check "API の呼び出し（起票 1 件）" 0 opened; eq "REST" "$(rest_calls)" 16

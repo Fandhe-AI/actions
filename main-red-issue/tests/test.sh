@@ -127,13 +127,17 @@ check() { # 名前 終了コード result（空なら出力なし）
   eq "想定外の呼び出し" "$(cat "$STUB/unexpected" 2> /dev/null)" ""
   eq "一時ファイルの残り" "$(compgen -G "$STUB/tmp/*")" ""
   eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
-  # 書き込みの前には判定の観測と直前の観測の 2 回があり、最後の書き込みの後にも観測してから終わる
-  eq "書き込みと書き込みの間の観測" "$(awk -v rc="$RC" '/^run-list$/ { seen++ } /^(issue-create|issue-close|issue-update|label-create)$/ { if (seen < 3) print NR, $0, seen; seen = 0; wrote = 1 }
+  # 書き込みの前には判定の観測と直前の確認の 2 回の run の取得があり、最後の書き込みの後にも観測してから終わる
+  eq "書き込みと書き込みの間の観測" "$(awk -v rc="$RC" '/^run-list$/ { seen++ } /^(issue-create|issue-close|issue-update|label-create)$/ { if (seen < 2) print NR, $0, seen; seen = 0; wrote = 1 }
     END { if (rc == 0 && wrote && seen == 0) print "終了の前に観測していない" }' "$STUB/ops")" ""
   # 書き込みの最後の確認は、作成なら run、Issue への書き込みなら run の後の対象の取得
-  eq "書き込みの直前の確認" "$(awk '/^(issue-create|label-create)$/ && !(p == "run-get" && q == "run-list") { print q, p, $0 }
-    /^(issue-close|issue-update)$/ && !(p == "issue-get" && (q == "run-get" || (q == "issue-get" && r == "run-get"))) { print r, q, p, $0 }
-    { r = q; q = p; p = $0 }' "$STUB/ops")" ""
+  # 書き込みの直前の確認は、run の一覧・run・ラベルの一覧（1 ページ以上）の後に、作成ならラベル、Issue への書き込みなら
+  # 残す Issue と対象の Issue（同じなら 1 件）
+  eq "書き込みの直前の確認" "$(awk '{ w = $0 }
+    /^(issue-create|label-create)$/ && !(o[1] == "label-get" && o[2] == "issues-page" && seq("run-get")) { print o[4], o[3], o[2], o[1], w }
+    /^(issue-close|issue-update)$/ && !(o[1] == "issue-get" && (o[2] == "issues-page" || o[2] == "issue-get") && seq("run-get")) { print o[4], o[3], o[2], o[1], w }
+    { for (i = 9; i > 1; i--) o[i] = o[i - 1]; o[1] = w }
+    function seq(x,  i) { for (i = 2; i <= 9 && (o[i] == "issues-page" || o[i] == "issue-get"); i++) ; return o[i] == x && o[i + 1] == "run-list" }' "$STUB/ops")" ""
   if [ "$RC" = 0 ] && [ ! -e "$STUB/allow" ] && ! converged; then ng "目標の状態ではない: run=[$(run_truth)] managed=[$(managed)]"; fi
   # ログの workflow command は固定の文だけ（1 行 1 件）で、外部由来の値を含まない
   eq "workflow command" "$(printf '%s\n' "$LOG" | grep -E '::|##\[' | grep -vE '^::(error|warning)::main-red-issue: [^:]*$')" ""
@@ -141,6 +145,7 @@ check() { # 名前 終了コード result（空なら出力なし）
 count() { jq "[.[] | select($1)] | length" "$STUB/issues.json"; }
 open_numbers() { jq -r '[.[] | select(.state == "open") | .number] | join(" ")' "$STUB/issues.json"; }
 writes() { grep -E '^(issue-create|issue-close|issue-update|label-create)$' "$STUB/ops" | tr '\n' ' ' | sed 's/ $//'; }
+rest_calls() { echo $(($(grep -c . "$STUB/calls") + $(grep -c "^run list" "$STUB/calls"))); } # gh run list は REST 2 回
 op_count() { grep -cxF "$1" "$STUB/ops"; }
 no_write() { eq "書き込みなし" "$(grep -cE '^(issue-create|issue-close|issue-update|label-create)$' "$STUB/ops")" 0; }
 last() { jq -r "last | $1" "$STUB/issues.json"; }
@@ -200,7 +205,7 @@ many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる
 many
 check "2 ページ目も close" 0 closed
 eq "100 件ずつ 2 ページ（観測 3 回）" "$(op_count issues-page)" 6
-eq "他人の Issue は取得しない" "$(op_count issue-get)" 4
+eq "他人の Issue は取得しない（残す Issue・直前の確認・close したもの）" "$(op_count issue-get)" 3
 eq "close" "$(count '.state == "closed"') $(jq -r '.[0].state' "$STUB/issues.json")" "1 closed"
 many; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/issues-page"
 check "2 ページ目の取得失敗では 1 件も close しない" 1 ""; no_write
@@ -400,7 +405,7 @@ for op in run-list run-get issues-page issue-get; do
     new completed "$c"; issue 1; printf 'gh: API rate limit exceeded (HTTP 403)\n%.0s' 1 2 3 4 5 > "$STUB/fail/$op"
     check "$op が失敗し続ける（${c}）" 1 ""; no_write
     eq "待ち時間" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
-    eq "ステータスだけ出す（3 回の待ちと最後の観測）" "$(printf '%s\n' "$LOG" | grep -c 'HTTP 403）$')" 5
+    eq "終了コードと状態行の状態だけ出す（3 回の待ちと最後の観測）" "$(printf '%s\n' "$LOG" | grep -cE 'が失敗した（終了コード 1( HTTP 403)?）$')" 5
   done
   # 待ちを使い切っても、最後の観測で目標を満たしていれば正常に終わる（書き込みは要らない）
   new completed failure; issue 1; printf 'gh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/$op"
@@ -443,7 +448,7 @@ check "main 以外のブランチ" 0 opened
 eq "題名" "$(last .title)" "release/1.x の CI が失敗: CI"
 eq "本文" "$(last .body | grep -c '`release/1.x`')" 2
 eq "main と書かない" "$(last .body | grep -v '^<!--' | grep -cw main)" 0
-eq "一覧の引数" "$(grep -c '^run list .*--branch release/1.x --event push' "$STUB/calls")" 7
+eq "一覧の引数" "$(grep -c '^run list .*--branch release/1.x --event push' "$STUB/calls")" 5
 new completed cancelled; BR=dev T_BRANCH=dev; run_json 1001 5 1 completed cancelled '| .head_branch = "dev"'
 check "main 以外の未検証" 0 opened
 eq "題名" "$(last .title)" "dev の CI が検証されないまま終了: CI"
@@ -540,12 +545,16 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 # shellcheck source=/dev/null
 . "${HERE}/cases-recover.inc"
 # shellcheck source=/dev/null
+. "${HERE}/cases-budget.inc"
+# shellcheck source=/dev/null
 . "${HERE}/cases-parallel.inc"
 
-# 書き込みの入口は gh_write だけ、gh の呼び出しは gh_try だけ
+# 書き込みの入口は gh_write だけ。gh の呼び出しは gh_try（状態を見ない）と gh_status（状態行から状態を取る）だけ
 CASE="書き込みの入口"; LOG=""
-eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh "' "$SUT" | grep -c .)" 1
-eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 1 gh_try api -X "$@";; 2 gh_try api -X GET;'
+eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh (api --include )?"' "$SUT" | grep -c .)" 2
+eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 2 gh_try api -X GET;'
+eq "gh_status の書き込み" "$(grep -cE 'gh_status -X "\$@"' "$SUT")" 1
+eq "状態を標準エラーから取らない" "$(grep -cE '\$\{ERR\}"? *\||< *"\$\{ERR\}"|grep[^|]*HTTP' "$SUT")" 0
 eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'
 eq "メソッドを変えうる指定が無い" "$(grep -cE -- '--method|--input' "$SUT")" 0
 

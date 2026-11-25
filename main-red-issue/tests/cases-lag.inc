@@ -19,20 +19,28 @@ new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; : > "$STU
 check "応答を失ったラベルなしの起票が、遅れて現れる" 1 ""; one_create; eq "残さない" "$(open_numbers)" ""
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 edit 'map(if .number == 1 then .state = "closed" else . end)'
 check "応答を失った起票が、見つける前に close された" 1 ""; one_create
-new completed failure; labeled; hook run-list 4 edit 'map(.state = "closed")'
+new completed failure; labeled; hook run-list 3 edit 'map(.state = "closed")'
 check "起票の直後に人が close しても、起票し直さない" 1 ""; one_create
 new completed failure; labeled; issue 1; echo '[]' > "$STUB/list.json"; echo issue-create > "$STUB/allow"; hook issues-page 3 hide list.json
 check "他の起動の Issue が一覧に遅れて現れたら、重複を close" 0 already-open; one_create; eq "最小だけ残す" "$(open_numbers)" 1
 new completed failure; labeled; echo 'gh: x (HTTP 408)' > "$STUB/fail/issue-create"
 check "起票が 408（成否が分からない）" 1 ""; one_create
-for line in 'gh: upstream said HTTP 403 (HTTP 502)' 'gh: Bad Gateway (HTTP 502)\nHTTP 403' 'gh: HTTP 502' 'gh: x (HTTP 503)'; do
+# 応答の状態は状態行からだけ取る。本文・標準エラー・ヘッダに書かれた別の状態（偽の HTTP 403・201 など）では分類が変わらない
+# （@NNN は本当の状態。gh-stub はヘッダにも偽の「HTTP/2.0 403」を混ぜる）
+for line in '@502 gh: Forbidden (HTTP 403)' '@502 gh: Bad Gateway (HTTP 502)\nHTTP 403' '@503 HTTP/2.0 403 Forbidden' '@500 HTTP 201 Created' \
+  '@408 gh: x (HTTP 403)' '@201 gh: x (HTTP 403)' 'gh: HTTP 403' 'error: HTTP 403 (connection reset)'; do
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
   check "起票の成否が分からない応答: $line" 1 ""; one_create
 done
-for line in 'gh: HTTP 403' 'gh: Validation Failed (HTTP 422)\nHTTP 502' 'gh: said HTTP 502 (HTTP 429)'; do
+for line in '@403 gh: upstream said (HTTP 502)' '@422 gh: Validation Failed (HTTP 502)\nHTTP 201' '@429 HTTP 201 Created' '@404 gh: x (HTTP 503)'; do
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
   check "起票を断られた応答なら、やり直す: $line" 0 opened; eq "2 回" "$(op_count issue-create)" 2
 done
+# 読み取りでも同じ: 偽の 404・410 で、ラベルが無い・Issue が削除済みとはみなさない
+new completed failure; printf '@502 gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 > "$STUB/fail/label-get"
+check "ラベルの取得の偽の 404" 1 ""; no_write
+new completed failure; labeled; issue 1; printf '@502 gh: Gone (HTTP 410)\n%.0s' 1 2 3 4 5 > "$STUB/fail/issue-get"
+check "単体取得の偽の 410" 1 ""; no_write
 new completed failure; labeled; echo 'error connecting to api.github.com' > "$STUB/fail/issue-create"
 check "起票で接続が切れた" 1 ""; one_create
 new completed failure; labeled; echo 'gh: x (HTTP 502)' > "$STUB/fail/issue-create"; hook issue-create 1 sh 'yes "gh: x (HTTP 502)" | head -n 4 > fail/lookup'
@@ -46,7 +54,7 @@ new completed failure; labeled; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-crea
 check "断られた後は、作成者の一覧を見てから起票し直す" 0 opened; eq "書き込みと作成者の一覧" "$(grep -E '^(issue-create|lookup)$' "$STUB/ops" | uniq | tr '\n' ' ')" "issue-create lookup issue-create "
 new completed failure; labeled
 check "断られていなければ、作成者の一覧を見ない" 0 opened; eq "作成者の一覧" "$(op_count lookup)" 0
-new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 4 edit 'map(.body |= sub("<!-- main-red-by:9001-1 -->"; "x"))'
+new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 3 edit 'map(.body |= sub("<!-- main-red-by:9001-1 -->"; "x"))'
 check "ラベルの付かなかった起票でも、起動の目印が外されていれば触らない" 1 ""; one_create; eq "close" "$(op_count issue-close)" 0
 
 new completed failure; labeled; echo garbled > "$STUB/fail/issue-create"
@@ -82,17 +90,17 @@ new completed failure; labeled; issue 1 '| .labels = [] | .pull_request = {} | .
 check "目印を書いた PR を自分の起票とみなさない" 0 opened; eq "触らない" "$(open_numbers)" "1 2"
 new completed failure; labeled; issue 1 "$unv"
 check "更新の本文に起動の目印を入れない" 0 updated; eq "目印" "$(last .body | grep -c main-red-by)" 0
-new completed failure; labeled; issue 1 "$unv"; hook run-list 4 edit 'map(.labels = [])'
+new completed failure; labeled; issue 1 "$unv"; hook run-list 3 edit 'map(.labels = [])'
 check "更新した Issue からラベルが外されても、自分の起票とみなさない" 0 opened; eq "触らない" "$(open_numbers)" "1 2"
 
 # --- close
 new completed success; issue 1; hook issue-close 1 sh 'cat issues.json > list.json'
 check "close したものが一覧では open のまま" 0 closed; eq "1 回" "$(op_count issue-close)" 1; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""
-new completed success; issue 1; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[0]" issues.json > get-1.json'; hook issue-get 6 hide get-1.json
+new completed success; issue 1; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[0]" issues.json > get-1.json'; hook issue-get 4 hide get-1.json
 check "close したものが単体取得でも遅れて close になる" 0 closed; eq "1 回" "$(op_count issue-close)" 1
 new completed success; issue 1; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[0]" issues.json > get-1.json'
 check "close したものが open のまま" 1 ""; eq "待つ" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "; eq "1 回" "$(op_count issue-close)" 1
-new completed failure; labeled; issue 1; issue 2; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[1]" issues.json > get-2.json'; hook issue-get 9 hide get-2.json
+new completed failure; labeled; issue 1; issue 2; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[1]" issues.json > get-2.json'; hook issue-get 6 hide get-2.json
 check "重複の close が遅れて反映される" 0 already-open; eq "1 回" "$(op_count issue-close)" 1
 new completed failure; labeled; issue 1 '| .state = "closed"'; jq 'map(.state = "open")' "$STUB/issues.json" > "$STUB/list.json"
 check "一覧では open でも close 済みなら、起票する" 0 opened
@@ -105,16 +113,16 @@ for e in '.body = "x"' '.user.login = "someone"' '.user.type = "User"' '.pull_re
 done
 new completed success; issue 1; jq '.[0] | .repository_url = "https://api.github.com/repos/O/R"' "$STUB/issues.json" > "$STUB/get-1.json"; hook issue-close 1 hide get-1.json
 check "リポジトリ名の大文字小文字は区別しない" 0 closed
-new completed success; issue 1; hook run-list 4 sh 'echo "[]" > list.json; jq "map(.state = \"open\")" issues.json > x; cat x > issues.json'
+new completed success; issue 1; hook run-list 3 sh 'echo "[]" > list.json; jq "map(.state = \"open\")" issues.json > x; cat x > issues.json'
 check "close した後に人が開き直したものは、もう一度 close しない" 1 ""; eq "1 回" "$(op_count issue-close)" 1
 
 # --- 更新
-new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; hook issue-get 6 hide get-1.json
+new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; hook issue-get 4 hide get-1.json
 check "更新が遅れて反映される" 0 updated; eq "1 回" "$(op_count issue-update)" 1
 new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'
 check "更新が反映されないまま" 1 ""; eq "1 回" "$(op_count issue-update)" 1
 new completed failure; labeled; issue 1; hook issue-get 1 sh 'echo " " > get-1.json'
-check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'Issue の状態を読めない')" 5
+check "単体取得の応答が空" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c 'gh api が失敗した')" 5
 
 # --- ラベル
 new completed failure; printf 'pass\npass\npass\ngh: Not Found (HTTP 404)\n' > "$STUB/fail/label-get"
@@ -136,12 +144,13 @@ new completed success; T_ID=1000 T_NUM=4; issue 1; hook run-get 2 sh 'jq ".statu
 hook run-get 4 sh 'jq ".status = \"completed\" | .conclusion = \"success\"" run-1001.json > x; cat x > run-1001.json'
 check "同じ試行が未完了に戻って見えても、未完了とみなさない" 0 closed
 # 判定した run が別の run に変われば、conclusion が同じでも判定からやり直す（本文の URL は新しい run になる）
-for at in 2 3; do
-  new completed failure; labeled; hook run-list "$at" run completed failure
+# （2 回目の run の取得は直前の確認。ラベルが無いときは、ラベルの作成と起票の直前の確認が 2 回目と 4 回目）
+for at in 2 4; do
+  new completed failure; hook run-list "$at" run completed failure
   check "同じ conclusion の新しい run（run-list ${at}）" 0 opened; eq "URL" "$(last .body | grep -c 'runs/1002$')" 1
-  new completed success; issue 1; hook run-get "$at" sh 'jq ".conclusion = \"failure\"" run-1001.json > x; cat x > run-1001.json'
-  check "同じ試行の conclusion が変わる（run-get ${at}）" 0 already-open; no_write
 done
+new completed success; issue 1; hook run-get 2 sh 'jq ".conclusion = \"failure\"" run-1001.json > x; cat x > run-1001.json'
+check "同じ試行の conclusion が変わる（直前の確認）" 0 already-open; no_write
 
 # --- ループの上限
 new completed failure; labeled

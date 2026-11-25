@@ -3,8 +3,9 @@
 # 複数の通知の gh の呼び出しを 1 回ずつ任意の順で進める（状態は共有。どの起動の呼び出しを進めるかは RANDOM で決める）。
 # 確かめること: 許されない書き込みが無い（その起動が最後に読んだ状態で判定する。確認と書き込みの間の競合は README の
 # 残る競合）・応答を受け取った書き込みを再送しない・最後に終わった通知が正常終了なら、そのときの状態が目標を満たす・
-# どの通知も 0 か 1 で終わる・必ず終わる。一覧の遅れが無い試行では、さらに、失敗した通知が最後の観測で目標の状態を見て
-# いない（読み取りの失敗を受けた通知は除く）。応答の喪失・拒否・読めない応答と、一覧の遅れを混ぜる。
+# どの通知も 0 か 1 で終わる・必ず終わる・どの通知の REST の回数も予算（300）以内。一覧の遅れが無い試行では、さらに、
+# 失敗した通知が最後の観測で目標の状態を見ていない（読み取りの失敗を受けた通知は除く）。応答の喪失・拒否・読めない応答と、
+# 一覧の遅れを混ぜる（4xx を返したのに書き込まれていた、というサーバーの不具合は混ぜない。単発のテストで扱う）。
 # PAR_TRIALS（既定 12）と PAR_SEED（既定 1）で回数と乱数を変えられる
 
 par_setup() { # 通知の数の上限
@@ -144,6 +145,10 @@ par_trial() { # 名前
   last=${PAR_ORDER##* }
   [ -z "$(cat "$STUB/violations" 2> /dev/null)" ] || bad="$bad 許されない書き込み=[$(tr '\n' ',' < "$STUB/violations")]"
   [ -z "$(cat "$STUB/unexpected" 2> /dev/null)" ] || bad="$bad 想定外=[$(head -n 1 "$STUB/unexpected")]"
+  for i in $PAR_STARTED; do
+    rc=$(($(grep -c "^$i " "$STUB/calls") + $(grep -c "^$i run list" "$STUB/calls")))
+    [ "$rc" -le 300 ] || bad="$bad 通知 $i の REST が予算を超えた（$rc 回）"
+  done
   # 作成者の一覧の遅れは、終わっていれば（creator.json を外した後なら）同じように確かめる
   if [ "$PAR_LAG" = 0 ] || { [ "$PAR_LAG" = 2 ] && [ ! -e "$STUB/creator.json" ]; }; then
     for i in $PAR_STARTED; do
@@ -184,7 +189,7 @@ PAR_MAX=6 PAR_RESULTS=""
 par_recovery() {
   new completed "$(pick_one cancelled timed_out failure)"; labeled
   [ $((RANDOM % 2)) = 0 ] || issue 2 '| .state = "closed"'
-  pick_one lost lost garbled lost403 > "$STUB/fail/issue-create"
+  pick_one lost lost garbled > "$STUB/fail/issue-create"
   hook issue-create 1 sh 'cat issues.json > creator.json'
   hook issue-create 1 sh "bash '$ROOT/par-next.sh' $(pick_one failure failure success cancelled)"
   hook lookup "$((RANDOM % 3 + 2))" hide creator.json
@@ -217,7 +222,7 @@ for ((trial = 1; trial <= ${PAR_TRIALS:-12}; trial++)); do
     if [ $((RANDOM % 3)) != 0 ]; then
       { q=$((RANDOM % 3)); while [ "$q" -gt 0 ]; do echo pass; q=$((q - 1)); done
         case $op in
-          issue-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost lost lost403 garbled ;;
+          issue-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost lost garbled ;;
           issue-* | label-create) pick_one 'gh: x (HTTP 502)' 'gh: x (HTTP 403)' lost lost ;;
           *) echo 'gh: x (HTTP 502)' ;;
         esac

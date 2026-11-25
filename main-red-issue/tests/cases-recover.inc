@@ -13,7 +13,7 @@ eq "本文" "$(last .body | sed -n 1,5p)" '<!-- main-red-issue:123 -->
 <!-- main-red-by:778-2 -->
 `main` の最新の実行が**失敗**しました。'
 new completed failure; labeled; issue 1 "| .body = \"<!-- main-red-issue:123 -->\\n$K_U\\n<!-- main-red-by:777-1 -->\""
-hook issue-get 3 edit 'map(.body += "\n<!-- main-red-by:999-1 -->")'
+hook issue-get 2 edit 'map(.body += "\n<!-- main-red-by:999-1 -->")'
 check "更新の直前に目印が増えたら、判定し直して両方を残す" 0 updated; eq "目印" "$(bymark)" "main-red-by:777-1 main-red-by:999-1 "
 eq "1 回" "$(op_count issue-update)" 1
 
@@ -24,7 +24,7 @@ bot_issues() { # 番号の始め 件数 作成時刻
   edit ". + [range($1; $1 + $2) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
     labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: \"$3\"}]"
 }
-pages() { grep -oE -- '-F page=[0-9]+' "$STUB/calls" | sed 's/^-F //' | tr '\n' ' '; }
+pages() { grep -F 'creator=' "$STUB/calls" | grep -oE -- '-F page=[0-9]+' | sed 's/^-F //' | tr '\n' ' '; }
 # 起票の後に、同じ bot の別の workflow が 150 件作った（この起動の起票は 2 ページ目）
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > list.json'
 hook lookup 1 sh "jq '. + [range(100; 250) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now | todate)}]' issues.json > x; cat x > issues.json"
@@ -54,9 +54,10 @@ eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '10 ページ読んでも
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh 'jq "map(.created_at = \"yesterday\")" issues.json > creator.json'
 check "作成時刻を読めない" 1 ""; one_create; eq "close しない" "$(op_count issue-close)" 0
 
-# --- gh api の呼び出しの表: 一覧を読むものは、全ページ（--paginate）か、範囲を読み切るまでページを追うものだけ
+# --- gh api の呼び出しの表: 一覧を読むものは、ページを指定して読み切るまで追うものだけ（--paginate は使わない。回数を数えるため）
 CASE="gh api の呼び出し"; LOG=""; RC=-
 eq "一覧の呼び出し" "$(grep -oE 'gh_try api -X GET( --paginate)? "repos/\$\{GH_REPO\}/issues"' "$SUT" | sort | tr '\n' ';')" \
-  'gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET --paginate "repos/${GH_REPO}/issues";'
-eq "作成者の一覧はページを指定する" "$(grep -A1 'creator=github-actions' "$SUT" | grep -c -- '-F "page=${page}"')" 1
+  'gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET "repos/${GH_REPO}/issues";'
+eq "一覧はどちらもページを指定する" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-F "page=${page}"')" 2
+eq "--paginate を使わない" "$(grep -c -- '--paginate' "$SUT")" 0
 eq "run の一覧は最新の 1 件だけ" "$(grep -c -- '--limit 1 \\$' "$SUT")" 1

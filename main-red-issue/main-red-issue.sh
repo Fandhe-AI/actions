@@ -92,15 +92,45 @@ LOOKUP_SINCE=$(($(date -u +%s) - 600))
 is_number "${LOOKUP_SINCE}" || die "時刻を読めない"
 export LOOKUP_SINCE
 LOOKUP_PAGES=10
+# 1 回の起動で使う REST API の呼び出しの予算（GITHUB_TOKEN の上限は repo あたり毎時 1,000 回で、並行した通知と分け合う）。
+# 呼び出しの前に数え、超えるなら呼ばずに失敗する。書き込みは、それを確かめる分まで残っているときだけ行う
+API_BUDGET=300
+CALLS=0
 
-# gh の標準出力を OUT に、失敗したときの HTTP ステータスを STATUS に入れる。ログにはステータスだけを出す
+# 予算から REST API の呼び出しを n 回分取る。足りなければ呼ばずに失敗する
+spend() { # 回数
+  if [ $((CALLS + $1)) -gt "${API_BUDGET}" ]; then
+    die "API の呼び出しが 1 回の起動の予算（${API_BUDGET} 回）に達した"
+  fi
+  CALLS=$((CALLS + $1))
+}
+
+# gh を呼び、標準出力を OUT に入れる。成否は終了コードだけで決め、応答の状態は見ない（標準エラーも本文も読まない）
 gh_try() {
   local rc=0
+  STATUS=""
   OUT=$(gh "$@" 2> "${ERR}") || rc=$?
   [ "${rc}" != 0 ] || return 0
-  # 1 行目の最後のもの（gh: <本文> (HTTP 502)）。応答の本文に書かれた別のステータスを拾わない
-  STATUS=$(head -n 1 "${ERR}" | grep -oE 'HTTP [0-9]{3}' | tail -n 1) || STATUS=""
-  echo "main-red-issue: gh $1 が失敗した（終了コード ${rc} ${STATUS:-HTTP ステータスなし}）"
+  echo "main-red-issue: gh $1 が失敗した（終了コード ${rc}）"
+  return 1
+}
+
+# gh api を --include 付きで呼ぶ。応答の状態は、gh が本文より前に書く状態行（HTTP/<版> <3 桁>）からだけ取り、STATUS に
+# 「HTTP 404」の形で入れる（状態行が無ければ空）。本文（--jq の結果）は、状態行とヘッダの後の空行より後を OUT に入れる。
+# 本文や標準エラーに書かれた文字列からは状態を取らない。成功は、終了コード 0 で状態が 2xx のときだけ
+gh_status() { # gh api の引数
+  local rc=0 raw line re='^HTTP/[0-9.]+ ([1-5][0-9][0-9])( |$)'
+  STATUS="" OUT=""
+  raw=$(gh api --include "$@" 2> "${ERR}") || rc=$?
+  line=${raw%%$'\n'*}
+  line=${line%$'\r'}
+  if [[ "${line}" =~ ${re} ]] && [[ "${raw}" == *$'\n\r\n'* ]]; then
+    STATUS="HTTP ${BASH_REMATCH[1]}"
+    OUT=${raw#*$'\n\r\n'}
+  fi
+  if [ "${rc}" = 0 ] && [[ "${STATUS}" == "HTTP 2"* ]]; then return 0; fi
+  OUT=""
+  echo "main-red-issue: gh api が失敗した（終了コード ${rc} ${STATUS:-応答の状態なし}）"
   return 1
 }
 
@@ -124,6 +154,7 @@ SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED=""
 # 最新の run を RUN_ID / RUN_STATUS / RUN_CONCLUSION / NAME / SNAPSHOT に入れる。確かめられなければ 1
 resolve_latest() {
   local id number attempt origin name_state
+  spend 2 # gh run list --workflow は workflow の取得と run の一覧の 2 回
   gh_try run list --workflow "${WORKFLOW_ID}" --branch "${BRANCH}" --event push --limit 1 \
     --json databaseId,workflowName --jq "${LIST_JQ}" || return 1
   if [ -z "${OUT}" ]; then
@@ -135,6 +166,7 @@ resolve_latest() {
     echo "main-red-issue: 一覧の run の ID を読めない"
     return 1
   fi
+  spend 1
   gh_try api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq "${RUN_JQ}" || return 1
   IFS=$'\t' read -r id number attempt RUN_STATUS RUN_CONCLUSION origin <<< "${OUT}"
   if [ "${id}" != "${RUN_ID}" ] || ! is_number "${number}" || ! is_number "${attempt}" || [ "${origin}" != watched-push ]; then
@@ -183,13 +215,14 @@ COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bo
     and ((.body // "") | contains(env.MARKER));
   def labeled: (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null;
   def kind: if .body | contains("<!-- main-red-kind:failure -->") then "failure"
-    elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;'
-LIST_OWN_JQ="${COMMON_JQ} .[] | select(mine and labeled) | .number"
+    elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;
+  def marks: [(.body // "") | scan("<!-- main-red-by:([0-9]{1,15}-[0-9]{1,15}) -->") | .[0]] | unique | join(",");'
+# ラベルの一覧の 1 ページ: 1 行目に件数、続けて管理対象の open な Issue を「番号 種別 起票元の目印」で 1 行ずつ
+LIST_OWN_JQ="${COMMON_JQ} (length | tostring), (.[] | select(.state == \"open\" and mine and labeled) | [.number, kind, marks] | @tsv)"
 # 種別と、本文にある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
 INSPECT_JQ="${COMMON_JQ} [(if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
   elif labeled then kind
-  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end),
-  ([(.body // \"\") | scan(\"<!-- main-red-by:([0-9]{1,15}-[0-9]{1,15}) -->\") | .[0]] | unique | join(\",\"))] | @tsv"
+  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end), marks] | @tsv"
 # 作成者の一覧の 1 ページから、件数・最も古い作成時刻・この起動の起票（番号/ラベルの有無）を読む
 LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0),
   ([.[] | select(mine and (.body | contains(env.RUN_MARKER)))] | min_by(.number)
@@ -202,6 +235,8 @@ SEEN=""         # 管理対象のラベルが付いているところを見た�
 CLOSED=""       # close の応答を受け取った番号
 UPDATED=""      # 更新の応答を受け取った番号
 LABEL_SENT=""   # ラベルの作成の応答を受け取った
+RECHECK=""      # 直前の確認の単体取得で、一覧と違っていた番号（一覧が古い。以後は単体取得する）
+DONE=""         # 単体取得で管理対象でない（close 済みなど）と確かめ、ラベルの一覧にも無い番号。一覧に戻るまで取得しない
 REFUSED=""      # 断られた書き込み（<操作>/<番号>）。後回しにする
 DID_CLOSE=""    # 緑の close を送り、断られなかった（result に使う）
 DID_UPDATE=""   # 更新を送り、断られなかった（result に使う）
@@ -224,6 +259,7 @@ saw_label() { # 番号
 lookup_created() {
   local page length oldest found number
   for ((page = 1; page <= LOOKUP_PAGES; page++)); do
+    spend 1
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
       -F per_page=100 -F "page=${page}" --jq "${LOOKUP_JQ}" || return 1
     IFS=$'\t' read -r length oldest found <<< "${OUT}"
@@ -247,44 +283,108 @@ lookup_created() {
   return 1
 }
 
-# 観測: run・管理対象の Issue・この起動の起票・（起票が要るとき）ラベルを取り直し、STATE にまとめる。
-# 一覧は反映が遅れうるので、Issue の状態は 1 件ずつの取得で決め、この起動で見た番号も調べる。確かめられなければ 1
+# 観測: run・管理対象の Issue・この起動の起票・（起票が要るとき）ラベルを取り直す。確かめられなければ 1。
+# 管理対象の open な Issue はラベルの一覧（全ページ）から読む。一覧は反映が遅れうるので、次の番号だけは単体取得で確かめる:
+# 残す Issue（最小の番号）、応答を受け取った close・更新の対象で一覧に残っているもの、この起動で見た・起票した番号で一覧に
+# 無いもの（ただし単体取得で管理対象でないと確かめ、一覧にも無いままの番号は取得しない）
 observe() {
-  local number
-  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE=""
+  local number kind marks entry
+  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE="" FRESH=""
   resolve_latest || return 1
   # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
-  if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then
-    STATE="${SNAPSHOT}|pending"
-    return 0
-  fi
+  if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then return 0; fi
   case "${CREATE}" in
     refused | unknown) lookup_created || return 1 ;;
   esac
-  gh_try api -X GET --paginate "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -F per_page=100 \
-    --jq "${LIST_OWN_JQ}" || return 1
-  for number in ${OUT}; do
-    if ! is_number "${number}"; then
-      echo "main-red-issue: Issue の番号を読めない"
-      return 1
-    fi
-    saw_label "${number}"
-  done
+  read_list || return 1
   for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
-    inspect "${number}" || return 1
+    if has "${LISTED}" "${number}"; then
+      entry=$(tr ' ' '\n' <<< "${LISTED_INFO}" | grep "^${number}/") || return 1
+      kind=${entry#*/}
+      marks=${kind#*/} kind=${kind%%/*}
+      # 応答を受け取った close と、まだ失敗に見えない更新の対象と、直前の確認で一覧と違った番号は、一覧が古いかもしれないので
+      # 取り直す
+      if has "${CLOSED} ${RECHECK}" "${number}" || { has "${UPDATED}" "${number}" && [ "${kind}" != failure ]; }; then
+        fetch_kind "${number}" || return 1
+        kind=${FOUND} marks=${FOUND_BY}
+      fi
+    elif has "${DONE}" "${number}"; then
+      continue
+    else
+      fetch_kind "${number}" || return 1
+      kind=${FOUND} marks=${FOUND_BY}
+      if [ "${kind}" = other ]; then DONE="${DONE} ${number}"; fi
+    fi
+    classify "${number}" "${kind}" "${marks}"
+  done
+  # 残す Issue は単体取得で確かめる（一覧から読んだものなら取り直し、管理対象でなくなっていれば次の番号を確かめる）
+  while [ -n "${KEEP}" ] && ! has "${FRESH}" "${KEEP}"; do
+    fetch_kind "${KEEP}" || return 1
+    reclassify "${KEEP}" "${FOUND}" "${FOUND_BY}"
   done
   if [ -z "${OWN}" ] && [ "${RUN_STATUS}" = completed ] && [ "${RUN_CONCLUSION}" != success ]; then
     observe_label || return 1
   fi
-  STATE="${SNAPSHOT}|${KINDS}|${MARKS}|${LABEL_STATE}"
+}
+
+# ラベルの一覧を全ページ読み、管理対象の open な番号を LISTED に、「番号/種別/目印」を LISTED_INFO に入れる
+read_list() {
+  local page length number kind marks
+  LISTED="" LISTED_INFO=""
+  for ((page = 1; ; page++)); do
+    spend 1
+    gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -F per_page=100 -F "page=${page}" \
+      --jq "${LIST_OWN_JQ}" || return 1
+    length=${OUT%%$'\n'*}
+    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
+      echo "main-red-issue: Issue の一覧を読めない"
+      return 1
+    fi
+    while IFS=$'\t' read -r number kind marks; do
+      [ -n "${number}" ] || continue
+      if ! is_number "${number}" || ! known_kind "${kind}" || ! [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]]; then
+        echo "main-red-issue: Issue の番号を読めない"
+        return 1
+      fi
+      LISTED="${LISTED} ${number}" LISTED_INFO="${LISTED_INFO} ${number}/${kind}/${marks}"
+      saw_label "${number}"
+      # 一覧に戻った番号は、また単体取得の対象にする
+      DONE=" ${DONE} " && DONE=${DONE// ${number} / } && DONE=${DONE% }
+    done <<< "$(sed 1d <<< "${OUT}")"
+    [ "${length}" -ge 100 ] || break
+  done
+}
+
+# 種別の分類: managed（管理対象）/ unlabeled / other
+class_of() { # 種別
+  case "$1" in
+    failure | unverified | none) echo managed ;;
+    *) echo "$1" ;;
+  esac
+}
+judged_class() { # 番号。判定に使った観測での分類
+  local entry
+  for entry in ${KINDS}; do
+    if [ "${entry%%/*}" = "$1" ]; then
+      class_of "${entry#*/}"
+      return
+    fi
+  done
+  echo none-seen
+}
+
+known_kind() {
+  case "$1" in failure | unverified | none) return 0 ;; esac
+  return 1
 }
 
 # Issue を 1 件取り直し、種別を FOUND に、起票元の目印を FOUND_BY（「<run の ID>-<試行>」をカンマで並べたもの）に入れる。
 # 種別は failure / unverified / none（管理対象。none は種別の目印が無い）、unlabeled（open で、この起動の目印はあるが
-# ラベルが無い）、other（それ以外）、空（読めない）
+# ラベルが無い）、other（それ以外）、空（読めない）。取得した番号は FRESH に入れる
 fetch_kind() { # 番号
   export ISSUE=$1
-  if gh_try api "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
+  spend 1
+  if gh_status "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
     IFS=$'\t' read -r FOUND FOUND_BY <<< "${OUT}"
   elif [ "${STATUS}" = "HTTP 410" ]; then
     FOUND=other FOUND_BY="" # 削除済み
@@ -303,25 +403,42 @@ fetch_kind() { # 番号
       return 1
       ;;
   esac
+  has "${FRESH}" "$1" || FRESH="${FRESH} $1"
 }
 
-inspect() { # 番号
-  fetch_kind "$1" || return 1
-  case "${FOUND}" in
+# 観測した 1 件を、管理対象（OWN と、最小の番号の KEEP）・ラベルの付かなかったこの起動の起票（ORPHAN）・KINDS / MARKS に入れる
+classify() { # 番号 種別 目印
+  case "$2" in
     failure | unverified | none)
       OWN="${OWN} $1"
-      if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=${FOUND} KEEP_BY=${FOUND_BY}; fi
+      if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=$2 KEEP_BY=$3; fi
       ;;
     unlabeled)
       # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票
       if ! has "${SEEN}" "$1"; then ORPHAN=$1; fi
       ;;
   esac
-  KINDS="${KINDS} $1/${FOUND}" MARKS="${MARKS} $1=${FOUND_BY}"
+  KINDS="${KINDS} $1/$2" MARKS="${MARKS} $1=$3"
+}
+
+# 単体取得で確かめた KEEP の種別で、OWN・KEEP・KINDS・MARKS を作り直す
+reclassify() { # 番号 種別 目印
+  local entry number kinds=${KINDS} all=${MARKS} marks
+  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN=""
+  for entry in ${kinds}; do
+    number=${entry%%/*}
+    if [ "${number}" = "$1" ]; then
+      classify "$1" "$2" "$3"
+    else
+      marks=$(tr ' ' '\n' <<< "${all}" | sed -n "s/^${number}=//p")
+      classify "${number}" "${entry#*/}" "${marks}"
+    fi
+  done
 }
 
 observe_label() {
-  if gh_try api "${LABEL_PATH}" --jq .name; then
+  spend 1
+  if gh_status "${LABEL_PATH}" --jq .name; then
     LABEL_STATE=exists
   elif [ "${STATUS}" = "HTTP 404" ]; then
     LABEL_STATE=missing
@@ -401,36 +518,51 @@ changed() {
   echo "main-red-issue: 判定した後に状態が変わった"
 }
 
-# 書き込みの唯一の入口。直前に観測し直し、判定したときの状態（run・管理対象の Issue の集合・残す Issue・ラベル）と
-# 同じときだけ書き込む。観測には時間がかかるので、最後に run と、残す Issue・対象の Issue をもう一度確かめる。結果は WRITE に入れる:
-# none（書き込んでいない）/ ok / refused（HTTP 4xx。サーバーが断った）/ unknown（それ以外。成否が分からない）
+# 書き込みの唯一の入口。判定に使った観測の直後に、run・ラベルの一覧（管理対象の番号・種別・目印）・（ラベルの作成と起票では）
+# ラベル・残す Issue・対象の Issue を取り直し、判定したときと同じときだけ書き込む。結果は WRITE に入れる:
+# none（書き込んでいない）/ ok / refused（状態行が 4xx。408 を除く。サーバーが断った）/ unknown（それ以外。成否が分からない）
 gh_write() { # メソッド、以降は gh api の引数
-  local judged=${STATE} snapshot number
+  local snapshot=${SNAPSHOT} listed=${LISTED_INFO} label=${LABEL_STATE} number
   WRITE=none
-  observe || return 1
-  if [ "${STATE}" != "${judged}" ]; then
-    changed
-    return 1
-  fi
-  snapshot=${SNAPSHOT}
   resolve_latest || return 1
   if [ "${SNAPSHOT}" != "${snapshot}" ]; then
     changed
     return 1
   fi
+  read_list || return 1
+  if [ "${LISTED_INFO}" != "${listed}" ]; then
+    changed
+    return 1
+  fi
+  if [ -z "${TARGET}" ]; then
+    observe_label || return 1
+    if [ "${LABEL_STATE}" != "${label}" ]; then
+      changed
+      return 1
+    fi
+  fi
   if [ -n "${TARGET}" ]; then
+    # 残す Issue は種別と目印まで（更新に使う）、それ以外の対象は管理対象かどうか（ラベルの付かなかった起票かどうか）を比べる。
+    # 対象の種別は一覧から読んだもので古いことがあり、close には使わないので比べない
     for number in $(printf '%s\n' "${KEEP}" "${TARGET}" | uniq); do
       fetch_kind "${number}" || return 1
-      if ! has "${KINDS}" "${number}/${FOUND}" || ! has "${MARKS}" "${number}=${FOUND_BY}"; then
-        changed
-        return 1
+      if [ "${number}" = "${KEEP}" ]; then
+        has "${KINDS}" "${number}/${FOUND}" && has "${MARKS}" "${number}=${FOUND_BY}" && continue
+      elif [ "$(judged_class "${number}")" = "$(class_of "${FOUND}")" ]; then
+        continue
+      else
+        # 一覧が古かった番号は、この後の観測で単体取得する
+        has "${RECHECK}" "${number}" || RECHECK="${RECHECK} ${number}"
       fi
+      changed
+      return 1
     done
   fi
+  spend 1
   WRITE=unknown
   WRITES=$((WRITES + 1))
   echo "main-red-issue: ${ACTION} ${TARGET}"
-  if gh_try api -X "$@"; then
+  if gh_status -X "$@"; then
     WRITE=ok
     return 0
   fi
@@ -538,6 +670,7 @@ act() {
 # 書き込みが上限に達した後も観測と判定は行い、書き込みが要るときだけ失敗する
 waits="5 10 20"
 while true; do
+  OBSERVED_FROM=${CALLS}
   if observe; then
     judge
     case "${ACTION}" in
@@ -546,6 +679,11 @@ while true; do
       "wait") ;;
       *)
         [ "${WRITES}" -lt "${MAX_WRITES}" ] || die "書き込みが 1 回の起動の上限（${MAX_WRITES} 回）に達した"
+        # 書き込みは、直前の確認と書き込み（観測の回数 + 3 回以下）と、それを確かめる次の観測（観測の回数）の分が
+        # 予算に残っているときだけ行う
+        if [ $((CALLS + 2 * (CALLS - OBSERVED_FROM) + 3)) -gt "${API_BUDGET}" ]; then
+          die "API の呼び出しの予算（${API_BUDGET} 回）が、次の書き込みとその確認に足りない"
+        fi
         if act; then continue; fi
         ;;
     esac

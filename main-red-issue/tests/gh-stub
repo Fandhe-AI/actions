@@ -9,7 +9,9 @@
 #   list.json / creator.json / get-<番号>.json
 #                    反映の遅れ。あれば、ラベルの一覧・作成者の一覧・単体取得が issues.json の代わりに使う
 #                    （空の get-<番号>.json は 404）
-#   fail/<操作>      1 行ずつ消費する。空でない行があればその文を標準エラーに出して失敗する（pass は成功、
+#   fail/<操作>      1 行ずつ消費する。空でない行があればその文を標準エラーに出して失敗する。応答の状態は、行が @NNN で
+#                    始まればその NNN、そうでなければ 1 行目の末尾の (HTTP NNN)、どちらも無ければ状態行なし（接続の失敗）。
+#                    --include のときは状態行を本文より前に出す（本文と標準エラーには行の文をそのまま出す）。pass は成功、
 #                    lost は書き込みだけ行って応答を失う（lost403 は断られたように見える）、garbled は起票して読めない応答を返す、
 #                    ignored は何も変えずに今の状態を返す）
 #   ignore-filter    あれば Issue の一覧が絞り込みを無視する
@@ -137,12 +139,36 @@ allowed() { # 操作名
   esac
 }
 
-LOST=0 IGNORED=0 GARBLED=0
-refused_line() { # line の 1 行目の最後の HTTP ステータスが 4xx（408 を除く）か
-  local first=${line%%'\n'*}
-  first=${first##*HTTP }
-  case "${first:0:3}" in 408) return 1 ;; 4[0-9][0-9]) return 0 ;; esac
+LOST=0 IGNORED=0 GARBLED=0 INCLUDE=0
+# 注入した失敗の行の、本当の応答の状態（無ければ空）と、表に出す文
+line_code() { # 行
+  local re='^@([0-9][0-9][0-9]) (.*)$' first re2='\(HTTP ([0-9][0-9][0-9])\)$'
+  CODE="" TEXT=$1
+  if [[ "$1" =~ ${re} ]]; then
+    CODE=${BASH_REMATCH[1]} TEXT=${BASH_REMATCH[2]}
+    return
+  fi
+  first=${1%%'\n'*}
+  if [[ "${first}" =~ ${re2} ]]; then CODE=${BASH_REMATCH[1]}; fi
+}
+refused_line() { # 断られた（状態が 4xx。408 を除く）か
+  line_code "${line}"
+  case "${CODE}" in 408) return 1 ;; 4[0-9][0-9]) return 0 ;; esac
   return 1
+}
+# --include のときの状態行とヘッダ。ヘッダには状態に見える値を混ぜる（状態は 1 行目からだけ取ること）
+status_line() { # 状態
+  [ "${INCLUDE}" = 1 ] || return 0
+  printf 'HTTP/2.0 %s X\nContent-Type: application/json; charset=utf-8\r\nX-Decoy: HTTP/2.0 403 Forbidden\r\n\r\n' "$1"
+}
+# 失敗の応答: 状態があれば状態行と本文（実物の gh api は失敗時に本文を標準出力に出す）、標準エラーに文
+fail_out() { # 状態（空なら接続の失敗） 文
+  if [ -n "$1" ]; then
+    status_line "$1"
+    jq -nc --arg m "$2" '{message: $m}'
+  fi
+  printf '%b\n' "$2" >&2
+  exit 1
 }
 before() { # 操作名。記録し、競合と失敗を再現する
   local line hook
@@ -173,26 +199,23 @@ before() { # 操作名。記録し、競合と失敗を再現する
       [ -z "${INST:-}" ] || echo "$1" >> "${STUB}/fails.${INST}"
       # 断られた起票（4xx）だけは、もう一度試してよい
       if [ "$1" = issue-create ] && ! refused_line; then echo x > "${STUB}/create-tried${SFX}"; fi
-      # 実物の gh api は失敗時に応答の本文を標準出力に出す
-      echo '{"message":"x","status":"500"}'
-      printf '%b\n' "${line}" >&2
-      exit 1
+      line_code "${line}"
+      fail_out "${CODE}" "${TEXT}"
     fi
   fi
 }
-lose() { # 応答を失う
-  if [ "${LOST}" != 0 ]; then
-    echo "gh: x (HTTP ${LOST})" >&2
-    exit 1
-  fi
+lose() { # 書き込みは行い、応答を失う（状態は 502 か 403）
+  [ "${LOST}" = 0 ] || fail_out "${LOST}" "gh: x (HTTP ${LOST})"
 }
 answered() { # 応答を返す書き込みを記録する
   echo "$1 ${n:-}" >> "${STUB}/answered${SFX}"
 }
 missing() {
-  echo '{"message":"Not Found","status":"404"}'
-  echo "gh: Not Found (HTTP 404)" >&2
-  exit 1
+  fail_out 404 "gh: Not Found (HTTP 404)"
+}
+# 状態の要る呼び出し（単体取得・ラベル・書き込み）は --include、それ以外は付けない
+need_include() { # 1 / 0
+  [ "${INCLUDE}" = "$1" ] || unexpected "--include=${INCLUDE} ${method} ${path}"
 }
 save_issues() { cat "${STUB}/issues.tmp" > "${STUB}/issues.json"; }
 source_of() { if [ -e "${STUB}/$1" ]; then echo "${STUB}/$1"; else echo "${STUB}/issues.json"; fi; }
@@ -215,6 +238,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     -X) method=$2; shift 2 ;;
     --paginate) paginate=1; shift ;;
+    --include) INCLUDE=1; shift ;;
     --jq) jq_expr=$2; shift 2 ;;
     -f | -F)
       case "$2" in
@@ -243,6 +267,7 @@ done
 
 case "${method} ${path}" in
   "GET repos/o/r/actions/runs/"*)
+    need_include 0
     before run-get
     snap "${STUB}/run-${path##*/}.json" run
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
@@ -251,63 +276,62 @@ case "${method} ${path}" in
     if [ -n "${creator}" ]; then
       [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] &&
         [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
+      need_include 0
       before lookup
       # 作成時刻の無い Issue は古いものとする。新しい順（同じ時刻なら番号の大きい順）の page ページ目
       jq -r --argjson p "${page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
         | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
       exit
     fi
-    [ "${state}" = open ] && [ "${labels}" = "main-red:${WORKFLOW_ID}" ] && [ "${per_page}" = 100 ] || unexpected "issues state=${state} labels=${labels}"
-    page=0 all=""
+    [ "${state}/${labels}/${per_page}/${paginate}" = "open/main-red:${WORKFLOW_ID}/100/0" ] && [[ "${page}" =~ ^[1-9][0-9]*$ ]] ||
+      unexpected "issues state=${state} labels=${labels} page=${page}"
+    need_include 0
+    all=""
     [ ! -e "${STUB}/ignore-filter" ] || all=yes
-    while :; do
-      before issues-page
-      [ "${page}" != 0 ] || snap "$(source_of list.json)" list
-      jq --arg l "${labels}" --argjson p "${page}" --argjson n "${per_page}" \
-        --arg all "${all}" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
-         | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "$(source_of list.json)" > "${STUB}/page.json"
-      jq -r "${jq_expr}" "${STUB}/page.json"
-      [ "$(jq length "${STUB}/page.json")" = "${per_page}" ] && [ "${paginate}" = 1 ] || break
-      page=$((page + 1))
-    done
+    before issues-page
+    [ "${page}" != 1 ] || snap "$(source_of list.json)" list
+    jq --arg l "${labels}" --argjson p "$((page - 1))" --argjson n "${per_page}" \
+      --arg all "${all}" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
+       | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "$(source_of list.json)" > "${STUB}/page.json"
+    jq -r "${jq_expr}" "${STUB}/page.json"
     ;;
   "GET repos/o/r/issues/"*)
     n=${path##*/}
     [ "${ISSUE:-}" = "${n}" ] || unexpected "ISSUE=${ISSUE:-}"
+    need_include 1
     before issue-get
     snap "${STUB}/issues.json" "issue.${n}"
     if [ -e "${STUB}/get-${n}.json" ]; then
       [ -s "${STUB}/get-${n}.json" ] || missing
-      jq -r "${jq_expr}" "${STUB}/get-${n}.json"
-      exit
+      found=$(jq -r "${jq_expr}" "${STUB}/get-${n}.json")
+    else
+      found=$(jq -r --argjson n "${n}" "[.[] | select(.number == \$n)][0] | if . == null then \"MISSING\" else (${jq_expr}) end" "${STUB}/issues.json")
+      [ "${found}" != MISSING ] || missing
     fi
-    found=$(jq -r --argjson n "${n}" "[.[] | select(.number == \$n)][0] | if . == null then \"MISSING\" else (${jq_expr}) end" "${STUB}/issues.json")
-    [ "${found}" != MISSING ] || missing
+    status_line 200
     echo "${found}"
     ;;
   "GET repos/o/r/labels/main-red%3A"*)
+    need_include 1
     before label-get
-    if ! grep -qixF "main-red:${path##*%3A}" "${STUB}/labels"; then
-      echo '{"message":"Not Found","status":"404"}'
-      echo "gh: Not Found (HTTP 404)" >&2
-      exit 1
-    fi
+    grep -qixF "main-red:${path##*%3A}" "${STUB}/labels" || missing
+    status_line 200
     jq -nr --arg n "main-red:${path##*%3A}" "{name: \$n} | ${jq_expr}"
     ;;
   "POST repos/o/r/labels")
+    need_include 1
     before label-create
     [ "${#name}" -le 50 ] && [ "${color}" = B60205 ] && [ "${description}" = "CI の赤の通知（main-red-issue が管理）" ] ||
       unexpected "label ${name} ${color} ${description}"
-    if grep -qixF "${name}" "${STUB}/labels"; then
-      echo "gh: Validation Failed (HTTP 422)" >&2
-      exit 1
-    fi
+    grep -qixF "${name}" "${STUB}/labels" && fail_out 422 "gh: Validation Failed (HTTP 422)"
     echo "${name}" >> "${STUB}/labels"
     lose
     answered label-create
+    status_line 201
     jq -nr --arg n "${name}" "{name: \$n} | ${jq_expr}"
     ;;
   "POST repos/o/r/issues")
+    need_include 1
     before issue-create
     echo x > "${STUB}/create-tried${SFX}"
     # 実物と同じく、既にあるラベルの綴り（大文字小文字）で付ける。無いラベルは作る
@@ -321,11 +345,13 @@ case "${method} ${path}" in
     save_issues
     lose
     answered issue-create
+    status_line 201
     if [ "${GARBLED}" = 1 ]; then echo "???"; exit; fi
     jq -r "last | ${jq_expr}" "${STUB}/issues.json"
     ;;
   "PATCH repos/o/r/issues/"*)
     n=${path##*/}
+    need_include 1
     if [ -n "${title}${body}" ]; then
       before issue-update
       [ -n "${title}" ] && [ -n "${body}" ] && [ -z "${state}${reason}${label_arr}" ] || unexpected "update state=${state}"
@@ -342,6 +368,7 @@ case "${method} ${path}" in
     fi
     lose
     if [ -n "${title}${body}" ]; then answered issue-update; else answered issue-close; fi
+    status_line 200
     jq -r --argjson n "${n}" ".[] | select(.number == \$n) | ${jq_expr}" "${STUB}/issues.json"
     ;;
   *) unexpected "${method} ${path}" ;;

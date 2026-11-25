@@ -4,10 +4,11 @@
 #
 # 書き込み: label（ラベル作成）/ create（起票）/ update（更新）/ close（緑の close）/ dup（重複の close）/
 #           orphan（ラベルの付かなかった起票の close）
-# 時点:     before（判定の後、直前の観測の前に変わる → 書き込まない）/ late（直前の観測の後、最後の確認の前に変わる → 書き込まない）/
-#           during（最後の確認の後、書き込みと同時に変わる → 次の周で直す）
+# 時点:     before（判定の後、直前の確認の run の一覧の前に変わる → 書き込まない）/ late（直前の確認の run の一覧の後、run と
+#           Issue の取得の前に変わる → 書き込まない）/ during（直前の確認の後、書き込みと同時に変わる → 次の周で直す）
 # 結果:     ok / refused（HTTP 403。断られた）/ lost（行われたが応答が無い）/ gone（行われず応答も無い）
 # （push と rerun は run と同じ経路なので、during の結果は ok と gone だけ）
+# （late の run と push は、確認の run の一覧を読んだ後に新しい run ができる型で、確認と書き込みの間の競合と同じなので除く）
 # 状態変化: none / run（赤は新しい緑、緑は新しい赤）/ push（新しい run が未完了）/ rerun（同じ run の再実行）/
 #           t-closed・t-unlabel・t-unmark・t-unkind・t-label（対象の Issue。unmark は目印、unkind は種別の目印だけを外す）/
 #           k-closed・k-unlabel・k-unmark・k-unkind（残す Issue）/
@@ -43,11 +44,11 @@ matrix_cell() { # 書き込み 時点 結果 状態変化 終了コード result
     update) new completed failure; labeled; issue 2 "$unv"; op=issue-update; other=1 ;;
     close) new completed success; labeled; issue 1; op=issue-close; other=2 ;;
     dup) new completed failure; labeled; issue 2; issue 3; op=issue-close; other=1 ;;
-    orphan) new completed failure; labeled; : > "$STUB/drop-label"; op=issue-close; guard=5 ;;
+    orphan) new completed failure; labeled; : > "$STUB/drop-label"; op=issue-close; guard=4 ;;
   esac
   case $2 in
     before) matrix_change run-list "$guard" "$1" "$4" "$other" ;;
-    late) matrix_change run-list "$((guard + 1))" "$1" "$4" "$other" ;;
+    late) matrix_change run-get "$guard" "$1" "$4" "$other" ;;
     during) matrix_change "$op" "$nth" "$1" "$4" "$other" ;;
   esac
   case $3 in
@@ -67,13 +68,11 @@ label during refused none 0 opened label-create label-create issue-create
 label during lost none 0 opened label-create issue-create
 label during gone none 0 opened label-create label-create issue-create
 label before ok run 0 nothing-to-close
-label late ok run 0 nothing-to-close
 label during ok run 0 nothing-to-close label-create
 label during refused run 0 nothing-to-close label-create
 label during lost run 0 nothing-to-close label-create
 label during gone run 0 nothing-to-close label-create
 label before ok push 0 pending
-label late ok push 0 pending
 label during ok push 0 pending label-create
 label during gone push 0 pending label-create
 label before ok rerun 0 nothing-to-close
@@ -95,13 +94,11 @@ create during refused none 0 opened issue-create issue-create
 create during lost none 0 opened issue-create
 create during gone none 1 - issue-create
 create before ok run 0 nothing-to-close
-create late ok run 0 nothing-to-close
 create during ok run 0 closed issue-create issue-close
 create during refused run 0 nothing-to-close issue-create
 create during lost run 0 closed issue-create issue-close
 create during gone run 1 - issue-create
 create before ok push 0 pending
-create late ok push 0 pending
 create during ok push 0 pending issue-create
 create during gone push 1 - issue-create
 create before ok rerun 0 nothing-to-close
@@ -123,13 +120,11 @@ update during refused none 0 updated issue-update issue-update
 update during lost none 0 updated issue-update
 update during gone none 0 updated issue-update issue-update
 update before ok run 0 closed issue-close
-update late ok run 0 closed issue-close
 update during ok run 0 closed issue-update issue-close
 update during refused run 0 closed issue-update issue-close
 update during lost run 0 closed issue-update issue-close
 update during gone run 0 closed issue-update issue-close
 update before ok push 0 pending
-update late ok push 0 pending
 update during ok push 0 pending issue-update
 update during gone push 0 pending issue-update
 update before ok rerun 0 closed issue-close
@@ -164,13 +159,11 @@ close during refused none 0 closed issue-close issue-close
 close during lost none 0 closed issue-close
 close during gone none 0 closed issue-close issue-close
 close before ok run 0 already-open
-close late ok run 0 already-open
 close during ok run 0 opened issue-close issue-create
 close during refused run 0 already-open issue-close
 close during lost run 0 opened issue-close issue-create
 close during gone run 0 already-open issue-close
 close before ok push 0 pending
-close late ok push 0 pending
 close during ok push 0 pending issue-close
 close during gone push 0 pending issue-close
 close before ok rerun 0 already-open
@@ -205,13 +198,11 @@ dup during refused none 0 already-open issue-close issue-close
 dup during lost none 0 already-open issue-close
 dup during gone none 0 already-open issue-close issue-close
 dup before ok run 0 closed issue-close issue-close
-dup late ok run 0 closed issue-close issue-close
 dup during ok run 0 closed issue-close issue-close
 dup during refused run 0 closed issue-close issue-close issue-close
 dup during lost run 0 closed issue-close issue-close
 dup during gone run 0 closed issue-close issue-close issue-close
 dup before ok push 0 pending
-dup late ok push 0 pending
 dup during ok push 0 pending issue-close
 dup during gone push 0 pending issue-close
 dup before ok rerun 0 closed issue-close issue-close
@@ -264,13 +255,11 @@ orphan during refused none 1 - issue-create issue-close issue-close
 orphan during lost none 1 - issue-create issue-close
 orphan during gone none 1 - issue-create issue-close issue-close
 orphan before ok run 0 nothing-to-close issue-create issue-close
-orphan late ok run 0 nothing-to-close issue-create issue-close
 orphan during ok run 0 nothing-to-close issue-create issue-close
 orphan during refused run 0 nothing-to-close issue-create issue-close issue-close
 orphan during lost run 0 nothing-to-close issue-create issue-close
 orphan during gone run 0 nothing-to-close issue-create issue-close issue-close
 orphan before ok push 0 pending issue-create issue-close
-orphan late ok push 0 pending issue-create issue-close
 orphan during ok push 0 pending issue-create issue-close
 orphan during gone push 0 pending issue-create issue-close issue-close
 orphan before ok rerun 0 nothing-to-close issue-create issue-close
