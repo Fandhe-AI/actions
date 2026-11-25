@@ -206,6 +206,18 @@ LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.loc
 changed b/src/lib.rs; full "cargo: [patch] がある" dependency-override
 changed z/src/lib.rs; full "cargo: [patch] がある（無関係な変更）" dependency-override
 changed vendor/reg/src/lib.rs; full "cargo: [patch] の先の変更" dependency-override
+# 見出しのキーを \x エスケープで書いた差し替え（TOML 1.1。cargo 1.100 は差し替えとして受理する。読めない版は metadata-failed）
+workspace '"a", "b", "z"' "$(printf 'exclude = ["vendor"]\n["pa\\x74ch"."file://%s"]\nreg = { path = "vendor/reg" }' "$UP")"
+krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
+krate b b; krate z z
+krate vendor/reg reg "$(dep dependencies b ../../b)"
+if LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1); then
+  changed b/src/lib.rs; full "cargo: \\x エスケープの [patch]" dependency-override
+  LOG=$(CARGO_NET_OFFLINE=false cargo metadata --format-version 1 2> /dev/null | jq -r '.packages[] | select(.name == "reg") | .source // "path"')
+  if [ "$LOG" = path ]; then ok; else ng "cargo: \\x エスケープの [patch] を cargo が差し替えとして扱っていない: $LOG"; fi
+else
+  changed b/src/lib.rs; full "cargo: \\x エスケープの [patch]（読めない版）" metadata-failed; ok
+fi
 # 差し替えを足した後に Cargo.lock を更新していない（古い Cargo.lock は差し替え先を経由する辺を持たない）
 workspace '"a", "b", "z"' 'exclude = ["vendor"]'
 krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"

@@ -500,6 +500,18 @@ for line in '[patch.crates-io]' '[patch."https://example.invalid/x"]' '[ patch .
   '  [patch.x]' $'\t[patch.x]' '["\u0070atch".x]' '["\U00000070atch".x]' '[patch]' 'paths = ["x"]'; do
   override_case "Cargo.toml: $line" dependency-override Cargo.toml "$line"
 done
+# TOML の表記の揺れで差し替えのキーを隠せない（cargo 1.100 が差し替えとして受理するもの）。キーの位置の
+# バックスラッシュは種類を問わず差し替えとみなす（エスケープ \x・\u・\U、見出しの後ろの要素、差し替えでないキーも）
+for line in '["pa\x74ch"."file:///x"]' '["\x70atch".x]' '"pa\x74ch".x.reg = { path = "x" }' $'["\x5cu0070atch".x]' '["\U00000070atch".x]' \
+  "['patch'.'file:///x']" $'[ patch\t.\t"x" ]' $'\t[patch."x"]' $'[patch."x"]\r' $'"pa\\x74ch".x.reg = {}\r' 'patch = {' \
+  '  "pa\x74ch" = { x = {} }' '[patch."file:\x2f\x2fx"]' '["a"."b\x"]' '"a\x" = 1' '# a \ comment' $'  continued \x5c' \
+  $'[target."cfg(windows)".x\x5cu0079]'; do
+  override_case "表記の揺れ: $(printf %q "$line")" dependency-override Cargo.toml "$line"
+done
+# 値の中のバックスラッシュは見ない（キーの位置でない）。cargo が受理しない、または差し替えにならない表記も対照に置く
+for line in 'x = "a\\b"' 'rustflags = ["-C", "link-arg=/x\\y"]' 'x = { "a\x" = 1 }' '"раtch".x = 1' '[workspace.metadata]'; do
+  override_case "表記の揺れ（対照）: $(printf %q "$line")" scoped Cargo.toml "$line"
+done
 override_case "Cargo.toml: BOM" dependency-override Cargo.toml $'\xef\xbb\xbf[workspace]'
 for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "patch tool"' '[workspace.metadata.patch]' \
   'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]'; do

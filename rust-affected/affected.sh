@@ -54,7 +54,7 @@
 #     古い Cargo.lock で外のパッケージを経由する辺を読み落としても範囲は狭くならない。registry と git のパッケージが member
 #     に依存できるのは差し替え（[patch]・[replace]・paths）を通したときだけなので、workspace のルートの Cargo.toml、
 #     追跡している .cargo/config(.toml)、リポジトリの祖先と CARGO_HOME の設定にそれらが書かれていれば（キーの位置で
-#     判定する。エスケープ・BOM・include を含む設定も）dependency-override で全体実行にする。cargo test には --locked を
+#     判定する。キーの位置のバックスラッシュ・BOM・include を含む設定も）dependency-override で全体実行にする。cargo test には --locked を
 #     付ける（古い Cargo.lock はテストのときに失敗として現れる）
 #   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
 #     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）。cargo の設定の resolver.lockfile-path で別の
@@ -102,8 +102,10 @@ readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
 # 判定に使えるパス（changed-paths の許可と同じ文字）と、後段に 1 行 1 件で渡せる名前（ASCII の表示できる文字）
 readonly SAFE_PATH_RE='^[A-Za-z0-9._/+@ -]+$'
 readonly PRINTABLE_RE='^[ -~]+$'
-# 依存の差し替え（[patch]・[replace]・paths）と、それを隠しうる書き方（キーのエスケープ・BOM・設定の include）
-readonly OVERRIDE_RE='^[[:space:]]*(\[\[?[[:space:]]*["'"'"']?(patch|replace)["'"'"']?[[:space:]]*([].]|$)|["'"'"']?(patch|replace|paths|include)["'"'"']?[[:space:]]*[.=])|\\[uU]|'$'\xef\xbb\xbf'
+# 依存の差し替え（[patch]・[replace]・paths）と、設定の include。TOML はキーをエスケープ（\x・\u・\U）で書けるので、
+# エスケープの種類は並べず、キーの位置（テーブルの見出しの行と、最初の `=` より前）にバックスラッシュが 1 つでもあれば
+# 差し替えとみなす（誤検出は全体実行に倒れるだけ）。リテラル文字列のキー・ドットの前後の空白・BOM も含める
+readonly OVERRIDE_RE='^[[:space:]]*(\[\[?[[:space:]]*["'"'"']?(patch|replace)["'"'"']?[[:space:]]*([].]|$)|["'"'"']?(patch|replace|paths|include)["'"'"']?[[:space:]]*[.=])|^[^=]*\\|^[[:space:]]*\[.*\\|'$'\xef\xbb\xbf'
 
 work_dir=""
 emitted=0
