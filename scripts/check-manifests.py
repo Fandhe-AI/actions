@@ -41,6 +41,10 @@ REF_RE = re.compile(r"(?ai:Fandhe-AI/actions)(?:/(?P<path>[^@\s]+))?@latest")
 SELF_REF_RE = re.compile(r"\s*(?ai:Fandhe-AI/actions(?:/.*)?@latest)\s*", re.DOTALL)
 # alias の展開などで外部ツールが終わらない入力は、時間切れを検証失敗として扱う
 TOOL_TIMEOUT_SECONDS = 120
+# 大きな候補でメモリや一時ディスクが枯渇する前に、理由を出して失敗にする（現状は最大 104 KB、計 500 KB 未満）
+MAX_FILE_BYTES = 512 * 1024
+MAX_TOTAL_BYTES = 4 * 1024 * 1024
+MAX_FILES = 500
 # actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml と
@@ -96,6 +100,16 @@ def reject_links(root):
                 err(rel, "シンボリックリンクが、運用ディレクトリの中に閉じる相対リンクではない")
 
 
+def is_template(parts):
+    return (
+        len(parts) == 3
+        and not parts[0].startswith(".")
+        and parts[0] != "docs"
+        and parts[1] == "templates"
+        and parts[2].endswith((".yml", ".yaml"))
+    )
+
+
 def find_manifests(root):
     """action manifest と workflow を列挙する。読めないディレクトリは失敗にする。
 
@@ -106,22 +120,16 @@ def find_manifests(root):
         reldir = os.path.normpath(os.path.relpath(dirpath, root))
         dirnames[:] = sorted(d for d in dirnames if reldir != "." or d not in ROOT_SKIP_DIRS)
         for name in dirnames:
-            if name in MANIFEST_NAMES:
-                err(os.path.normpath(os.path.join(reldir, name)), "action manifest が通常のファイルではない")
+            rel = os.path.normpath(os.path.join(reldir, name))
+            if name in MANIFEST_NAMES or is_template(rel.split(os.sep)):
+                err(rel, "manifest またはテンプレートが通常のファイルではない")
         for name in sorted(filenames):
             rel = os.path.normpath(os.path.join(reldir, name))
-            parts = rel.split(os.sep)
             if reldir == WORKFLOW_DIR:  # action.yml という名前でも workflow として扱う
                 continue
             if name in MANIFEST_NAMES:
                 actions.append(rel)
-            elif (
-                len(parts) == 3
-                and not parts[0].startswith(".")
-                and parts[0] != "docs"
-                and parts[1] == "templates"
-                and name.endswith((".yml", ".yaml"))
-            ):
+            elif is_template(rel.split(os.sep)):
                 templates.append(rel)
     workflows = sorted(
         os.path.join(WORKFLOW_DIR, name)
@@ -138,7 +146,10 @@ def read_regular(path):
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("通常のファイルではない")
         with open(fd, "rb", closefd=False) as f:
-            return f.read()
+            data = f.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise OSError(f"{MAX_FILE_BYTES} バイトを超えている")
+        return data
     finally:
         os.close(fd)
 
@@ -274,6 +285,13 @@ def validate(root, actionlint, snapshot):
     actions, workflows, template_candidates = find_manifests(root)
     if not actions or not workflows:
         err(root, "検査対象の action manifest または workflow が見つからない")
+    candidates = actions + workflows + template_candidates
+    if len(candidates) > MAX_FILES:
+        err(".", f"検査対象が {MAX_FILES} 件を超えている")
+    elif sum(os.lstat(os.path.join(root, rel)).st_size for rel in candidates) > MAX_TOTAL_BYTES:
+        err(".", f"検査対象の合計が {MAX_TOTAL_BYTES} バイトを超えている")
+    if errors:
+        return
     docs = {rel: load(root, rel, snapshot) for rel in actions + workflows}
     # templates/ の workflow 以外の YAML（設定の雛形など）は検査しない
     templates = []
