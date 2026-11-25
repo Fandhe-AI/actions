@@ -215,7 +215,7 @@ LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1) || { echo "Cargo.loc
 printf '[patch."file://%s"]\nreg = { path = "vendor/reg" }\n' "$UP" >> Cargo.toml
 if grep -q '"b",' Cargo.lock; then ng "cargo: 古い Cargo.lock の前提が崩れた"; else ok; fi
 changed b/src/lib.rs; full "cargo: 古い Cargo.lock と [patch]" dependency-override
-LOG=$(CARGO_NET_OFFLINE=false cargo metadata --format-version 1 2> /dev/null | jq -r '.resolve.nodes[] | select(.id | test("/a#")) | .deps[].name' 2>&1)
+LOG=$(CARGO_NET_OFFLINE=false cargo metadata --format-version 1 2> /dev/null | jq -r '.resolve.nodes[] | select(.id | test("/a#|^a ")) | .deps[].name' 2>&1)
 case "$LOG" in *reg*) ok ;; *) ng "cargo: テストのときは差し替え先を経由する: $LOG" ;; esac
 # 差し替えが無く、manifest の依存が Cargo.lock に無い（古い Cargo.lock）
 workspace '"a", "b", "z"'
