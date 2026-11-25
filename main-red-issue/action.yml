@@ -1,5 +1,5 @@
 name: Main Red Issue
-description: 監視する workflow の main の最新の push run が成功以外なら Issue を起票し、成功なら close する
+description: 監視する workflow の main（既定）の最新の push run が成功以外なら Issue を起票し、成功なら close する
 
 inputs:
   workflow-id:
@@ -9,10 +9,14 @@ inputs:
     description: '監視する workflow の名前。API の値と突き合わせるだけで、Issue には API の値を正規化して使う'
     required: false
     default: ''
+  branch:
+    description: '監視するブランチ（1 つの workflow につき 1 本）'
+    required: false
+    default: 'main'
 
 outputs:
   result:
-    description: '`opened` / `already-open` / `closed` / `nothing-to-close` / `pending`（固定の語彙）'
+    description: '`opened` / `already-open` / `updated` / `closed` / `nothing-to-close` / `pending`（固定の語彙）'
     value: ${{ steps.notify.outputs.result }}
 
 runs:
@@ -26,6 +30,7 @@ runs:
         GH_REPO: ${{ github.repository }}
         WORKFLOW_ID: ${{ inputs.workflow-id }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
+        BRANCH: ${{ inputs.branch }}
         TRIGGER_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
         TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
         TRIGGER_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
