@@ -391,6 +391,10 @@ symlink_case "リポジトリの外のファイル" scoped y/LICENSE "$ROOT/outd
 symlink_case "指し先の無いもの" scoped y/gone nowhere
 symlink_case "Cargo.toml に似た名前" scoped y/Cargo.toml.bak ../a/Cargo.toml
 symlink_case "Cargo.toml で終わる名前" scoped y/xCargo.toml ../a/Cargo.toml
+# 指し先の名前が改行で終わる（末尾の改行を落とすとリポジトリのルートと同じパスになる）
+json_repo a:a: z:z:
+mkdir "$R"$'\n' && ln -s "$R"$'\n' y && git add -A -- y || exit 2
+changed z/x; full "追跡している symlink: 改行で終わる名前のリポジトリの外のディレクトリ" symlinked-path
 symlink_case "名前の似たリポジトリの外のディレクトリ" symlinked-path y/ext "$ROOT/r$((n + 1))x"
 json_repo a:a: z:z:
 ln -s "$ROOT" y; changed z/x; scoped "追跡していない symlink は見ない（信頼する環境）" "-p z" 1/2
@@ -418,6 +422,8 @@ SKIPPED=""; DIFF_LINKS=a/link; full "全差分: 通常ファイルから symlink
 DIFF_LINKS=docs/link; full "全差分: 除外された symlink の変更" special-file
 DIFF_LINKS=""; DIFF_GITLINKS=vendor/sub; full "全差分: submodule の追加" special-file
 DIFF_GITLINKS=""
+DIFF_NEWLINKS=docs/new-link; full "全差分: 除外された symlink の追加" special-file
+DIFF_NEWLINKS=""
 for p in 'a/x\y' $'a/\xe3\x81\x82' 'a/x.' 'a/x '; do
   SKIPPED=$p; full "全差分: 判定できないパス $(printf %q "$p")" unsafe-path
 done
@@ -451,7 +457,10 @@ THREE=$(git commit-tree -m three -p "$(git rev-parse "$GOOD_EXP^1")" -p "$GOOD_P
 git update-ref --no-deref HEAD "$THREE"; EXP=$THREE; full "全差分: 親が 3 つ" unverified-diff
 git update-ref --no-deref HEAD "$GOOD_EXP"; EXP=$GOOD_EXP; scoped "全差分: 戻した対照" "-p a" 1/3
 # refs/replace と grafts で基準を偽装できない
-git replace "$GOOD_PRH" "$(git rev-parse "$GOOD_EXP^1")"; scoped "全差分: refs/replace を使わない" "-p a" 1/3; git replace -d "$GOOD_PRH" > /dev/null
+# 置き換えや grafts が効くと、base が head と同じツリーになり、一覧が差分に無い（code-files-mismatch）
+GOOD_BASE=$(git rev-parse "$GOOD_EXP^1")
+git replace "$GOOD_BASE" "$OTHER"; scoped "全差分: refs/replace を使わない" "-p a" 1/3; git replace -d "$GOOD_BASE" > /dev/null
+printf '%s %s %s\n' "$GOOD_EXP" "$OTHER" "$GOOD_PRH" > .git/info/grafts; scoped "全差分: grafts を使わない" "-p a" 1/3; mv .git/info/grafts .git/info/grafts.off
 HIST=auto HIST_KEY=""
 # git diff の失敗と想定外の出力
 fake_git_diff() { # sh の本文（git diff のときだけ実行する）
@@ -481,7 +490,7 @@ override_case() { # 名前 期待（scoped か理由） 書くファイル 中�
 }
 for line in '[patch.crates-io]' '[patch."https://example.invalid/x"]' '[ patch . crates-io ]' '["patch".x]' "['patch'.x]" '[replace]' \
   '[ replace ]' '[[patch.x]]' 'patch.crates-io.x = { path = "x" }' 'patch = { crates-io = {} }' "'patch'.x = {}" '"replace" = {}' \
-  '  [patch.x]' $'\t[patch.x]' '["patch".x]' '[patch]' 'paths = ["x"]'; do
+  '  [patch.x]' $'\t[patch.x]' '["\u0070atch".x]' '["\U00000070atch".x]' '[patch]' 'paths = ["x"]'; do
   override_case "Cargo.toml: $line" dependency-override Cargo.toml "$line"
 done
 override_case "Cargo.toml: BOM" dependency-override Cargo.toml $'\xef\xbb\xbf[workspace]'
@@ -489,7 +498,7 @@ for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "
   'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]'; do
   override_case "Cargo.toml: $line" scoped Cargo.toml "$line"
 done
-for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml docs/x/.cargo/config.toml; do
+for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml .Cargo/CONFIG docs/x/.cargo/config.toml; do
   override_case "設定 $f" dependency-override "$f" 'paths = ["../x"]'
 done
 override_case "設定の include" dependency-override .cargo/config.toml 'include = "other.toml"'

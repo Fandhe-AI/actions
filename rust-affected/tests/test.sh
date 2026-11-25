@@ -41,7 +41,7 @@ new_repo() {
   git init -q "$R" || exit 2
   cd "$R" || exit 2
   MANIFEST=Cargo.toml PERCENT=100 FEAT="" TEST_PATH=$REAL_PATH
-  EVENT=pull_request HIST=auto HIST_KEY="" SKIPPED="" DIFF_LINKS="" DIFF_GITLINKS="" EXP_FORCE="" PRH_FORCE=""
+  EVENT=pull_request HIST=auto HIST_KEY="" SKIPPED="" DIFF_LINKS="" DIFF_GITLINKS="" DIFF_NEWLINKS="" EXP_FORCE="" PRH_FORCE=""
   RT=$ROOT/rt$n
   mkdir -p "$RT" || exit 2
 }
@@ -55,7 +55,7 @@ changed() {
 # 判定の基準になる履歴（テストマージコミット）を作り、EVENT_NAME・EXPECTED_SHA・PR_HEAD_SHA を渡す。
 # 作業ツリーとインデックスには触れず、HEAD だけを付け替える。差分は「一覧の各パス」と SKIPPED（skip-globs で除外された
 # 変更の代わり）の変更で、DIFF_LINKS は通常ファイルから symlink への変更（T）、DIFF_GITLINKS は submodule の追加（A）。
-# HIST=manual のテストは EXP と PRH を自分で決める。作れないパス（一覧の検証で先に止まるもの）は基準を作らない
+# DIFF_NEWLINKS は symlink の追加（A）。HIST=manual のテストは EXP と PRH を自分で決める。作れないパス（一覧の検証で先に止まるもの）は基準を作らない
 ensure_hist() {
   local key p blob_a blob_b blob_l base_tree head_tree base pr merge idx
   export EVENT_NAME=$EVENT
@@ -63,7 +63,7 @@ ensure_hist() {
     export EXPECTED_SHA=$EXP PR_HEAD_SHA=$PRH
     return 0
   fi
-  key="$R|$(if [ -f "${LIST:-}" ]; then cksum < "$LIST"; fi)|$SKIPPED|$DIFF_LINKS|$DIFF_GITLINKS"
+  key="$R|$(if [ -f "${LIST:-}" ]; then cksum < "$LIST"; fi)|$SKIPPED|$DIFF_LINKS|$DIFF_GITLINKS|$DIFF_NEWLINKS"
   if [ "$key" != "$HIST_KEY" ]; then
     HIST_KEY=$key EXP="" PRH="" HIST_N=$((HIST_N + 1))
     blob_a=$(printf a | git -C "$R" hash-object -w --stdin 2> /dev/null) &&
@@ -80,7 +80,8 @@ ensure_hist() {
         base_tree=$(GIT_INDEX_FILE=$idx git -C "$R" write-tree 2> /dev/null) && idx=$ROOT/hist-index.$HIST_N.head &&
         { while IFS= read -r p; do [ -z "$p" ] || printf '100644 %s\t%s\0' "$blob_b" "$p"; done < "$ROOT/hist-paths"
           while IFS= read -r p; do [ -z "$p" ] || printf '120000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_LINKS"
-          while IFS= read -r p; do [ -z "$p" ] || printf '160000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_GITLINKS"; } |
+          while IFS= read -r p; do [ -z "$p" ] || printf '160000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_GITLINKS"
+          while IFS= read -r p; do [ -z "$p" ] || printf '120000 %s\t%s\0' "$blob_l" "$p"; done <<< "$DIFF_NEWLINKS"; } |
         GIT_INDEX_FILE=$idx git -C "$R" update-index -z --add --index-info 2> /dev/null &&
         head_tree=$(GIT_INDEX_FILE=$idx git -C "$R" write-tree 2> /dev/null) &&
         base=$(git -C "$R" commit-tree -m base "$base_tree" 2> /dev/null) &&
