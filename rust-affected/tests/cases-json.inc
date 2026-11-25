@@ -1,0 +1,330 @@
+# shellcheck shell=bash disable=SC2016,SC2034,SC2154 # 変数と関数を test.sh と共有する。$ を含む文字列はそのまま渡す
+# 偽の cargo が返す固定の JSON で、グラフの計算・入力の検証・内部エラーを検査する（cargo を使わない）
+
+FAKE=$ROOT/fake
+mkdir -p "$FAKE" || exit 2
+printf '#!/bin/sh\ncat "$RA_TEST_JSON"\n' > "$FAKE/cargo" && chmod +x "$FAKE/cargo" || exit 2
+
+# member を「名前:dir:依存,依存」で書く。依存は「種別>名前」（n normal・b build・d dev）
+json_repo() {
+  new_repo
+  TEST_PATH=$FAKE:$REAL_PATH
+  export RA_TEST_JSON=$ROOT/meta$n.json
+  local spec name dir deps
+  mkdir -p "$R" || exit 2
+  : > Cargo.toml
+  for spec in "$@"; do
+    IFS=: read -r name dir deps <<< "$spec"
+    mkdir -p "$dir/src" && : > "$dir/Cargo.toml" && : > "$dir/src/lib.rs" || exit 2
+  done
+  printf '%s\n' "$@" | jq -Rn --arg root "$R" '
+    [inputs | split(":") | {name: .[0], dir: (if .[1] == "." then $root else $root + "/" + .[1] end), deps: (.[2] // "")}] as $m
+    | ($m | map({(.name): .dir}) | add) as $dirs
+    | {
+        packages: [$m[] | {
+          name, id: ("path+file://" + .dir), manifest_path: (.dir + "/Cargo.toml"),
+          targets: [{name, kind: ["lib"], src_path: (.dir + "/src/lib.rs")}],
+          dependencies: [.deps | split(",")[] | split(">") | {
+            name: .[1], source: null, req: "*", rename: null, optional: false, target: null, path: $dirs[.[1]],
+            kind: ({n: null, b: "build", d: "dev"}[.[0]])
+          }]
+        }],
+        workspace_members: [$m[] | "path+file://" + .dir],
+        workspace_root: $root, resolve: null, version: 1
+      }' > "$RA_TEST_JSON" || exit 2
+}
+
+# 作った JSON を jq の式で書き換える
+edit_json() {
+  jq --arg root "$R" "$1" "$RA_TEST_JSON" > "$RA_TEST_JSON.new" && mv "$RA_TEST_JSON.new" "$RA_TEST_JSON" || exit 2
+}
+
+# --- 閉包
+CHAIN=(a:crates/a: 'b:crates/b:n>a' 'c:crates/c:n>b' 'd:crates/d:b>c' 'e:crates/e:d>b' 'f:crates/f:n>e' 'g:crates/g:d>e' z:crates/z:)
+json_repo "${CHAIN[@]}"
+changed crates/a/src/lib.rs; scoped "逆依存の連鎖・build・dev は直接だけ" "-p a -p b -p c -p d -p e" 5/8
+changed crates/c/src/lib.rs; scoped "途中の crate" "-p c -p d" 2/8
+changed crates/e/src/lib.rs; scoped "dev で使う側の逆依存" "-p e -p f -p g" 3/8
+changed crates/z/src/lib.rs; scoped "孤立した crate" "-p z" 1/8
+changed crates/z/src/lib.rs crates/c/src/lib.rs; scoped "複数の crate" "-p c -p d -p z" 3/8
+changed crates/c/src/lib.rs crates/z/src/lib.rs crates/c/src/lib.rs; scoped "一覧の順序と重複に依らない" "-p c -p d -p z" 3/8
+changed crates/a/x crates/a/y; scoped "同じ crate の複数のファイル" "-p a -p b -p c -p d -p e" 5/8
+changed crates/z/src/gone.rs crates/z/none/deep/gone.rs; scoped "削除されて無いファイル" "-p z" 1/8
+edit_json '.packages |= reverse | .workspace_members |= sort_by(.) | .packages[].dependencies |= reverse'
+changed crates/a/src/lib.rs; scoped "JSON の順序に依らない" "-p a -p b -p c -p d -p e" 5/8
+json_repo B:B: a:a:n\>B _x:_x:n\>B 1:1:n\>B 'a-b:a-b:n>B' 'a_b:a_b:n>B' z:z:
+changed B/src/lib.rs; scoped "名前の順序はバイト順" "-p 1 -p B -p _x -p a -p a-b -p a_b" 6/7
+json_repo 'a:a:d>b' 'b:b:n>a,d>b' z:z:
+changed a/src/lib.rs; scoped "循環する dev 依存（a）" "-p a -p b" 2/3
+changed b/src/lib.rs; scoped "循環する dev 依存（b）" "-p a -p b" 2/3
+json_repo 'a:a:n>b' 'b:b:n>c' 'c:c:b>a' z:z:
+changed c/src/lib.rs; scoped "normal の循環でも止まる" "-p a -p b -p c" 3/4
+json_repo a:a: 'b:b:d>a,n>a' 'c:c:n>b' z:z:
+changed a/src/lib.rs; scoped "同じ相手への dev と normal" "-p a -p b -p c" 3/4
+json_repo a:a: 'b:b:d>a' 'c:c:b>b' 'd:d:d>c' z:z:
+changed a/src/lib.rs; scoped "dev で使う側の先へはたどらない" "-p a -p b" 2/5
+json_repo a:a: 'b:b:n>a' z:z:
+edit_json '.packages[1].dependencies[0] += {rename: "z", optional: true, target: "cfg(windows)"}'
+changed a/src/lib.rs; scoped "rename・optional・target 別の依存" "-p a -p b" 2/3
+edit_json '.packages[1].dependencies[0].rename = "a b|c\n::error::x"'
+scoped "rename の中身は使わない" "-p a -p b" 2/3
+
+# --- 変更ファイルの対応づけ
+json_repo a:crates/a: ab:crates/ab: in:crates/a/in: z:z:
+changed crates/a/x; scoped "最長一致はセグメント単位（a）" "-p a" 1/4
+changed crates/ab/x; scoped "最長一致はセグメント単位（ab）" "-p ab" 1/4
+changed crates/a/in/x; scoped "入れ子の member は内側" "-p in" 1/4
+changed crates/a/inx/in/y; scoped "入れ子の member と似た名前" "-p a" 1/4
+changed crates/abc/x; full "接頭辞だけ似たパス" unmapped-path
+changed README.md; full "どの member にも属さない" unmapped-path
+changed crates/a/x README.md; full "1 件でも属さなければ全体実行" unmapped-path
+mkdir -p crates/a/vendored/src; : > crates/a/vendored/Cargo.toml
+changed crates/a/vendored/src/x; full "member の中の member でないパッケージ" unmapped-path
+changed crates/a/vendoredx; scoped "その隣のファイル" "-p a" 1/4
+rm crates/a/vendored/Cargo.toml; ln -s nowhere crates/a/vendored/Cargo.toml
+changed crates/a/vendored/src/x; full "指し先の無い Cargo.toml も境界とみなす" unmapped-path
+json_repo root:.: a:crates/a: z:z:
+changed src/lib.rs; scoped "ルートのパッケージ" "-p root" 1/3
+changed crates/x; scoped "ルートのパッケージに属するパス" "-p root" 1/3
+changed crates/a/x; scoped "ルートのパッケージより内側の member" "-p a" 1/3
+mkdir -p "crates/a/s p" && : > "crates/a/s p/-x @+.rs"
+changed "crates/a/s p/-x @+.rs"; scoped "空白・記号を含むパス" "-p a" 1/3
+changed "-rf"; scoped "- で始まるパス" "-p root" 1/3
+changed "-" "--" "-n"; scoped "- だけのパス" "-p root" 1/3
+json_repo root:.: 'a:crates/a:n>root' z:z:
+changed src/lib.rs; scoped "ルートのパッケージを使う member" "-p a -p root" 2/3
+json_repo a:sub/ws/a: z:sub/ws/z:
+rm Cargo.toml; : > sub/ws/Cargo.toml
+MANIFEST=sub/ws/Cargo.toml; changed sub/ws/a/x; scoped "サブディレクトリの workspace" "-p a" 1/2
+MANIFEST=$R/sub/ws/Cargo.toml; scoped "manifest の絶対パス" "-p a" 1/2
+MANIFEST=sub/ws/Cargo.toml; changed ws/a/x; full "workspace の外のパス" unmapped-path
+changed sub/ws/Cargo.lock; full "workspace のルートのファイル" unmapped-path
+mkdir -p deep/dir; cd deep/dir || exit 2
+MANIFEST=../../sub/ws/Cargo.toml; changed sub/ws/a/x; scoped "リポジトリのサブディレクトリから実行" "-p a" 1/2
+MANIFEST=-x/Cargo.toml; full "- で始まる manifest のパス" invalid-manifest-path
+mkdir -- -x; : > -x/Cargo.toml; scoped "- で始まる manifest のパス（実在）" "-p a" 1/2
+MANIFEST=none/Cargo.toml; full "manifest が無い" invalid-manifest-path
+: > other.toml; MANIFEST=other.toml; full "Cargo.toml でない manifest" invalid-manifest-path
+MANIFEST=-x; full "manifest がディレクトリ" invalid-manifest-path
+cd "$R" || exit 2; MANIFEST=sub/ws/Cargo.toml
+CDPATH=/:$R; export CDPATH; scoped "CDPATH の影響を受けない" "-p a" 1/2; unset CDPATH
+GIT_DIR=/nonexistent; export GIT_DIR; scoped "GIT_DIR の影響を受けない" "-p a" 1/2; unset GIT_DIR
+ln -s "$R" "$ROOT/link$n"; cd "$ROOT/link$n" || exit 2
+scoped "symlink をたどった作業ディレクトリ" "-p a" 1/2
+MANIFEST=$ROOT/link$n/sub/ws/Cargo.toml; scoped "symlink を含む manifest のパス" "-p a" 1/2
+
+# --- manifest と通常ファイルでないもの
+json_repo root:.: a:a: z:z:
+for p in Cargo.toml a/Cargo.toml a/tests/fixture/Cargo.toml gone/Cargo.toml a/cargo.TOML; do
+  changed a/x "$p"; full "manifest の変更: $p" manifest-changed
+done
+changed a/xCargo.toml a/Cargo.toml.orig a/Cargo.tom; scoped "manifest に似た名前" "-p a" 1/3
+ln -s lib.rs a/src/link; changed a/src/link; full "symlink" special-file
+ln -s nowhere a/src/dangling; changed a/src/dangling; full "指し先の無い symlink" special-file
+changed a; full "ディレクトリ（submodule など）" special-file
+changed a/src; full "ディレクトリに変わったパス" special-file
+mkfifo a/fifo; changed a/fifo; full "FIFO" special-file
+
+# --- 一覧の検証
+json_repo root:.: a:a: z:z:
+for p in /a/x a/ a//x ./a/x a/./x ../x a/../z/x . .. 'a/x.' 'a/x ' 'a /x' 'a./x' ' ' '/'; do
+  changed a/x "$p"; full "正規でないパス: [$p]" unsafe-path
+done
+for p in 'a/*' 'a/?' 'a/[x]' 'a/$(id)' 'a/`id`' 'a/;id' 'a/x|y' 'a/"q"' "a/'q'" 'a/\x' 'a/x%0Ay' 'a/::set-output' 'a/x=y' 'a/{x,y}' 'a/~' 'a/あ' \
+  $'a/\xff' $'a/x\ty' $'a/x\r' $'a/\x01' $'a/\x1b[0m' $'a/\x7f' 'a/x<<EOF' 'a/#x' 'a/!x' 'a/&x'; do
+  changed a/x "$p"; full "許可していない文字: $(printf %q "$p")" unsafe-path
+done
+changed a/x ""; full "空行" unsafe-path
+changed a/x :rust-affected:end; full "終端の印と同じ行" unsafe-path
+printf 'a/x\0y\n' > "$LIST"; full "NUL" unsafe-path
+printf 'a/x' > "$LIST"; full "末尾に改行が無い" invalid-code-files
+printf 'a/x\nz/x' > "$LIST"; full "最後の行だけ改行が無い" invalid-code-files
+: > "$LIST"; full "空の一覧" invalid-code-files
+LIST=""; full "code-files が空" no-code-files
+LIST=$ROOT/none; full "一覧が無い" invalid-code-files
+LIST=$ROOT; full "一覧がディレクトリ" invalid-code-files
+mkfifo "$ROOT/fifo"; LIST=$ROOT/fifo; full "一覧が FIFO" invalid-code-files
+LIST=-; full "一覧が -" invalid-code-files
+printf 'a/x\n' > ./-n; LIST=-n; scoped "一覧のファイル名が - で始まる" "-p a" 1/3
+changed a/x
+OUT=$(env -u CODE_FILES PATH="$TEST_PATH" "$SUT_BASH" "$SUT" 2>&1); RC=$?
+if [ "$RC" = 0 ] && [ "$OUT" = $'scope=\nreason=no-code-files\naffected-count=\nmember-count=' ]; then ok; else ng "CODE_FILES が未設定: $OUT"; fi
+OUT=$(env -u MAX_PERCENT -u MANIFEST_PATH PATH="$TEST_PATH" CODE_FILES="$LIST" "$SUT_BASH" "$SUT" 2>&1); RC=$?
+if [ "$RC" = 0 ] && [ "$OUT" = $'scope=-p a\nreason=scoped\naffected-count=1\nmember-count=3' ]; then ok; else ng "既定値: $OUT"; fi
+PERCENT=100
+i=0; : > "$LIST"; while [ "$i" -lt 3000 ]; do echo "a/deep/er/dir/f$i.rs"; i=$((i + 1)); done > "$LIST"
+scoped "3000 ファイル" "-p a" 1/3
+printf 'a/f%.0s' $(seq 1 1500) > "$LIST"; echo >> "$LIST"; scoped "長いパス" "-p a" 1/3
+
+# --- 割合
+json_repo a:a: b:b: c:c: 'd:d:n>c'
+changed a/x; PERCENT=26; scoped "割合が上限未満" "-p a" 1/4
+PERCENT=25; full "割合が上限と同じ" max-percent 1/4
+PERCENT=24; full "割合が上限を超える" max-percent 1/4
+PERCENT=0; full "上限 0 は常に全体実行" max-percent 1/4
+changed a/x b/x c/x; PERCENT=100; full "全 crate" max-percent 4/4
+changed a/x
+for p in 101 070 -1 +5 7.0 ' 70' 70% abc 1e1 '$(id)' 'a[$(id)]' 0x10 1000 $'70\n1'; do
+  PERCENT=$p; full "不正な割合: [$p]" invalid-max-percent
+done
+json_repo a:a: b:b: c:c:
+changed a/x; PERCENT=34; scoped "割り切れない割合（未満）" "-p a" 1/3
+PERCENT=33; full "割り切れない割合（以上）" max-percent 1/3
+
+# --- crate 名
+for bad in '"a b"' '""' '"-a"' '"--no-run"' '"a\n"' '"a\n::error::x"' '"a;id"' '"$(id)"' '"a|b"' '"あ"' '"a/b"' '"a@1"' '"a.b"' '"*"'; do
+  json_repo a:a: b:b: z:z:
+  edit_json ".packages[1].name = $bad"
+  changed a/x; full "使えない crate 名: $bad" invalid-crate-name
+done
+json_repo a:a: b:b: z:z:
+edit_json '.packages[0].dependencies = [{name: "b", source: "registry+x", req: "*", kind: "dev"}]'
+changed a/x; full "member と同じ名前の registry の crate" ambiguous-crate-name
+edit_json '.packages[0].dependencies = [{name: "b", source: null, req: "*", kind: null, path: "/elsewhere/b"}]'
+full "member と同じ名前の外の path 依存" ambiguous-crate-name
+edit_json '.packages[0].dependencies = [{name: "serde", source: "registry+x", req: "*", kind: null, rename: "b"}]'
+changed z/x; scoped "別名だけが member と同じ registry の crate" "-p z" 1/3
+edit_json '.packages[0].dependencies = [{name: "x", source: "git+https://example.invalid/x", req: "*", kind: "dev"}]'
+scoped "git 依存" "-p z" 1/3
+changed b/x; scoped "別名と同じ名前の member" "-p b" 1/3
+
+# --- グラフに現れない依存を持つ member は常に含める
+json_repo a:a: 'b:b:n>a' 'c:c:d>a' z:z: y:y:
+edit_json '.packages[0].dependencies = [{name: "ext", source: null, req: "*", kind: null, path: ($root + "/ext")}]'
+changed z/x; scoped "member でない path 依存（normal）" "-p a -p b -p c -p z" 4/5
+edit_json '.packages[0].dependencies[0].kind = "build" | .packages[0].dependencies[0].path = "/elsewhere"'
+scoped "member でない path 依存（build・リポジトリの外）" "-p a -p b -p c -p z" 4/5
+edit_json '.packages[0].dependencies[0].kind = "dev"'
+scoped "member でない path 依存（dev）" "-p a -p z" 2/5
+json_repo a:a: 'b:b:n>a' in:a/in: z:z:
+edit_json '.packages[0].targets += [{src_path: ($root + "/shared/t.rs")}]'
+changed z/x; scoped "dir の外の target" "-p a -p b -p z" 3/4
+edit_json '.packages[0].targets[1].src_path = ($root + "/a/../z/t.rs")'
+scoped "正規化されていない target" "-p a -p b -p z" 3/4
+edit_json '.packages[0].targets[1].src_path = ($root + "/a/in/t.rs")'
+scoped "入れ子の member の中の target" "-p a -p b -p z" 3/4
+edit_json '.packages[0].targets[1].src_path = "/elsewhere/t.rs"'
+scoped "リポジトリの外の target" "-p a -p b -p z" 3/4
+edit_json '.packages[0].targets[1].src_path = ($root + "/a/build.rs")'
+scoped "dir の中の target" "-p z" 1/4
+
+# --- 想定外の JSON
+bad_json() { # 名前 jq の式
+  json_repo a:a: 'b:b:n>a' z:z:
+  edit_json "$2"
+  changed a/x; full "想定外の JSON: $1" metadata-invalid
+}
+bad_json "配列" '[.]'
+bad_json "null" 'null'
+bad_json "文字列" '"x"'
+bad_json "空のオブジェクト" '{}'
+bad_json "version が違う" '.version = 2'
+bad_json "version が無い" 'del(.version)'
+bad_json "packages が空" '.packages = [] | .workspace_members = []'
+bad_json "packages が null" '.packages = null'
+bad_json "packages がオブジェクト" '.packages = {}'
+bad_json "packages の要素が null" '.packages[1] = null'
+bad_json "workspace_members が無い" 'del(.workspace_members)'
+bad_json "member でないパッケージ" '.workspace_members = .workspace_members[:2]'
+bad_json "member の欠落" '.packages = .packages[:2]'
+bad_json "id の重複" '.packages[2].id = .packages[1].id'
+bad_json "id が無い" 'del(.packages[0].id)'
+bad_json "名前が数値" '.packages[0].name = 1'
+bad_json "名前の重複" '.packages[2].name = "b"'
+bad_json "dir の重複" '.packages[2].manifest_path = .packages[1].manifest_path'
+bad_json "manifest_path が無い" 'del(.packages[0].manifest_path)'
+bad_json "manifest_path が相対" '.packages[0].manifest_path = "a/Cargo.toml"'
+bad_json "manifest_path がルートの外" '.packages[0].manifest_path = "/elsewhere/a/Cargo.toml"'
+bad_json "manifest_path が名前の似たルート" '.packages[0].manifest_path = $root + "x/a/Cargo.toml"'
+bad_json "manifest_path が .. を含む" '.packages[0].manifest_path = $root + "/z/../a/Cargo.toml"'
+bad_json "manifest_path が // を含む" '.packages[0].manifest_path = $root + "//a/Cargo.toml"'
+bad_json "manifest が Cargo.toml でない" '.packages[0].manifest_path = $root + "/a/script.rs"'
+bad_json "manifest の名前の末尾だけ同じ" '.packages[0].manifest_path = $root + "/a/xCargo.toml"'
+bad_json "manifest の名前の後ろに改行" '.packages[0].manifest_path += "\n"'
+bad_json "Windows のパス" '.packages[0].manifest_path = "C:\\r\\a\\Cargo.toml"'
+bad_json "targets が無い" 'del(.packages[0].targets)'
+bad_json "src_path が無い" '.packages[0].targets[0].src_path = null'
+bad_json "dependencies が無い" 'del(.packages[1].dependencies)'
+bad_json "dependencies がオブジェクト" '.packages[1].dependencies = {}'
+bad_json "依存が文字列" '.packages[1].dependencies[0] = "a"'
+bad_json "依存の名前が無い" 'del(.packages[1].dependencies[0].name)'
+bad_json "依存の名前と path の不一致" '.packages[1].dependencies[0].name = "z"'
+bad_json "kind が未知" '.packages[1].dependencies[0].kind = "artifact"'
+bad_json "kind が無い" 'del(.packages[1].dependencies[0].kind)'
+bad_json "kind が false" '.packages[1].dependencies[0].kind = false'
+bad_json "source が無い" 'del(.packages[1].dependencies[0].source)'
+bad_json "source も path も無い" 'del(.packages[1].dependencies[0].path)'
+bad_json "path が空" '.packages[1].dependencies[0].path = ""'
+bad_json "path が false" '.packages[1].dependencies[0].path = false'
+json_repo a:a: z:z:
+changed a/x
+cat "$RA_TEST_JSON" "$RA_TEST_JSON" > "$RA_TEST_JSON.2"; RA_TEST_JSON=$RA_TEST_JSON.2; full "JSON が 2 つ" metadata-invalid
+: > "$RA_TEST_JSON"; full "空の出力" metadata-invalid
+head -c 200 "$ROOT/meta$n.json" > "$RA_TEST_JSON"; full "途中で切れた JSON" graph-failed
+echo 'not json' > "$RA_TEST_JSON"; full "JSON でない出力" graph-failed
+
+# --- 内部エラー
+json_repo a:a: z:z:
+changed a/x
+BROKEN=$ROOT/broken; mkdir -p "$BROKEN"
+fake_tool() { # 名前 sh の本文
+  rm -f "$BROKEN"/*
+  printf '#!/bin/sh\n%s\n' "$2" > "$BROKEN/$1" && chmod +x "$BROKEN/$1" || exit 2
+  TEST_PATH=$BROKEN:$FAKE:$REAL_PATH
+}
+scoped "対照" "-p a" 1/2
+fake_tool cargo 'cat "$RA_TEST_JSON"; echo "::error::x" >&2; exit 101'; full "cargo が失敗（出力あり）" metadata-failed
+fake_tool cargo 'echo "::warning::x" >&2; cat "$RA_TEST_JSON"'; scoped "cargo の警告をログに流さない" "-p a" 1/2
+# shellcheck disable=SC2016
+fake_tool cargo 'cat > /dev/null; [ "$*" = "metadata --no-deps --format-version 1 --offline --manifest-path $RA_TEST_ROOT/Cargo.toml" ] || exit 9; cat "$RA_TEST_JSON"'
+export RA_TEST_ROOT=$R; scoped "cargo の引数と標準入力" "-p a" 1/2
+fake_tool git 'exit 128'; full "git が失敗" repo-root-failed
+fake_tool git 'echo relative'; full "ルートが相対パス" repo-root-failed
+fake_tool git 'echo /nonexistent'; full "ルートが無い" repo-root-failed
+fake_tool git 'echo'; full "ルートが空" repo-root-failed
+fake_tool git 'echo /'; full "ルートが /" metadata-invalid
+fake_tool jq 'echo "::error::x" >&2; exit 5'; full "jq が失敗" graph-failed
+fake_tool jq 'exit 0'; full "jq の出力が空" graph-failed
+for out in 'scoped|1|2|' 'scoped|1|2|a' 'scoped|1|2|-p a;id' 'scoped|1|2|-p --no-run' 'scoped|1|2|-p a --exclude b' 'scoped|1|2|-p a|' 'scoped|1|2|-p a|x' 'scoped||2|-p a' \
+  'scoped|x|2|-p a' 'scoped|1|0|-p a' 'max-percent|1|2|-p a' 'unknown|1|2|' 'max-percent|1|2 3|' 'scoped|1|2|-p a ' 'scoped|1|2|-p  a' 'x' '|||'; do
+  fake_tool jq "printf '%s\\n' '$out'"
+  if [ "$out" = 'scoped|1|2|-p a|' ]; then scoped "末尾の区切りだけは空とみなす" "-p a" 1/2; else full "jq の想定外の出力: $out" graph-failed; fi
+done
+fake_tool jq "printf 'scoped|1|2|-p a\\nscope=-p z\\n'"; full "jq の出力が 2 行" graph-failed
+fake_tool mktemp 'exit 1'; full "mktemp が失敗" internal-error
+fake_tool tr 'exit 1'; full "tr が失敗" internal-error
+fake_tool cat 'exit 1'; full "cat が失敗" invalid-code-files
+fake_tool tail 'exit 1'; full "tail が失敗" internal-error
+fake_tool tail 'echo x'; full "tail の想定外の出力" invalid-code-files
+fake_tool dirname 'exit 1'; full "dirname が失敗" internal-error
+# 1 つだけ欠けた PATH
+for missing in cargo git jq mktemp cat tr tail dirname; do
+  MIN=$ROOT/min.$missing; mkdir -p "$MIN"
+  for name in cargo git jq mktemp cat tr tail dirname rm; do
+    [ "$name" != "$missing" ] || continue
+    if [ "$name" = cargo ]; then ln -sf "$FAKE/cargo" "$MIN/cargo"; else ln -sf "$(PATH=$REAL_PATH command -v "$name")" "$MIN/$name"; fi
+  done
+  TEST_PATH=$MIN; full "$missing が無い" missing-tool
+done
+TEST_PATH=$FAKE:$REAL_PATH
+mkdir -p "$R/sub" "$ROOT/other/sub"; cp "$SUT" "$(dirname -- "$SUT")/affected.jq" "$R/sub/" || exit 2
+SAVE=$SUT; SUT=sub/affected.sh; export CDPATH=$ROOT/other; scoped "相対パスで呼んだときの CDPATH" "-p a" 1/2; unset CDPATH; SUT=$SAVE
+mkdir -p "$ROOT/nojq"; cp "$SUT" "$ROOT/nojq/affected.sh"; SAVE=$SUT; SUT=$ROOT/nojq/affected.sh
+full "affected.jq が無い" graph-failed
+sed 's/^max_percent=.*/&; echo "${UNBOUND_FOR_TEST}"/' "$SAVE" > "$SUT"
+OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST RUNNER_TEMP=$RT "$SUT_BASH" "$SUT" 2> /dev/null); RC=$?
+if [ "$RC" = 0 ] && [ "$OUT" = $'scope=\nreason=internal-error\naffected-count=\nmember-count=' ]; then ok; else ng "未束縛の変数: rc=$RC $OUT"; fi
+sed 's/^max_percent=.*/&; false/' "$SAVE" > "$SUT"
+full "set -e による終了" internal-error
+SUT=$SAVE
+SAVE_RT=$RT; RT=$ROOT/none/rt; run_sut
+if [ "$RC" = 0 ] && [ "$REASON" = internal-error ] && [ -z "$SCOPE" ]; then ok; else ng "RUNNER_TEMP が無い: $OUT"; fi
+RT=$SAVE_RT
+if [ -e /dev/full ]; then
+  if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" > /dev/full 2> /dev/null; then ng "出力が書けないのに成功した"; else ok; fi
+fi
+if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" >&- 2> /dev/null; then ng "出力が閉じているのに成功した"; else ok; fi
+WRAP=$ROOT/nocase-bash; printf '#!/bin/sh\nBASHOPTS=nocasematch exec "%s" "$@"\n' "$SUT_BASH" > "$WRAP"; chmod +x "$WRAP"
+SAVE_BASH=$SUT_BASH; SUT_BASH=$WRAP; scoped "BASHOPTS=nocasematch" "-p a" 1/2; MANIFEST=cargo.TOML; full "manifest の綴りは区別する" invalid-manifest-path
+SUT_BASH=$SAVE_BASH MANIFEST=Cargo.toml
+cd "$ROOT" || exit 2; MANIFEST=$R/Cargo.toml; full "リポジトリの外で実行" repo-root-failed
