@@ -28,6 +28,10 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        SERVER_URL: ${{ github.server_url }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
         WORKFLOW_ID: ${{ inputs.workflow-id }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
         BRANCH: ${{ inputs.branch }}
@@ -37,7 +41,7 @@ runs:
         TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
         TRIGGER_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-        TRIGGER_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        TRIGGER_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
       run: |
         set -euo pipefail
         bash "${GITHUB_ACTION_PATH}/main-red-issue.sh"

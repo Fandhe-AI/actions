@@ -10,11 +10,13 @@ command -v jq > /dev/null || { echo "jq が要る" >&2; exit 2; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mri-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 ROOT=$(cd "$ROOT" && pwd -P) || exit 2
-mkdir -p "$ROOT/bin" || exit 2
-cp "$HERE/gh-stub" "$ROOT/bin/gh" || exit 2
-printf '#!/bin/sh\necho "$1" >> "$STUB/sleeps"\n' > "$ROOT/bin/sleep" || exit 2
-chmod +x "$ROOT/bin/gh" "$ROOT/bin/sleep" || exit 2
-n=0 pass=0 fail=0
+n=0 pass=0 fail=0 EXTRA=()
+# 実行環境の gh・シェルの設定が検査に効かないようにする
+for name in $(compgen -e); do
+  case "$name" in PATH | HOME | TMPDIR) ;; *) unset "$name" 2> /dev/null ;; esac
+done
+export LC_ALL=C
+BASH_BIN=$(command -v bash) || exit 2
 BOT='"user":{"login":"github-actions[bot]","type":"Bot"}'
 
 run_json() { # id number attempt status conclusion [追加の jq]
@@ -30,17 +32,21 @@ list_run() { # id [workflowName の JSON]
 }
 new() { # status conclusion。最新の run は 1001（5 回目の run・試行 1）、起動元も同じ
   n=$((n + 1))
-  export STUB=$ROOT/s$n
-  mkdir -p "$STUB/fail" "$STUB/hook" "$STUB/tmp" || exit 2
+  STUB=$ROOT/s$n
+  mkdir -p "$STUB/fail" "$STUB/hook" "$STUB/tmp" "$STUB/bin" || exit 2
+  # 検査対象は環境変数を絞るので、包みの script で STUB を渡す
+  printf '#!/bin/sh\nSTUB="%s" exec "%s" "%s" "$@"\n' "$STUB" "$BASH_BIN" "$HERE/gh-stub" > "$STUB/bin/gh" || exit 2
+  printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$STUB" > "$STUB/bin/sleep" || exit 2
+  chmod +x "$STUB/bin/gh" "$STUB/bin/sleep" || exit 2
   echo '[]' > "$STUB/issues.json"
   : > "$STUB/labels"
   : > "$STUB/ops"
   : > "$STUB/calls"
   list_run 1001
   run_json 1001 5 1 "$1" "$2"
-  WID=123 WNAME=CI T_WID=123 T_ID=1001 T_NUM=5 T_ATT=1 T_EVENT=push T_BRANCH=main T_REPO=o/r REPO=o/r BR=main SERVER=https://github.com
-  unset STUB_DROP_LABEL STUB_IGNORE_FILTER
-  SUT_PATH=$ROOT/bin:$PATH
+  WID=123 WNAME=CI T_WID=123 T_ID=1001 T_NUM=5 T_ATT=1 T_EVENT=push T_BRANCH=main T_REPO=7 REPO=o/r RID=7 BR=main SERVER=https://github.com E_NAME=workflow_run E_ACTION=completed TOKEN=dummy
+  EXTRA=()
+  SUT_PATH=$STUB/bin:$PATH
 }
 K_F='<!-- main-red-kind:failure -->' K_U='<!-- main-red-kind:unverified -->'
 issue() { # 番号 [上書きする jq]。既定はこの action が「失敗」として作った open な Issue
@@ -51,10 +57,11 @@ issue() { # 番号 [上書きする jq]。既定はこの action が「失敗」
 run_sut() {
   : > "$STUB/ops"
   : > "$STUB/out"
-  LOG=$(PATH=$SUT_PATH GITHUB_OUTPUT=$STUB/out RUNNER_TEMP=$STUB/tmp GITHUB_SERVER_URL=$SERVER GH_REPO=$REPO GH_TOKEN=dummy \
-    WORKFLOW_ID=$WID WORKFLOW_NAME=$WNAME BRANCH=$BR TRIGGER_WORKFLOW_ID=$T_WID TRIGGER_RUN_ID=$T_ID TRIGGER_RUN_NUMBER=$T_NUM \
-    TRIGGER_RUN_ATTEMPT=$T_ATT TRIGGER_EVENT=$T_EVENT TRIGGER_HEAD_BRANCH=$T_BRANCH TRIGGER_HEAD_REPO=$T_REPO \
-    "$SUT_BASH" "$SUT" 2>&1)
+  LOG=$(env PATH="$SUT_PATH" GITHUB_OUTPUT="${OUTFILE:-$STUB/out}" RUNNER_TEMP="$STUB/tmp" SERVER_URL="$SERVER" GH_REPO="$REPO" \
+    REPOSITORY_ID="$RID" GH_TOKEN="$TOKEN" EVENT_NAME="$E_NAME" EVENT_ACTION="$E_ACTION" https_proxy=http://proxy.invalid \
+    WORKFLOW_ID="$WID" WORKFLOW_NAME="$WNAME" BRANCH="$BR" TRIGGER_WORKFLOW_ID="$T_WID" TRIGGER_RUN_ID="$T_ID" TRIGGER_RUN_NUMBER="$T_NUM" \
+    TRIGGER_RUN_ATTEMPT="$T_ATT" TRIGGER_EVENT="$T_EVENT" TRIGGER_HEAD_BRANCH="$T_BRANCH" TRIGGER_HEAD_REPO_ID="$T_REPO" \
+    ${EXTRA[@]+"${EXTRA[@]}"} "$SUT_BASH" "$SUT" 2>&1)
   RC=$?
 }
 ng() {
@@ -70,6 +77,10 @@ check() { # 名前 終了コード result（空なら出力なし）
   eq "result" "$(cat "$STUB/out")" "${3:+result=$3}"
   eq "想定外の呼び出し" "$(cat "$STUB/unexpected" 2> /dev/null)" ""
   eq "一時ファイルの残り" "$(ls "$STUB/tmp")" ""
+  # 書き込みの直前は必ず run の取得（一覧 → 単体）。例外はラベルの付かなかった起票の後始末だけ
+  if [ ! -e "$STUB/drop-label" ]; then
+    eq "書き込みの直前に run を確かめる" "$(awk '/^(issue-create|issue-close|issue-update|label-create)$/ && !(p == "run-get" && pp == "run-list") { print pp, p, $0 } { pp = p; p = $0 }' "$STUB/ops")" ""
+  fi
   # ログの workflow command は固定の文だけ（1 行 1 件）で、外部由来の値を含まない
   eq "workflow command" "$(printf '%s\n' "$LOG" | grep -E '::|##\[' | grep -vE '^::(error|warning)::main-red-issue: [^:]*$')" ""
 }
@@ -109,7 +120,7 @@ issue 5 '| .user = {login: "other[bot]", type: "Bot"}'; issue 6 '| .body = null'
 issue 8 '| .labels = []'; issue 9
 check "この action が作った Issue だけを close" 0 closed
 eq "他は open のまま" "$(open_numbers)" "1 2 3 4 5 6 7 8"
-new completed success; export STUB_IGNORE_FILTER=1; issue 1 '| .labels = [{name: "bug"}]'; issue 2 '| .state = "closed" | .state_reason = "not_planned"'; issue 3
+new completed success; : > "$STUB/ignore-filter"; issue 1 '| .labels = [{name: "bug"}]'; issue 2 '| .state = "closed" | .state_reason = "not_planned"'; issue 3
 check "一覧の絞り込みが効かなくても対象外に触れない" 0 closed
 eq "open" "$(open_numbers)" 1; eq "close は 1 回" "$(op_count issue-close)" 1
 new completed success; issue 1 '| .user = {login: "someone", type: "User"}'
@@ -121,12 +132,16 @@ new completed success; issue 1 '| .user.type = "User"'
 check "login が同じでも Bot でなければ対象外" 0 nothing-to-close; no_write
 new completed success; issue null
 check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '番号を読めない')" 3
-new completed success; for i in $(seq 1 120); do jq ". + [{number: $i, state: \"open\", body: \"<!-- main-red-issue:123 -->\", user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]" "$STUB/issues.json" > "$STUB/i.tmp"; cat "$STUB/i.tmp" > "$STUB/issues.json"; done
+many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる
+  new completed success
+  jq -n "[range(1; 103) | {number: ., state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\", labels: [{name: \"main-red:123\"}],
+    user: (if . == 1 then {login: \"github-actions[bot]\", type: \"Bot\"} else {login: \"someone\", type: \"User\"} end)}]" > "$STUB/issues.json" || exit 2
+}
+many
 check "2 ページ目も close" 0 closed
 eq "100 件ずつ 2 ページ" "$(op_count issues-page)" 2
-eq "open" "$(open_numbers)" ""
-cp "$STUB/issues.json" "$ROOT/many.json"
-new completed success; jq 'map(.state = "open")' "$ROOT/many.json" > "$STUB/issues.json"; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 > "$STUB/fail/issues-page"
+eq "close" "$(count '.state == "closed"') $(jq -r '.[0].state' "$STUB/issues.json")" "1 closed"
+many; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 > "$STUB/fail/issues-page"
 check "2 ページ目の取得失敗では 1 件も close しない" 1 ""; no_write
 
 # --- 仕様 3: success 以外は起票し、failure と未検証を区別する
@@ -183,7 +198,7 @@ new completed failure; echo Main-Red:123 > "$STUB/labels"
 check "既存のラベルの大文字小文字が違う" 0 opened
 eq "open" "$(open_numbers)" 1; eq "既存の綴り" "$(last '.labels[0].name')" Main-Red:123
 check "大文字小文字が違っても重複しない" 0 already-open; no_write
-new completed failure; export STUB_DROP_LABEL=1; echo 'gh: x (HTTP 502)' > "$STUB/fail/issue-close"
+new completed failure; : > "$STUB/drop-label"; echo 'gh: x (HTTP 502)' > "$STUB/fail/issue-close"
 check "起票した Issue にラベルが付かない（close の再試行を含む）" 1 ""
 eq "理由" "$(last .state_reason)" not_planned
 eq "残さない" "$(open_numbers)" ""; eq "1 回だけ" "$(op_count issue-create)" 1
@@ -239,27 +254,28 @@ done
 new completed failure; list_run 1001 "\"$(printf 'あ%.0s' $(seq 1 300))\""
 check "長い名前" 0 opened
 eq "長さ" "$(last '.title | length')" "$((80 + $(jq -n '"main の CI が失敗: " | length')))"
-new completed failure; SERVER=https://ghe.example:8443
-check "GITHUB_SERVER_URL" 0 opened
-eq "URL" "$(last .body | grep -c 'https://ghe.example:8443/o/r/actions/runs/1001$')" 1
 
 # --- 入力の検証
 for bad in "" 0 0123 -1 +1 1.5 abc 12a 'ci.yml' '1 2' $'1\n2' $'123\n' '$(id)' '１２３' 1234567890123456; do
   new completed failure; WID=$bad
   check "不正な workflow-id: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
 done
-new completed failure; WID=123456789012345 T_WID=""; run_json 1001 5 1 completed failure '| .workflow_id = 123456789012345'
+new completed failure; WID=123456789012345 T_WID=123456789012345; run_json 1001 5 1 completed failure '| .workflow_id = 123456789012345'
 check "最長の workflow-id（ラベルは 50 文字以内）" 0 opened
 for bad in "" o 'o/r/x' 'o/r?x' $'o/r\nx' '../r x'; do
   new completed failure; REPO=$bad
   check "不正な GH_REPO: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
 done
-for bad in "" 'http://x' 'https://x/y' $'https://x\n::error::'; do
+for bad in "" $'https://github.com\n::error::' $'x\nhttps://github.com'; do
   new completed failure; SERVER=$bad
-  check "不正な GITHUB_SERVER_URL: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
-done 2> /dev/null
+  check "不正な server_url: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
+done
+for bad in https://ghes.example https://x.ghe.com https://github.com/ https://GITHUB.com https://github.com:443 http://github.com https://github.com.evil.example; do
+  new completed failure; SERVER=$bad
+  check "github.com 以外: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
+done
 mkdir -p "$ROOT/nogh" || exit 2
-for c in grep tail mktemp rm sort; do ln -sf "$(command -v "$c")" "$ROOT/nogh/$c"; done
+for c in env grep tail mktemp mkdir rm sort; do ln -sf "$(command -v "$c")" "$ROOT/nogh/$c"; done
 new completed failure; SUT_PATH=$ROOT/nogh
 case $SUT_BASH in /*) ;; *) SUT_BASH=$(command -v "$SUT_BASH") ;; esac
 check "gh が無い" 1 ""
@@ -301,29 +317,36 @@ new in_progress ""; echo 'jq ".status = \"completed\" | .conclusion = \"failure\
 check "状態が追いつけば起票" 0 opened
 new completed success; issue 1; T_ATT=2
 check "試行が古いまま" 1 ""; no_write
-for v in "" x 0; do
-  new completed success; issue 1; T_NUM=$v
-  check "起動元の run 番号を読めない: $v" 1 ""; no_write
-  new completed success; issue 1; T_ID=$v
-  check "起動元の run の ID を読めない: $v" 1 ""; no_write
-  new completed success; issue 1; T_ATT=$v
-  check "起動元の試行を読めない: $v" 1 ""; no_write
+for v in "" x 0 1.5 -1 1e3 $'1\n2' 1234567890123456; do
+  for f in T_ID T_NUM T_ATT RID; do
+    new completed success; issue 1; eval "$f=\$v"; [ "$f" != RID ] || T_REPO=$v
+    check "番号を読めない: $f=$v" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
+  done
 done
 for v in 0 null '"x"'; do
-  new completed success; issue 1; T_WID=""; run_json 1001 5 1 completed success "| .run_attempt = $v"
+  new completed success; issue 1; T_ID=1000 T_NUM=4; run_json 1001 5 1 completed success "| .run_attempt = $v"
   check "試行を読めない: $v" 1 ""; no_write
 done
-for kind in event branch repo wid none; do
-  new completed failure; T_ID=2000 T_NUM=99
-  case $kind in
-    event) T_EVENT=pull_request ;;
-    branch) T_BRANCH=dev ;;
-    repo) T_REPO=fork/r ;;
-    wid) T_WID=999 ;;
-    none) T_WID="" T_ID="" T_NUM="" T_ATT="" T_EVENT="" T_BRANCH="" T_REPO="" ;;
-  esac
-  check "監視対象外の起動元（${kind}）は鮮度の比較に使わず最新で判定" 0 opened
-done
+trigger() { # 名前 変数 値。どれか 1 つでも確かめられなければ gh を呼ばずに失敗する
+  for c in success failure; do
+    new completed "$c"; issue 1; eval "$2=\$3"
+    check "起動元: $1（${c}）" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
+  done
+}
+for v in "" push workflow_dispatch schedule pull_request Workflow_run; do trigger "event_name=$v" E_NAME "$v"; done
+for v in "" requested in_progress Completed; do trigger "action=$v" E_ACTION "$v"; done
+for v in "" 124 0123; do trigger "workflow_id=$v" T_WID "$v"; done
+for v in "" pull_request schedule workflow_dispatch; do trigger "event=$v" T_EVENT "$v"; done
+for v in "" dev Main refs/heads/main; do trigger "head_branch=$v" T_BRANCH "$v"; done
+for v in "" 8; do trigger "head_repository.id=$v" T_REPO "$v"; done
+trigger "workflow-id の input が違う" WID 124
+trigger "branch の input が違う" BR dev
+trigger "repository_id が違う" RID 8
+trigger "トークンが空" TOKEN ""
+new completed success; issue 1; T_ID=1000
+check "同じ番号なのに ID が違う" 1 ""; no_write
+new completed success; issue 1; T_NUM=4
+check "同じ ID なのに番号が違う" 1 ""; no_write
 
 # --- 判定と書き込みの間に run が変わる
 new completed success; issue 1
@@ -365,10 +388,13 @@ new completed success; issue 1; echo 'gh: x (HTTP 502)' > "$STUB/fail/issue-clos
 check "close の再試行" 0 closed; eq "open" "$(open_numbers)" ""
 new completed success; issue 1; echo ignored > "$STUB/fail/issue-close"
 check "close が反映されていなければ再試行" 0 closed; eq "open" "$(open_numbers)" ""; eq "2 回" "$(op_count issue-close)" 2
-new completed failure; mv "$STUB/out" "$STUB/out2" 2> /dev/null; CASE="output に書けない"
-LOG=$(PATH=$SUT_PATH GITHUB_OUTPUT=$STUB/no/such RUNNER_TEMP=$STUB/tmp GITHUB_SERVER_URL=$SERVER GH_REPO=$REPO WORKFLOW_ID=$WID "$SUT_BASH" "$SUT" 2>&1)
-RC=$?; : > "$STUB/out"
-if [ "$RC" != 0 ]; then ok; else ng "成功した"; fi
+for bad in "$STUB/no/such" ""; do
+  new completed failure; issue 1; : > "$STUB/out"; CASE="output に書けない"
+  OUTFILE=$bad; [ -n "$bad" ] || EXTRA=(GITHUB_OUTPUT=)
+  run_sut; unset OUTFILE
+  if [ "$RC" != 0 ]; then ok; else ng "成功した"; fi
+  [ -n "$bad" ] || eq "空なら gh を呼ばない" "$(cat "$STUB/calls")" ""
+done
 
 # --- branch
 new completed failure; BR=release/1.x run_json 1001 5 1 completed failure '| .head_branch = "release/1.x"'; BR=release/1.x T_BRANCH=release/1.x
@@ -376,15 +402,13 @@ check "main 以外のブランチ" 0 opened
 eq "題名" "$(last .title)" "release/1.x の CI が失敗: CI"
 eq "本文" "$(last .body | grep -c '`release/1.x`')" 2
 eq "main と書かない" "$(last .body | grep -v '^<!--' | grep -cw main)" 0
-eq "一覧の引数" "$(grep -c '^run list .*--branch release/1.x --event push' "$STUB/calls")" 2
+eq "一覧の引数" "$(grep -c '^run list .*--branch release/1.x --event push' "$STUB/calls")" 3
 new completed cancelled; BR=dev T_BRANCH=dev; run_json 1001 5 1 completed cancelled '| .head_branch = "dev"'
 check "main 以外の未検証" 0 opened
 eq "題名" "$(last .title)" "dev の CI が検証されないまま終了: CI"
 eq "本文" "$(last .body | grep -c '`dev`')" 3
 new completed success; issue 1; BR=dev T_BRANCH=dev
-check "最新の run のブランチが違う" 1 ""; no_write
-new completed success; issue 1; BR=dev T_ID=1002 T_NUM=6; run_json 1001 5 1 completed success '| .head_branch = "dev"'
-check "別のブランチの起動元は鮮度の比較に使わない" 0 closed
+check "最新の run のブランチが違う" 1 ""; no_write; eq "run を取得した" "$(op_count run-get)" 3
 new completed success; issue 1; BR=dev T_BRANCH=dev T_ID=1002 T_NUM=6; run_json 1001 5 1 completed success '| .head_branch = "dev"'
 check "同じブランチの起動元は鮮度の比較に使う" 1 ""; no_write
 for good in main a 0 _x v1.0 a-b a+b feature/a_b "$(printf 'a%.0s' $(seq 1 100))"; do
@@ -392,7 +416,7 @@ for good in main a 0 _x v1.0 a-b a+b feature/a_b "$(printf 'a%.0s' $(seq 1 100))
   check "使える branch: $good" 0 opened
 done
 for bad in "" -x --limit=9 .x /x a..b .. 'a b' $'a\nb' $'main\n' 'a`b' 'a@b' 'a:b' 'a#b' 'a*' '<a>' 'a"b' 'a\b' '$(id)' 'a,b' 'a~1' 'ブランチ' "$(printf 'a%.0s' $(seq 1 101))"; do
-  new completed failure; BR=$bad
+  new completed failure; BR=$bad T_BRANCH=$bad
   check "使えない branch: $bad" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
 done
 
@@ -444,7 +468,7 @@ check "更新の応答だけ失われた" 0 updated; eq "題名" "$(last .title)
 new completed failure; issue 1 "$unv"; echo ignored > "$STUB/fail/issue-update"
 check "更新が反映されていなければ再試行" 0 updated; eq "2 回" "$(op_count issue-update)" 2
 new completed failure; issue 1 "$unv"; issue 2; printf 'gh: x (HTTP 403)\n%.0s' 1 2 3 > "$STUB/fail/issue-update"
-check "更新できない" 1 ""; eq "重複も残す" "$(open_numbers)" "1 2"
+check "更新できない" 1 ""; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '^::error::main-red-issue: Issue の内容を更新できなかった$')" 1; eq "重複も残す" "$(open_numbers)" "1 2"
 new completed failure; issue 1 "$unv"
 echo 'jq "map(.state = \"closed\")" issues.json > x; cat x > issues.json' > "$STUB/hook/issue-update.1"
 check "更新の直前に close された Issue は開き直さず、新しく起票" 0 opened
@@ -509,6 +533,78 @@ new completed failure; echo "${NEWER/CONC/failure}" > "$STUB/hook/label-get.1"
 check "同じ conclusion でも run が変われば判定し直す" 0 opened
 eq "一覧も取り直す" "$(op_count issues-page)" 4; eq "新しい run" "$(last .body | grep -c 'runs/1002$')" 1
 
+# --- 書き込みの直前（初回も）に run が変われば、その書き込みも残りも行わない。<n> 回目の run-list の前に変える
+new completed failure; echo "${NEWER/CONC/success}" > "$STUB/hook/run-list.2"
+check "ラベル作成の直前" 0 nothing-to-close; no_write
+new completed failure; echo "${NEWER/CONC/success}" > "$STUB/hook/run-list.3"
+check "起票の直前（一覧の後）" 0 nothing-to-close; eq "起票" "$(op_count issue-create)" 0
+new completed failure; echo main-red:123 > "$STUB/labels"; echo "${NEWER/CONC/success}" > "$STUB/hook/issues-page.2"
+check "起票の前の一覧の間" 0 nothing-to-close; no_write
+new completed failure; issue 1 "$unv"; echo "${NEWER/CONC/cancelled}" > "$STUB/hook/run-list.2"
+check "更新の直前" 0 already-open; no_write
+new completed success; issue 1; issue 2; issue 3; echo "${NEWER/CONC/failure}" > "$STUB/hook/run-list.2"
+check "1 件目の close の直前" 0 already-open; eq "理由" "$(count '.state_reason == "completed"')" 0; eq "open" "$(open_numbers)" 1
+new completed success; issue 1; issue 2; issue 3; echo "${NEWER/CONC/failure}" > "$STUB/hook/run-list.3"
+check "2 件目の close の直前" 0 already-open; eq "成功として close は 1 件" "$(count '.state_reason == "completed"')" 1; eq "open" "$(open_numbers)" 2
+new completed success; issue 1; issue 2; { echo "${NEWER/CONC/null}"; echo 'jq ".status = \"queued\" | .conclusion = null" run-1002.json > x; cat x > run-1002.json'; } > "$STUB/hook/issue-close.1"
+check "1 件目の close 中に新しい push" 0 pending; eq "open" "$(open_numbers)" 2
+new completed failure; issue 8; issue 9; issue 10; echo "${NEWER/CONC/success}" > "$STUB/hook/run-list.3"
+check "重複の 2 件目の close の直前" 0 closed; eq "open" "$(open_numbers)" ""
+eq "重複としての close は 1 件" "$(count '.state_reason == "not_planned"')" 1
+new completed failure; issue 9; issue 10; { echo "${NEWER/CONC/null}"; echo 'jq ".status = \"queued\" | .conclusion = null" run-1002.json > x; cat x > run-1002.json'; } > "$STUB/hook/run-list.2"
+check "重複の close の直前に新しい push" 0 pending; no_write
+new completed failure; issue 9; issue 10; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 4 5 6 > "$STUB/fail/run-list"; printf 'pass\n' > "$STUB/fail/run-list"; printf 'gh: x (HTTP 502)\n%.0s' 1 2 3 >> "$STUB/fail/run-list"
+check "重複の close の直前に run を確かめられない" 1 ""; no_write
+new completed failure
+echo 'jq ". + [{number: 50, state: \"open\", body: \"<!-- main-red-issue:123 -->\", user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]" issues.json > x; cat x > issues.json' > "$STUB/hook/issues-page.3"
+echo "${NEWER/CONC/failure}" > "$STUB/hook/run-list.4"
+check "起票の後、重複の close の直前に run が変わっても result は opened" 0 opened; eq "最小だけ残す" "$(open_numbers)" 1
+new completed failure; echo "${NEWER/CONC/failure}" > "$STUB/hook/issue-create.1"; echo lost > "$STUB/fail/issue-create"
+check "応答を失った起票は、他の実行の起票と区別できない" 0 already-open; eq "1 件" "$(count true)" 1
+
+# 例外: ラベルの付かなかった起票の後始末は、run が変わっていても、確かめられなくても行う
+new completed failure; : > "$STUB/drop-label"; echo "${NEWER/CONC/success}" > "$STUB/hook/issue-create.1"
+check "後始末は run が変わっても行う" 1 ""; eq "open" "$(open_numbers)" ""
+new completed failure; : > "$STUB/drop-label"; echo 'yes "gh: x (HTTP 502)" | head -n 6 > fail/run-list' > "$STUB/hook/issue-create.1"
+check "後始末は run を確かめられなくても行う" 1 ""; eq "open" "$(open_numbers)" ""
+eq "後始末の前に run を取得しない" "$(tail -n 2 "$STUB/ops" | tr '\n' ' ')" "issue-create issue-close "
+new completed failure; : > "$STUB/drop-label"; printf 'gh: x (HTTP 502)\n%.0s' 1 2 3 > "$STUB/fail/issue-close"
+check "後始末に失敗し続ける" 1 ""; eq "3 回" "$(op_count issue-close)" 3
+
+# 書き込みの入口は gh_write だけ、gh の呼び出しは gh_try だけ
+CASE="書き込みの入口"; LOG=""
+eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh "' "$SUT" | grep -c .)" 1
+eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | tr '\n' ';')" 'gh_try api -X "${method}";gh_try api -X GET;'
+eq "メソッドを変えうる指定が無い" "$(grep -cE -- '--method|--input' "$SUT")" 0
+eq "write-always は後始末だけ" "$(grep -cE 'write-always( \||$)' "$SUT")" 1
+
+# --- 実行環境の影響を受けない（余分な環境変数が gh に渡らないことは gh-stub が毎回確かめる）
+POLLUTED=(GH_HOST=evil.example GH_ENTERPRISE_TOKEN=x GITHUB_ENTERPRISE_TOKEN=x GITHUB_TOKEN=x GH_CONFIG_DIR=/nonexistent XDG_CONFIG_HOME=/x
+  GH_FORCE_TTY=1 GH_DEBUG=api DEBUG=1 GH_PAGER=less PAGER=less CLICOLOR_FORCE=1 GH_PATH=/x GH_BROWSER=x GH_MDWIDTH=1 GITHUB_API_URL=https://evil.example
+  GITHUB_SERVER_URL=https://evil.example GITHUB_REPOSITORY=evil/x GODEBUG=x GREP_OPTIONS=-v GREP_COLOR=x POSIX_ME_HARDER=1 SSLKEYLOGFILE=/x
+  LABEL=main-red:999 MARKER=x OWN=99 KEEP=99 KEEP_KIND=unverified CREATED=99 OUT=x ERR=/x WORK=/x NAME=x RUN_ID=9 RUN_STATUS=completed
+  RUN_CONCLUSION=success SNAPSHOT=x KIND=x TITLE=x BODY=x UPDATED=x rc=2 failed=1 mode=write-always result=x variable=x)
+new completed failure; EXTRA=("${POLLUTED[@]}")
+check "汚れた環境での起票" 0 opened; eq "ラベル" "$(last '.labels[0].name')" main-red:123
+eq "本文" "$(last .body | head -n 1)" "<!-- main-red-issue:123 -->"
+check "汚れた環境での 2 回目" 0 already-open; no_write
+new completed success; issue 1; EXTRA=("${POLLUTED[@]}")
+check "汚れた環境での close" 0 closed; eq "open" "$(open_numbers)" ""
+new completed success; EXTRA=("${POLLUTED[@]}")
+check "汚れた環境で Issue が無い" 0 nothing-to-close; no_write
+new completed failure; issue 1 "$unv"; EXTRA=("${POLLUTED[@]}")
+check "汚れた環境での更新" 0 updated
+new completed FAILURE; EXTRA=(BASHOPTS=nocasematch SHELLOPTS=braceexpand)
+check "大文字小文字を区別する" 0 opened; eq "unknown" "$(last .body | grep -c '`unknown`')" 1
+new completed success; issue 1; EXTRA=(BASHOPTS=nocasematch)
+BR=MAIN; check "ブランチの大文字小文字を区別する" 1 ""; eq "gh を呼ばない" "$(cat "$STUB/calls")" ""
+new completed failure; CASE="export された関数"
+EXTRA=("BASH_FUNC_gh%%=() { echo evil; }" "BASH_FUNC_gh()=() { echo evil; }" "gh=() { echo evil; }")
+check "export された関数を使わない" 0 opened
+new completed failure; mkdir -p "$STUB/cfg"; echo 'x' > "$STUB/cfg/hosts.yml"; EXTRA=(GH_CONFIG_DIR="$STUB/cfg")
+check "runner の gh の設定を読まない・変えない" 0 opened; eq "設定" "$(ls "$STUB/cfg")$(cat "$STUB/cfg/hosts.yml")" hosts.ymlx
+eq "トークンをログに出さない" "$(printf '%s' "$LOG" | grep -c dummy)" 0
+
 # --- action.yml は値を env で渡し、run: に式を書かない
 CASE="action.yml"; LOG=""; RC=-
 eq "inputs" "$(sed -n '/^inputs:/,/^outputs:/p' "$HERE/../action.yml" | grep -v description)" 'inputs:
@@ -535,6 +631,10 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        SERVER_URL: ${{ github.server_url }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
         WORKFLOW_ID: ${{ inputs.workflow-id }}
         WORKFLOW_NAME: ${{ inputs.workflow-name }}
         BRANCH: ${{ inputs.branch }}
@@ -544,7 +644,7 @@ runs:
         TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
         TRIGGER_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-        TRIGGER_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        TRIGGER_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
       run: |
         set -euo pipefail
         bash "${GITHUB_ACTION_PATH}/main-red-issue.sh"'

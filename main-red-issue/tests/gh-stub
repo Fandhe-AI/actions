@@ -7,18 +7,30 @@
 #   labels           ラベル名を 1 行 1 件
 #   fail/<操作>      1 行ずつ消費する。空でない行があればその文を標準エラーに出して失敗する（pass は成功、
 #                    lost は起票・更新だけ行って応答を失う、ignored は何も変えずに今の状態を返す）
-#   STUB_IGNORE_FILTER  空でなければ Issue の一覧が絞り込みを無視する
+#   ignore-filter    あれば Issue の一覧が絞り込みを無視する
+#   drop-label       あれば起票でラベルを付けない
 #   hook/<操作>.<n>  あれば n 回目の操作の前に実行する（競合の再現）
 # shellcheck disable=SC2016 # jq の変数を展開させない
 set -euo pipefail
+export LC_ALL=C
 echo "$*" | tr '\n' ' ' >> "${STUB}/calls"
 echo >> "${STUB}/calls"
-if [ "${GH_REPO:-}" != o/r ]; then echo "GH_REPO=${GH_REPO:-}" >> "${STUB}/unexpected"; fi
 
 unexpected() {
   echo "$*" >> "${STUB}/unexpected"
   exit 9
 }
+
+# 検査対象が渡す環境変数を、固定した値と許可リストだけにしているか（STUB は test.sh の包みが渡す）
+[ "${GH_REPO:-}/${GH_HOST:-}/${GH_TOKEN:-}" = o/r/github.com/dummy ] || unexpected "env GH_REPO/GH_HOST/GH_TOKEN"
+[ "${GH_PROMPT_DISABLED:-}${GH_NO_UPDATE_NOTIFIER:-}${GH_TELEMETRY:-}${NO_COLOR:-}" = 11false1 ] || unexpected "env GH_*"
+case "${GH_CONFIG_DIR:-}" in "${STUB}/tmp/main-red-issue."*) ;; *) unexpected "env GH_CONFIG_DIR=${GH_CONFIG_DIR:-}" ;; esac
+[ -d "${GH_CONFIG_DIR}" ] && [ -z "$(ls -A "${GH_CONFIG_DIR}")" ] || unexpected "GH_CONFIG_DIR が空のディレクトリではない"
+[ "${LABEL:-}" = "main-red:${WORKFLOW_ID}" ] && [ "${MARKER:-}" = "<!-- main-red-issue:${WORKFLOW_ID} -->" ] || unexpected "env LABEL/MARKER"
+leaked=$(compgen -e | grep -vxE "PATH|HOME|TMPDIR|GH_(TOKEN|REPO|HOST|CONFIG_DIR|PROMPT_DISABLED|NO_UPDATE_NOTIFIER|TELEMETRY)|NO_COLOR|\
+https_proxy|SSL_CERT_FILE|LC_ALL|WORKFLOW_ID|WORKFLOW_NAME|BRANCH|REPOSITORY_ID|LABEL|MARKER|STUB|PWD|OLDPWD|SHLVL|_" || true)
+[ -z "${leaked}" ] || unexpected "余分な環境変数: ${leaked}"
+[ "${https_proxy:-}" = http://proxy.invalid ] || unexpected "proxy の設定が渡らない"
 
 before() { # 操作名。記録し、競合と失敗を再現する
   local line hook
@@ -97,7 +109,7 @@ case "${method} ${path}" in
     while :; do
       before "issues-page"
       jq --arg l "${labels}" --argjson p "${page}" --argjson n "${per_page}" \
-        --arg all "${STUB_IGNORE_FILTER:-}" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
+        --arg all "$(ls "${STUB}/ignore-filter" 2> /dev/null || true)" '[.[] | select($all != "" or .state == "open" and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
          | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "${STUB}/issues.json" > "${STUB}/page.json"
       jq -r "${jq_expr}" "${STUB}/page.json"
       [ "$(jq length "${STUB}/page.json")" = "${per_page}" ] && [ "${paginate}" = 1 ] || break
@@ -128,7 +140,7 @@ case "${method} ${path}" in
     before issue-create
     # 実物と同じく、既にあるラベルの綴り（大文字小文字）で付ける
     label_arr=$(grep -ixF "${label_arr}" "${STUB}/labels" || echo "${label_arr}")
-    [ -z "${STUB_DROP_LABEL:-}" ] || label_arr=""
+    [ ! -e "${STUB}/drop-label" ] || label_arr=""
     jq --arg t "${title}" --arg b "${body}" --arg l "${label_arr}" '. + [{number: ((map(.number) | max // 0) + 1), state: "open",
       title: $t, body: $b, user: {login: "github-actions[bot]", type: "Bot"},
       labels: (if $l == "" then [] else [{name: $l}] end)}]' "${STUB}/issues.json" > "${STUB}/issues.tmp"
