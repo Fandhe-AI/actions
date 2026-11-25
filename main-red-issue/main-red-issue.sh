@@ -169,7 +169,9 @@ TAG_JQ='if type == "object" then (if .ref == "refs/tags/" + env.BRANCH then "exa
      elif length > 0 and all(.[]; (.ref | type) == "string" and (.ref | startswith("refs/tags/" + env.BRANCH + "/"))) then "under"
      else "other" end)
   else "other" end'
-SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED="" REF_CHECKED=""
+# git/ref/heads/<branch> の応答の分類: exact（そのブランチの ref）/ other
+HEAD_JQ='if type == "object" and .ref == "refs/heads/" + env.BRANCH then "exact" else "other" end'
+SEEN_NUMBER=0 SEEN_ATTEMPT=0 SEEN_STATUS="" NAME_NOTICED="" REF_CHECKED="" HEAD_READ=""
 # 最新の run を RUN_ID / RUN_STATUS / RUN_CONCLUSION / NAME / SNAPSHOT に入れる。確かめられなければ 1
 resolve_latest() {
   local id number attempt origin name_state
@@ -211,8 +213,19 @@ resolve_latest() {
   # 確かめるのは run ごとに 1 回（タグへの push の run は、タグが作られた後にできる）。完全一致の取得で読み、状態行が
   # 404 なら無い、200 で応答の ref が完全に一致すれば有る。ref が「ディレクトリ」（refs/tags/<branch>/... がある）で
   # 配列が返ったときは、どれも refs/tags/<branch>/ の下なら無い（git では refs/tags/<branch> と同時には存在できない）。
-  # それ以外の状態と読めない応答は、観測できなかったものとして取り直す
+  # それ以外の状態と読めない応答は、観測できなかったものとして取り直す。権限が無いときも 404 が返りうるので、タグの 404 を
+  # 「無い」と認めるのは、この起動で監視するブランチの ref（refs/heads/<branch>）を同じ API で読めた後だけにする（ref を
+  # 読める権限とブランチがあることを確かめる。権限は起動の間は変わらないので、起動ごとに 1 回）。読めなければ
+  # （404・403・その他・読めない応答）、観測できなかったものとして取り直す
   if [ "${RUN_ID}" != "${REF_CHECKED}" ]; then
+    if [ -z "${HEAD_READ}" ]; then
+      spend 1
+      if ! gh_status "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq "${HEAD_JQ}" || [ "${OUT%%$'\n'*}" != exact ]; then
+        echo "main-red-issue: 監視するブランチの ref を読めない（contents: read の権限と、ブランチがあることを確かめる）"
+        return 1
+      fi
+      HEAD_READ=yes
+    fi
     spend 1
     if gh_status "repos/${GH_REPO}/git/ref/tags/${BRANCH}" --jq "${TAG_JQ}"; then
       case "${OUT%%$'\n'*}" in

@@ -9,6 +9,7 @@
 #   tags             タグ名を 1 行 1 件（無ければタグ無し）
 #   tag-dir-array    あれば、タグの単体取得がディレクトリのときに配列を返す
 #   tag-reply        あれば、タグの単体取得はその JSON を 200 で返す
+#   no-head / head-reply  監視するブランチの ref の取得を 404 にする / その JSON を 200 で返す（無ければ 200 で ref を返す）
 #   list.json / creator.json / get-<番号>.json
 #                    反映の遅れ。あれば、ラベルの一覧・作成者の一覧・単体取得が issues.json の代わりに使う
 #                    （空の get-<番号>.json は 404）
@@ -294,6 +295,24 @@ case "${method} ${path}" in
     before run-get
     snap "${STUB}/run-${path##*/}.json" run
     jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
+    ;;
+  "GET repos/o/r/git/ref/heads/"*)
+    # 監視するブランチの ref。既定はあり（200）、no-head があれば 404、head-reply があればその JSON を 200 で返す
+    need_include 1
+    before head-get
+    name=${path#repos/o/r/git/ref/heads/}
+    if [ "${GARBLED}" = 1 ]; then
+      status_line 200
+      jq -nc '{ref: "refs/heads/x"}' | jq -r "${jq_expr}"
+    elif [ -e "${STUB}/head-reply" ]; then
+      status_line 200
+      jq -r "${jq_expr}" "${STUB}/head-reply"
+    elif [ -e "${STUB}/no-head" ]; then
+      missing
+    else
+      status_line 200
+      jq -nc --arg r "refs/heads/${name}" '{ref: $r, object: {sha: "x", type: "commit"}}' | jq -r "${jq_expr}"
+    fi
     ;;
   "GET repos/o/r/git/ref/tags/"*)
     # 完全一致の取得。あれば 200 と 1 件、無ければ 404。ディレクトリ（その下のタグだけがある）は、tag-dir-array があれば

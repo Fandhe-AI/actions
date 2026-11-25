@@ -154,7 +154,7 @@ last() { jq -r "last | $1" "$STUB/issues.json"; }
 for st in queued in_progress waiting requested pending; do
   new "$st" ""; T_ID=1000 T_NUM=4; issue 1
   check "未完了: $st" 0 pending; no_write
-  eq "Issue を調べない" "$(grep -cvE '^(run-(list|get)|tag-get)$' "$STUB/ops")" 0
+  eq "Issue を調べない" "$(grep -cvE '^(run-(list|get)|tag-get|head-get)$' "$STUB/ops")" 0
 done
 new queued ""; T_ID=1000 T_NUM=4; issue 1; yes 'gh: x (HTTP 502)' | head -n 8 > "$STUB/fail/issues-page"; yes 'gh: x (HTTP 503)' | head -n 8 > "$STUB/fail/issue-get"
 check "未完了なら Issue の API の障害で失敗しない" 0 pending; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""

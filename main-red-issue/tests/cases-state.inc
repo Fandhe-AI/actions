@@ -167,14 +167,14 @@ check "次の起動が重複を整理する" 0 already-open; eq "open" "$(open_n
 new completed success; issue 1; echo lost > "$STUB/fail/issue-close"; hook issue-close 1 sh 'jq ".[0]" issues.json > get-1.json'; hook issue-get 5 hide get-1.json; echo issue-close > "$STUB/allow"
 check "応答の無い close の反映が単体取得でも遅れる" 0 closed
 new completed success; : > "$STUB/calls"
-check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "REST（run 3・タグ 1・一覧 1）" "$(rest_calls)" 5
+check "API の呼び出し（観測 1 回）" 0 nothing-to-close; eq "REST（run 3・ブランチ 1・タグ 1・一覧 1）" "$(rest_calls)" 6
 new completed success; issue 1
 # 観測（run 3・タグ 1・一覧 1・残す Issue 1）、直前の確認（run 3・一覧 1・Issue 1）、close 1、観測（run 3・一覧 1・close したもの 1）
-# （タグは run ごとに 1 回）
-check "API の呼び出し（close 1 件）" 0 closed; eq "REST" "$(rest_calls)" 17
+# （ブランチは起動ごとに 1 回、タグは run ごとに 1 回）
+check "API の呼び出し（close 1 件）" 0 closed; eq "REST" "$(rest_calls)" 18
 new completed failure; labeled
 # 観測（run 3・タグ 1・一覧 1・ラベル 1）、直前の確認（run 3・一覧 1・ラベル 1）、起票 1、観測（run 3・一覧 1・起票 1）
-check "API の呼び出し（起票 1 件）" 0 opened; eq "REST" "$(rest_calls)" 17
+check "API の呼び出し（起票 1 件）" 0 opened; eq "REST" "$(rest_calls)" 18
 
 # --- 監視するブランチと同じ名前のタグ。タグへの push の run も event が push で、head_branch にタグの名前が入るので、
 # 同じ名前のタグがあれば、run がブランチへの push か確かめられない。Issue を変えずに失敗する
@@ -201,7 +201,7 @@ check "完全一致があれば、配列の形でも有る" 1 ""; no_write
 # 観測の途中で、新しい run と同じ名前のタグが現れたら、その run を確かめて失敗する
 new completed success; issue 1; issue 2; hook issue-close 1 run completed success; hook run-list 3 sh 'echo main > tags'
 check "途中で同じ名前のタグと新しい run が現れたら、それ以上書かない" 1 ""; eq "書き込み" "$(writes)" "issue-close"
-eq "新しい run で確かめ直す" "$(op_count tag-get)" 2
+eq "新しい run で確かめ直す" "$(op_count tag-get)" 2; eq "ブランチは起動ごとに 1 回" "$(op_count head-get)" 1
 # 404 だけを「無い」とする。それ以外の状態（403 の権限不足・5xx・状態行の無い失敗）と読めない応答は、観測できなかった
 # ものとして取り直し、確かめられなければ書かずに失敗する
 new completed success; issue 1; echo 'gh: x (HTTP 502)' > "$STUB/fail/tag-get"
@@ -226,5 +226,20 @@ new completed success; issue 1; echo '[{"ref":"refs/tags/main/x"},{"ref":"refs/t
 check "配列に完全一致があれば有る" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグ（main）があり')" 1
 new completed success; issue 1; echo '{"ref":"refs/tags/main","object":{"sha":"x"}}' > "$STUB/tag-reply"
 check "完全一致の 1 件なら有る" 1 ""; no_write
+# タグの 404 を「無い」と認めるのは、監視するブランチの ref を読めた後だけ（権限が無いときも 404 が返りうるため）。
+# ブランチの ref が 404・403・5xx・状態行なし・形違いなら、タグの 404 によらず観測できなかったものとして失敗する
+for line in '@404 gh: Not Found (HTTP 404)' '@404~ gh: x' '@403 gh: x (HTTP 403)' '@502 gh: x' 'gh: connection reset' '@200 gh: x' garbled; do
+  new completed success; issue 1; printf "$line"'\n%.0s' 1 2 3 4 5 > "$STUB/fail/head-get"
+  check "ブランチの ref を読めなければ、タグの 404 を無いとしない: $line" 1 ""; no_write; eq "タグを読まない" "$(op_count tag-get)" 0
+  eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '監視するブランチの ref を読めない')" 5
+done
+for reply in '{"ref":"refs/heads/mainx"}' '{"ref":"refs/tags/main"}' '[{"ref":"refs/heads/main/x"}]' '[{"ref":"refs/heads/main"}]' '{}' '"main"'; do
+  new completed success; issue 1; printf '%s\n' "$reply" > "$STUB/head-reply"
+  check "ブランチの ref の形が違えば、タグの 404 を無いとしない: $reply" 1 ""; no_write
+done
+new completed success; issue 1; : > "$STUB/no-head"; tag_main
+check "ブランチが無くても、同じ名前のタグがあるかは確かめない（ブランチを先に読む）" 1 ""; no_write; eq "タグを読まない" "$(op_count tag-get)" 0
+new completed success; issue 1; echo '@502 gh: x' > "$STUB/fail/head-get"
+check "ブランチの ref の失敗は取り直す" 0 closed; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "; eq "読めた後は読まない" "$(op_count head-get)" 2
 new completed success; issue 1; echo '@404~ gh: x' > "$STUB/fail/tag-get"
 check "本文の無い 404 も無い" 0 closed; eq "待たない" "$(cat "$STUB/sleeps" 2> /dev/null)" ""

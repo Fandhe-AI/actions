@@ -20,11 +20,11 @@ within() { # 名前
 }
 # README の例の回数
 new queued ""; T_ID=1000 T_NUM=4; issue 1
-check "未完了で何も書き込んでいない" 0 pending; eq "REST" "$(rest_calls)" 4
+check "未完了で何も書き込んでいない" 0 pending; eq "REST" "$(rest_calls)" 5
 new completed failure; labeled; issue 1
-check "Issue が 1 件の赤" 0 already-open; eq "REST" "$(rest_calls)" 6
+check "Issue が 1 件の赤" 0 already-open; eq "REST" "$(rest_calls)" 7
 new completed success; managed_issues 1 20
-check "緑で 20 件（ラベルの一覧 1 ページ）" 0 closed; eq "REST" "$(rest_calls)" 245
+check "緑で 20 件（ラベルの一覧 1 ページ）" 0 closed; eq "REST" "$(rest_calls)" 246
 new completed success; managed_issues 1 21
 check "緑で 21 件なら、予算の中で 20 件を close して書き込みの上限で失敗" 1 ""; eq "close" "$(op_count issue-close)" 20; within "緑で 21 件"
 eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（20 回）に達した$')" 1
