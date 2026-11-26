@@ -217,6 +217,14 @@ for ((trial = 1; trial <= ${PAR_TRIALS:-12}; trial++)); do
     esac
   done
   [ $((RANDOM % 5)) != 0 ] || : > "$STUB/drop-label"
+  # 3 回に 1 回、同じラベルの付いた同じ bot の目印の無い Issue を 98〜100 件足し、一覧を 2 ページにする（番号の大きい
+  # 起票と目印の無いものが先に並び、管理対象の 1〜3 はページの境目をまたぐ。他の通知の close や起票で、ページの間に一覧が
+  # 縮む・伸びる）
+  if [ $((RANDOM % 3)) = 0 ]; then
+    k=$((98 + RANDOM % 3))
+    edit ". + [range(1000; 1000 + $k) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+      user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]"
+  fi
   # 失敗を混ぜる（どの通知の呼び出しが受けるかは順番しだい）。書き込みは応答の喪失を多めにする
   for j in 1 2 3; do
     op=$(pick_one run-list run-get issues-page issue-get label-get lookup issue-create issue-create issue-close issue-close issue-update issue-update label-create)

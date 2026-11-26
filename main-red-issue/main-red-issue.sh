@@ -279,7 +279,7 @@ COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bo
     elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;
   def marks: [(.body // "") | scan("<!-- main-red-by:([0-9]{1,15}-[0-9]{1,15}) -->") | .[0]] | unique | join(",");'
 # ラベルの一覧の 1 ページ: 1 行目に件数、続けて管理対象の open な Issue を「番号 種別 起票元の目印」で 1 行ずつ
-LIST_OWN_JQ="${COMMON_JQ} (length | tostring), (.[] | select(.state == \"open\" and mine and labeled) | [.number, kind, marks] | @tsv)"
+LIST_OWN_JQ="${COMMON_JQ} ([(length | tostring), (map(.number | tostring) | join(\",\"))] | join(\"\t\")), (.[] | select(.state == \"open\" and mine and labeled) | [.number, kind, marks] | @tsv)"
 # 種別と、本文にある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
 INSPECT_JQ="${COMMON_JQ} [(if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
   elif labeled then kind
@@ -360,7 +360,9 @@ observe() {
   read_list || return 1
   for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
     if has "${LISTED}" "${number}"; then
+      # 確定した一覧には同じ番号が無い（read_list）。念のため 1 行だけのときに読む
       entry=$(tr ' ' '\n' <<< "${LISTED_INFO}" | grep "^${number}/") || return 1
+      [[ "${entry}" != *$'\n'* ]] || return 1
       kind=${entry#*/}
       marks=${kind#*/} kind=${kind%%/*}
       # 応答を受け取った close と、まだ失敗に見えない更新の対象と、直前の確認で一覧と違った番号は、一覧が古いかもしれないので
@@ -389,32 +391,59 @@ observe() {
 }
 
 # ラベルの一覧（作成者が bot のものだけ。管理対象の条件と同じ）を全ページ読み、管理対象の open な番号を LISTED に、
-# 「番号/種別/目印」を LISTED_INFO に、読んだページ数を LIST_PAGES に入れる。人が同じラベルを付けた Issue は読まない
+# 「番号/種別/目印」を LISTED_INFO に、読んだページ数を LIST_PAGES に入れる。人が同じラベルを付けた Issue は読まない。
+# 一覧はページ番号で読むので、読んでいる間に前のページの Issue が減ると、後のページの Issue が読み終えたページへ移って
+# 見落とし、増えると同じ Issue を 2 回読む。減ってから戻る・増えてから消えるように行き来すると、変化の前に読んだページは
+# 読み直しても同じになる。そこで、複数ページなら、全ページを読んだ後に、同じ番号を 2 回読んでいないことと、全ページを
+# 読み直して応答（そのページの全件の番号と管理対象の行）が最初と同じことを確かめる（行き来した変化も、変化の間に読んだ
+# ページが読み直しと違うので捕まる）。どちらかが違えば、観測できなかったものとして先頭から観測し直す。確定した一覧には
+# 同じ番号が無い。1 ページで収まれば 1 回の応答なので読み直さない。
+# 読んだ内容（LISTED・LISTED_INFO と、SEEN・DONE への反映）は、読み直して同じと確かめた後にだけ反映する。捨てた一覧は
+# この起動の状態を変えない（捨てた一覧で見た番号を、次の観測で単体取得しない）
 read_list() {
-  local page length number kind marks
+  local page length numbers number kind marks listed="" info="" all=""
+  local -a got=()
   LISTED="" LISTED_INFO="" LIST_PAGES=0
   for ((page = 1; ; page++)); do
     spend 1
     LIST_PAGES=${page}
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -f "creator=github-actions[bot]" \
       -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
-    length=${OUT%%$'\n'*}
-    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
+    got[page]=${OUT}
+    IFS=$'\t' read -r length numbers <<< "${OUT%%$'\n'*}"
+    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${numbers}" =~ ^([1-9][0-9]*(,[1-9][0-9]*)*)?$ ]]; then
       echo "main-red-issue: Issue の一覧を読めない"
       return 1
     fi
+    all="${all} ${numbers//,/ }"
     while IFS=$'\t' read -r number kind marks; do
       [ -n "${number}" ] || continue
       if ! is_number "${number}" || ! known_kind "${kind}" || ! [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]]; then
         echo "main-red-issue: Issue の番号を読めない"
         return 1
       fi
-      LISTED="${LISTED} ${number}" LISTED_INFO="${LISTED_INFO} ${number}/${kind}/${marks}"
-      saw_label "${number}"
-      # 一覧に戻った番号は、また単体取得の対象にする
-      DONE=" ${DONE} " && DONE=${DONE// ${number} / } && DONE=${DONE% }
+      listed="${listed} ${number}" info="${info} ${number}/${kind}/${marks}"
     done <<< "$(sed 1d <<< "${OUT}")"
     [ "${length}" -ge 100 ] || break
+  done
+  if [ -n "$(tr ' ' '\n' <<< "${all}" | grep . | sort | uniq -d)" ]; then
+    echo "main-red-issue: Issue の一覧で同じ番号を 2 回読んだ（先頭から観測し直す）"
+    return 1
+  fi
+  for ((page = 1; LIST_PAGES > 1 && page <= LIST_PAGES; page++)); do
+    spend 1
+    gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -f "creator=github-actions[bot]" \
+      -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
+    if [ "${OUT}" != "${got[page]}" ]; then
+      echo "main-red-issue: Issue の一覧が読んでいる間に変わった（先頭から観測し直す）"
+      return 1
+    fi
+  done
+  LISTED=${listed} LISTED_INFO=${info}
+  for number in ${listed}; do
+    saw_label "${number}"
+    # 一覧に戻った番号は、また単体取得の対象にする
+    DONE=" ${DONE} " && DONE=${DONE// ${number} / } && DONE=${DONE% }
   done
 }
 
@@ -730,15 +759,20 @@ act() {
 
 # 書き込みの前に確保する API の呼び出しの数を NEED に入れる。書いた後に、予算の都合で確かめられなくなることが無いように、
 # その書き込みの後に要りうる最大の回数を取る。直前の観測の一覧のページ P と、単体取得しうる番号の数 F と、残りの待ちの
-# 数 R から、
-#   直前の確認 K = run 3 + タグ 1 + 一覧 (P + 1) + ラベルか Issue 2
-#   観測 1 回 O = run 3 + タグ 1 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 F + ラベル 1
+# 数 R から、一覧を p ページ読む回数を L(p) = 2p（複数ページなら全ページを読み直す。1 ページなら 1）とする。
+# 見積もった後に一覧が 1 ページ増えうる（待つ間や書いた後の観測の間の並行した起票）ので、どの一覧の項も 1 ページ多く数え、
+# 起票はさらに起票する 1 件の分を足す
+#   直前の確認 K = run 3 + タグ 1 + 一覧 L(P + 1) + ラベルか Issue 2
+#   観測 1 回 O = run 3 + タグ 1 + 一覧 L(P + 1)（起票は L(P + 2)）+ 単体取得 F + ラベル 1
 #     + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
 #   F = この起動で見た・起票した番号（SEEN ∪ CREATED）のうち DONE でないものの数（起票は起票する 1 件を足す）。observe は
 #     これらを、一覧から消えていれば（人が close したものなど）すべて単体取得する。書き込みの対象もこの中にある
 #   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
-# として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（一覧が 1 ページ増え、
-# 起票した番号は F に入っていて、作成者の一覧は読まない）で (K + 1) + 1 + N × (O - 作成者の一覧) だけ足す
+# として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（起票した番号は F に
+# 入っていて、作成者の一覧は読まない）で K' + 1 + N × (O - 作成者の一覧) だけ足す（K' は一覧を L(P + 2) で数えた K）
+list_cost() { # ページ数。複数ページなら全ページを読み直す
+  if [ "$1" -le 1 ]; then echo 1; else echo $((2 * $1)); fi
+}
 reserve() {
   local check observe lookup=0 grow=0 rounds=2 delay number known=0
   for delay in ${waits}; do rounds=$((rounds + 1)); done
@@ -749,10 +783,12 @@ reserve() {
     create/* | */refused) lookup=${LOOKUP_PAGES} ;;
   esac
   [ "${ACTION}" != create ] || grow=1
-  check=$((3 + 1 + LIST_PAGES + 1 + 2))
-  observe=$((3 + 1 + LIST_PAGES + grow + known + grow + 1))
+  check=$((3 + 1 + $(list_cost $((LIST_PAGES + 1))) + 2))
+  observe=$((3 + 1 + $(list_cost $((LIST_PAGES + 1 + grow))) + known + grow + 1))
   NEED=$((check + 1 + rounds * (observe + lookup)))
-  if [ "${ACTION}" = create ]; then NEED=$((NEED + check + 1 + 1 + rounds * observe)); fi
+  if [ "${ACTION}" = create ]; then
+    NEED=$((NEED + 3 + 1 + $(list_cost $((LIST_PAGES + 2))) + 2 + 1 + rounds * observe))
+  fi
 }
 
 # 終わるのは、観測した状態が目標を満たしたとき（done）と、失敗したときだけ。書き込みは MAX_WRITES 回まで、

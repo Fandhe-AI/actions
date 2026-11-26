@@ -182,3 +182,84 @@ new completed failure; labeled
 for i in $(seq 1 40); do hook run-list "$i" rerun completed failure; done
 check "run が変わり続ける" 1 ""; no_write
 eq "待ち時間の合計は 35 秒" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
+
+# --- ページの間で一覧が変わる（#274）。一覧はページ番号で読むので、前のページの Issue が減ると後のページの Issue が読み
+# 終えたページへ移る。複数ページなら最後より前のページを読み直して同じか確かめ、違えば先頭から観測し直す
+# （1 ページ目は同じ bot の目印の無い 100 件 1000〜1099、管理対象の 1 は 2 ページ目の先頭）
+fill_page() { # 件数（既定 100）。番号 1000 から
+  edit ". + [range(1000; 1000 + ${1:-100}) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+    user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]"
+}
+shrink='map(if .number == 1050 then .state = "closed" else . end)'
+grow='. + [{number: 2000, state: "open", title: "t", body: "x", repository_url: "https://api.github.com/repos/o/r", user: {login: "github-actions[bot]", type: "Bot"}, labels: [{name: "main-red:123"}]}]'
+changed_msg() { printf '%s\n' "$LOG" | grep -cE '一覧が読んでいる間に変わった|一覧で同じ番号を 2 回読んだ'; }
+list_pages() { # ラベルの一覧のリクエストのページ番号を、呼んだ順に並べる
+  grep -F 'labels=main-red:123' "$STUB/calls" | grep -oE -- '-F page=[0-9]+' | sed 's/^-F page=//' | tr '\n' ' ' | sed 's/ $//'
+}
+for c in "縮む:$shrink" "伸びる:$grow" "入れ替わる:$shrink | $grow"; do
+  name=${c%%:*} e=${c#*:}
+  new completed success; issue 1; fill_page; hook issues-page 2 edit "$e"
+  check "緑: 1 ページ目を読んだ後に一覧が${name}" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+  eq "観測し直す" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "; eq "理由を出す" "$(changed_msg)" 1
+  new completed failure; labeled; issue 1; fill_page; hook issues-page 2 edit "$e"
+  check "赤: 1 ページ目を読んだ後に一覧が${name}（起票しない）" 0 already-open; no_write; eq "理由を出す" "$(changed_msg)" 1
+done
+# 読み直しの途中で変わっても、観測し直す
+new completed success; issue 1; fill_page; hook issues-page 3 edit "$shrink"
+check "読み直す前に一覧が縮む" 0 closed; eq "観測し直す" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+# 縮んだ後、読み直す前に先頭へ 1 件増えると、管理対象は 2 ページ目へ戻り、1 ページ目の管理対象の行と件数は最初と同じ
+# になる。全件の番号も比べるので気づく
+new completed success; issue 1; fill_page; hook issues-page 2 edit "$shrink"; hook issues-page 3 edit "$grow"
+check "縮んでから読み直す前に伸びる（件数と管理対象の行は同じ）" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+eq "理由を出す" "$(changed_msg)" 1
+# 管理対象の行だけが変わる（番号は同じ）ときも、応答が違うので観測し直す。1 ページ目の先頭に未確認の 1100、
+# 2 ページ目に失敗の 1。読み直した後の観測で、1 を残して 1100 を重複として close する
+new completed failure; labeled; issue 1; issue 1100 '| .body = "<!-- main-red-issue:123 -->\n'"$K_U"'\nx"'; fill_page 99
+eq "番号が重ならない" "$(jq '[.[].number] | length == (unique | length)' "$STUB/issues.json")" true
+hook issues-page 2 edit 'map(if .number == 1100 then .body = "<!-- main-red-issue:123 -->\n<!-- main-red-kind:failure -->\nx" else . end)'
+check "読んでいる間に 1 ページ目の管理対象の種別が変わる" 0 already-open; eq "理由を出す" "$(changed_msg)" 1
+eq "1100 を重複として close し、1 を残す" "$(writes)/$(jq -r '[.[] | select(.number == 1 or .number == 1100) | "\(.number)=\(.state)"] | join(" ")' "$STUB/issues.json")" \
+  "issue-close/1=open 1100=closed"
+# 3 ページ: 2 ページ目を読み直す前に 2 ページ目が縮む・3 ページ目を読む前に 1 ページ目が縮む
+new completed success; issue 1; fill_page 200; hook issues-page 3 edit "$shrink"
+check "3 ページ: 3 ページ目を読む前に縮む" 0 closed; eq "理由を出す" "$(changed_msg)" 1
+new completed success; issue 1; fill_page 200; hook issues-page 5 edit 'map(if .number == 1150 then .state = "closed" else . end)'
+check "3 ページ: 2 ページ目を読み直す前に縮む" 0 closed; eq "理由を出す" "$(changed_msg)" 1
+# 1 観測目は 1・2・3 ページを読み、読み直しの 2 ページ目で違いに気づいて捨てる。2 観測目は 3 ページと読み直しの 3 ページ
+eq "ラベルの一覧のページの順序" "$(list_pages | cut -d' ' -f1-11)" "1 2 3 1 2 1 2 3 1 2 3"
+# 行き来する変化（#280）: 2 ページ目を読む前に変わり、読み直す前に元に戻る。1 ページ目の読み直しは最初と同じになる
+# - 先頭に 1 件増えてから消える: 1 ページ目の末尾（管理対象 1000）が 2 ページ目にも出て、同じ番号を 2 回読む
+# - 1 ページ目の 1 件が消えてから戻る: 2 ページ目の先頭（管理対象 1）が 1 ページ目へ移って読めず、戻った後は 2 ページ目にある
+# どちらも、全ページを読み直すと 2 ページ目が最初と違うので捨てる。最初の読みに同じ番号が 2 回あれば、読み直す前に捨てる
+flip_page() { # 1000 は未確認の管理対象で 1 ページ目の末尾、1 は失敗の管理対象で 2 ページ目
+  new completed "$1"; labeled; issue 1; issue 1000 '| .body = "<!-- main-red-issue:123 -->\n'"$K_U"'\nx"'
+  edit ". + [range(1001; 1100) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+    user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]"
+}
+dup_seen() { printf '%s\n' "$LOG" | grep -c '同じ番号を 2 回読んだ'; }
+flip_page success; hook issues-page 2 edit "$grow"; hook issues-page 3 edit 'map(if .number == 2000 then .state = "closed" else . end)'
+check "緑: 先頭に増えてから消える（同じ番号を 2 回読む）" 0 closed; eq "観測し直す" "$(dup_seen)" 1; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cE '^(1|1000)$')" 0
+flip_page failure; hook issues-page 2 edit "$grow"; hook issues-page 3 edit 'map(if .number == 2000 then .state = "closed" else . end)'
+check "赤: 先頭に増えてから消える" 0 already-open; eq "観測し直す" "$(dup_seen)" 1
+eq "1 を残して 1000 を重複として close" "$(writes)/$(jq -r '[.[] | select(.number == 1 or .number == 1000) | "\(.number)=\(.state)"] | join(" ")' "$STUB/issues.json")" \
+  "issue-close/1=open 1000=closed"
+flip_page success; hook issues-page 2 edit 'map(if .number == 1050 then .state = "closed" else . end)'; hook issues-page 3 edit 'map(if .number == 1050 then .state = "open" else . end)'
+check "緑: 1 ページ目の 1 件が消えてから戻る（2 ページ目の先頭を読めない）" 0 closed; eq "観測し直す" "$(changed_msg)" 1
+eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cE '^(1|1000)$')" 0
+flip_page failure; hook issues-page 2 edit 'map(if .number == 1050 then .state = "closed" else . end)'; hook issues-page 3 edit 'map(if .number == 1050 then .state = "open" else . end)'
+check "赤: 1 ページ目の 1 件が消えてから戻る" 0 already-open; eq "観測し直す" "$(changed_msg)" 1; eq "1000 を close" "$(writes)" issue-close
+# 管理対象が 2 ページ目の 1 だけのとき、1 ページ目の 1 件が消えてから戻ると、読み直しが 1 ページ目だけなら nothing-to-close
+# で終わって 1 を残す
+new completed success; issue 1; fill_page; hook issues-page 2 edit "$shrink"; hook issues-page 3 edit 'map(if .number == 1050 then .state = "open" else . end)'
+check "緑: 2 ページ目の唯一の管理対象を、消えてから戻る変化で見落とさない" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+# 変わり続けて確かめられなければ、書かずに失敗する
+new completed success; issue 1; fill_page
+for k in 2 5 8 11 14; do # 1 件 close して 1 件足す（2 ページのまま）
+  hook issues-page "$k" edit "map(if .number == $((1000 + k)) then .state = \"closed\" else . end) | . + [first(.[] | select(.number == 1099)) | .number = $((3000 + k))]"
+done
+check "一覧が変わり続ければ失敗" 1 ""; no_write; eq "残す" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 1; eq "理由を出す" "$(changed_msg)" 5
+# 1 ページで収まれば読み直さない（ちょうど 99 件と、100 件で 2 ページ目が空になるとき）
+new completed success; issue 1; fill_page 98
+check "1 ページなら読み直さない" 0 closed; eq "観測 2 回と直前の確認で 3 回" "$(op_count issues-page)" 3
+new completed success; fill_page 100
+check "100 件ちょうどなら 2 ページ目（空）を読み、2 ページとも読み直す" 0 nothing-to-close; eq "4 回" "$(op_count issues-page)" 4
