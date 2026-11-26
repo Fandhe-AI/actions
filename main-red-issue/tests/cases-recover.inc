@@ -57,8 +57,9 @@ check "作成時刻を読めない" 1 ""; one_create; eq "close しない" "$(op
 # --- gh api の呼び出しの表: 一覧を読むものは、ページを指定して読み切るまで追うものだけ（--paginate は使わない。回数を数えるため）
 CASE="gh api の呼び出し"; LOG=""; RC=-
 eq "一覧の呼び出し" "$(grep -oE 'gh_try api -X GET( --paginate)? "repos/\$\{GH_REPO\}/issues"' "$SUT" | sort | tr '\n' ';')" \
-  'gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET "repos/${GH_REPO}/issues";'
-eq "一覧はどちらもページを指定する" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-F "page=${page}"')" 2
-eq "一覧はどちらも作成者で絞る（人が付けたラベルや作った Issue でページが増えない）" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-f "creator=github-actions\[bot\]"')" 2
+  'gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET "repos/${GH_REPO}/issues";gh_try api -X GET "repos/${GH_REPO}/issues";'
+# ラベルの一覧（読み切りと読み直し）と作成者の一覧
+eq "一覧はどれもページを指定する" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-F "page=${page}"')" 3
+eq "一覧はどれも作成者で絞る（人が付けたラベルや作った Issue でページが増えない）" "$(grep -A1 'gh_try api -X GET "repos/${GH_REPO}/issues"' "$SUT" | grep -c -- '-f "creator=github-actions\[bot\]"')" 3
 eq "--paginate を使わない" "$(grep -c -- '--paginate' "$SUT")" 0
 eq "run の一覧は最新の 1 件だけ" "$(grep -c -- '--limit 1 \\$' "$SUT")" 1
