@@ -582,20 +582,29 @@ quoting_cases "ls に色を付けさせる設定" "" "" "" 1
 quoting_cases "常に名前を引用して出す偽の ls" "$ROOT/quoting-ls" "" internal-error
 fake_quoting_ls "$ROOT/quoting-ls-env" '[ "${QUOTING_STYLE-}" = literal ]'
 quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$ROOT/quoting-ls-env" shell-always
-# GNU ls の QUOTING_STYLE の各値。GNU ls が無ければ gls（macOS の coreutils）を ls として使い、どちらも無ければ飛ばす
-GLS=none
-case "$(PATH=$REAL_PATH ls --version 2> /dev/null)" in
-  *GNU*) GLS="" ;;
+# 実際の ls（GNU と uutils。どちらも QUOTING_STYLE を読む）に、呼び出し元が QUOTING_STYLE の各値を渡しても判定は
+# 変わらない。PATH の ls が GNU でも uutils でもなければ gls（macOS の coreutils）を ls として使う。Linux でどちらも
+# 検出できなければ、検査を黙って弱めないよう失敗にする（飛ばすのは macOS で gls が無いときだけ）
+QLS_DIR=none QLS_KIND="" LS_VERSION=$(PATH=$REAL_PATH ls --version 2> /dev/null)
+case "$LS_VERSION" in
+  *"(GNU coreutils)"*) QLS_DIR="" QLS_KIND="GNU ls" ;;
+  *"(uutils coreutils)"*) QLS_DIR="" QLS_KIND="uutils ls" ;;
   *)
     case "$(PATH=$REAL_PATH gls --version 2> /dev/null)" in
-      *GNU*) GLS=$ROOT/gnu-ls && mkdir -p "$GLS" && ln -s "$(PATH=$REAL_PATH command -v gls)" "$GLS/ls" || exit 2 ;;
+      *"(GNU coreutils)"*)
+        QLS_DIR=$ROOT/gnu-ls QLS_KIND="gls"
+        mkdir -p "$QLS_DIR" && ln -s "$(PATH=$REAL_PATH command -v gls)" "$QLS_DIR/ls" || exit 2
+        ;;
     esac
     ;;
 esac
-if [ "$GLS" != none ]; then
+if [ "$QLS_DIR" != none ]; then
   for style in shell-always shell c escape; do
-    quoting_cases "QUOTING_STYLE=$style" "$GLS" "$style"
+    quoting_cases "$QLS_KIND の QUOTING_STYLE=$style" "$QLS_DIR" "$style"
   done
+elif [ "$(uname -s)" = Linux ]; then
+  echo "Linux で GNU の ls も uutils の ls も検出できない（QUOTING_STYLE の各値の検査を走らせられない）: ${LS_VERSION%%$'\n'*}" >&2
+  exit 2
 else
   skip 24 "GNU の ls も gls も無い" "GNU ls の QUOTING_STYLE の各値（4 値 × 6 件）での同一性の照合"
 fi
