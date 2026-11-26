@@ -582,7 +582,8 @@ resolve_file() {
 # ファイルになる（リンク数が 2 以上のものは find -links +1 を 1 回でまとめて調べる）。これらのファイルとディレクトリを
 # 指すものは、綴りでなくファイルの同一性（inode）で比べる。inode は、全差分のパス・一覧のパスの祖先のディレクトリ・
 # symlink の親の祖先のディレクトリをまとめて ls -di で 1 回だけ求め（inode だけで比べるので、別の FS の同じ番号は
-# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。指す先の無いものは解けないとする
+# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。どちらも ls の出力からは行の先頭の番号だけを読み、名前は
+# 読まない（GNU ls は QUOTING_STYLE などで名前を引用して出す）。指す先の無いものは解けないとする
 : > "${work_dir}/file-targets" || finish internal-error
 : > "${work_dir}/file-index" || finish internal-error
 i=0
@@ -647,7 +648,7 @@ if [ "${by_inode}" = 1 ]; then
   add_ancestors() {
     local d=$1
     while :; do
-      [ ! -e "${root}/${d}" ] || printf '%s\0' "${d}" >> "${work_dir}/inode-paths" || finish internal-error
+      [ ! -e "${root}/${d}" ] || printf '%s\n' "${d}" >> "${work_dir}/inode-paths" || finish internal-error
       case "${d}" in
         */*) d=${d%/*} ;;
         *) return 0 ;;
@@ -659,10 +660,25 @@ if [ "${by_inode}" = 1 ]; then
     case "${path}" in */*) add_ancestors "${path%/*}" ;; esac
   done
   if [ -s "${work_dir}/inode-paths" ]; then
-    # パスは ASCII の表示できる文字だけなので、ls はそのまま出す。区切りの空白の後をパスとして読む
-    (cd "${root}" && xargs -0 ls -diL -- < "${work_dir}/inode-paths") 2> /dev/null |
-      LC_ALL=C awk '{ sub(/^ +/, ""); i = index($0, " "); if (i < 2) exit 1; print substr($0, 1, i - 1) "\t" substr($0, i + 1) }' \
-        > "${work_dir}/inodes" || finish internal-error
+    # パスは ASCII の表示できる文字だけ（改行を含まない）。ls の出力の名前は表示用に変換されうる（GNU ls は
+    # QUOTING_STYLE などで引用する）ので読まず、各行の先頭の番号だけを、渡したパスに渡した順で対応づける。-f で
+    # 並べ替えさせず、渡す前に C の順に揃えて重複を除くので、並べ替える ls でも対応は崩れない。件数が合わないか、
+    # 番号と名前の形でない行があれば internal-error
+    LC_ALL=C sort -u < "${work_dir}/inode-paths" > "${work_dir}/inode-paths.sorted" || finish internal-error
+    (cd "${root}" && tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C xargs -0 ls -dfi1L --) \
+      > "${work_dir}/inode-numbers" 2> /dev/null || finish internal-error
+    LC_ALL=C awk '
+      FILENAME == ARGV[1] {
+        if (NF < 2 || $1 !~ /^[0-9]+$/) { bad = 1; exit }
+        ino[++n] = $1
+        next
+      }
+      {
+        print ino[FNR] "\t" $0
+        m = FNR
+      }
+      END { if (bad || m != n) exit 1 }
+    ' "${work_dir}/inode-numbers" "${work_dir}/inode-paths.sorted" > "${work_dir}/inodes" 2> /dev/null || finish internal-error
   fi
 fi
 : > "${work_dir}/link-names" || finish internal-error
@@ -719,7 +735,7 @@ awk -F '\t' '
     }
   }
   FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; codes[++ncode] = $0; code_raw[$0] = 1; next }
-  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; alls[++nall] = $0; next }
+  FILENAME == ARGV[2] { all["/" tolower($0)] = 1; alls[++nall] = $0; next }
   FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)]++; links[++nlink] = $0; next }
   FILENAME == ARGV[4] { ino_of[$2] = $1; next }
   {

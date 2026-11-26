@@ -474,7 +474,28 @@ odd_ls() { # 絶対パスで呼ばれたときの sh の本文
 }
 odd_ls 'exit 2'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls が失敗）" unowned-link
 odd_ls 'echo "x y"; exit 0'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls の想定外の出力）" unowned-link
-TEST_PATH=$FAKE:$REAL_PATH
+# まとめて求める ls（相対パスで呼ぶ）の出力が、渡したパスと対応しない（件数が違う・番号と名前の形でない）なら、
+# 終了コードが 0 でも照合を省かず internal-error
+odd_bulk_ls() { # 出力に通す sed の式
+  local d=$ROOT/oddbulk-$n real
+  real=$(PATH=$REAL_PATH command -v ls) || exit 2
+  mkdir -p "$d" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\n"%s" "$@" | sed '\''%s'\''\n' "$real" "$real" "$1" > "$d/ls" &&
+    chmod +x "$d/ls" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+odd_bulk_ls 's/x/x/'; changed z/x; scoped "ハードリンクのファイルを指すリンク（まとめて求める ls を通しただけ）" "-p z" 1/3
+odd_bulk_ls '$d'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が足りない）" internal-error
+odd_bulk_ls '$p'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が多い）" internal-error
+odd_bulk_ls '1s/^ *[0-9]*/?/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号が無い）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\)/\1x/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の後が空白でない）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\) .*/\1/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が無い）" internal-error
+# -f を無視して名前の順に並べ替える ls でも、渡す前に揃えてあるので対応は崩れない
+SLS=$ROOT/sortls-$n
+mkdir -p "$SLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1L -- "$@"\n' \
+  "$(PATH=$REAL_PATH command -v ls)" "$(PATH=$REAL_PATH command -v ls)" > "$SLS/ls" && chmod +x "$SLS/ls" || exit 2
+TEST_PATH=$SLS:$FAKE:$REAL_PATH
+changed b/a.json; full "ハードリンクのファイルを指すリンク（並べ替える ls・別の名前の変更）" unowned-link
+changed z/x; scoped "ハードリンクのファイルを指すリンク（並べ替える ls・変わらない）" "-p z" 1/3
 TEST_PATH=$FAKE:$REAL_PATH
 min_path() { # 除く道具（無ければ空）
   local d=$ROOT/min-$n-${1:-none} t
@@ -488,6 +509,55 @@ min_path() { # 除く道具（無ければ空）
 # 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
 min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
 TEST_PATH=$FAKE:$REAL_PATH
+# ls が名前を引用して出しても（GNU ls の QUOTING_STYLE）、同一性の照合の判定は変わらない（名前を ls の出力から読まない）。
+# 引用されて形の変わる名前（空白を含む）の別名と、追跡していない symlink を通した配下の変更で確かめる
+quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない）
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  changed "b/a b.json"; full "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前の変更）" unowned-link
+  changed z/x; SKIPPED="b/a b.json"; scoped "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前が skip だけ）" "-p z" 1/3; SKIPPED=""
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln b/k.json "b/d${KELVIN}x.json" &&
+    ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json "b/a b.json" fixtures || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  changed z/x; SKIPPED="b/a b.json"; scoped "$1: ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" "-p z" 1/3; SKIPPED=""
+  changed "b/a b.json"; full "$1: ASCII の外の名前のファイルを指すリンク（同じファイルの空白を含む名前の変更）" unowned-link
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && ln -s "d${KELVIN}" "b/al ias" &&
+    git add -A -- fixtures "b/d${KELVIN}" || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  changed "b/al ias/x"; full "$1: ASCII の外の名前のディレクトリを指すリンク（別名を通した配下の変更）" unowned-link
+  changed z/x; scoped "$1: ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" "-p z" 1/3
+  TEST_PATH=$FAKE:$REAL_PATH QSTYLE=""
+}
+QLS=$ROOT/quoting-ls
+mkdir -p "$QLS" && {
+  printf '#!/bin/sh\nreal='\''%s'\''\n' "$(PATH=$REAL_PATH command -v ls)"
+  # 行の先頭の番号の後の名前を、GNU ls の QUOTING_STYLE=shell-always と同じく ' で囲む
+  cat << 'EOF'
+out=$("$real" "$@") || exit
+printf '%s\n' "$out" | sed "s/^\( *[0-9][0-9]*\) \(.*\)\$/\1 '\2'/"
+EOF
+} > "$QLS/ls" && chmod +x "$QLS/ls" || exit 2
+quoting_cases "名前を引用して出す偽の ls" "$QLS" ""
+# GNU ls の QUOTING_STYLE の各値。GNU ls が無ければ gls（macOS の coreutils）を ls として使い、どちらも無ければ飛ばす
+GLS=none
+case "$(PATH=$REAL_PATH ls --version 2> /dev/null)" in
+  *GNU*) GLS="" ;;
+  *)
+    case "$(PATH=$REAL_PATH gls --version 2> /dev/null)" in
+      *GNU*) GLS=$ROOT/gnu-ls && mkdir -p "$GLS" && ln -s "$(PATH=$REAL_PATH command -v gls)" "$GLS/ls" || exit 2 ;;
+    esac
+    ;;
+esac
+if [ "$GLS" != none ]; then
+  for style in shell-always shell c escape; do
+    quoting_cases "QUOTING_STYLE=$style" "$GLS" "$style"
+  done
+else
+  echo "飛ばす（GNU の ls も gls も無い）: GNU ls の QUOTING_STYLE の各値での同一性の照合" >&2
+fi
 # member の中のリンクは、同じファイルが skip された変更にだけあっても書く（持ち主を再テストする）
 json_repo a:a: b:b: z:z:
 mkdir -p a/src b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
