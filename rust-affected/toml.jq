@@ -33,8 +33,8 @@ def tokens:
          end)
       | .rest as $rest
       | ($rest | line_tokens) as $m
-      | (reduce $m[] as $x (0; if . == $x.offset then . + $x.length else fail end)) as $end
-      | if $end != ($rest | length) then fail else . end
+      | (reduce $m[] as $x (0; if . == $x.offset then . + $x.length else fail end)) as $covered
+      | if $covered != ($rest | length) then fail else . end
       | .out = [$m[]
           | (.captures | map(select(.string != null)) | .[0]) as $c
           | if $c.name == "ws" or $c.name == "com" then empty
