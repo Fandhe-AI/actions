@@ -33,19 +33,30 @@ new() {
 S=${STUB:?}
 method= path= rec= include= bad=
 setm() { [ -z "$method" ] || bad="$bad メソッドの重複指定"; method=$1; }
+# 値付きオプションは、値を読む前に値の有無を確かめる（無い・別のオプションが続くなら想定外）
+hasval() { [ "$1" -ge 2 ] && case $3 in -* | '') return 1 ;; *) return 0 ;; esac; }
+[ "${1:-}" = api ] || bad="$bad 先頭が api でない"
+[ $# -eq 0 ] || shift
 while [ $# -gt 0 ]; do
   case $1 in
-    api) ;;
-    --method | -X) setm "$2"; shift ;;
+    --method | -X)
+      hasval $# "$1" "${2:-}" || { bad="$bad ${1}の値なし"; break; }
+      setm "$2"; shift ;;
     --method=*) setm "${1#--method=}" ;;
-    -f | -F) rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
+    -f | -F)
+      hasval $# "$1" "${2:-}" || { bad="$bad ${1}の値なし"; break; }
+      rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
     -i) include=1 ;;
-    --jq) shift ;; # script が使う。値は読み飛ばす
-    repos/*) path=$1 ;;
+    --jq)
+      hasval $# "$1" "${2:-}" || { bad="$bad --jqの値なし"; break; }
+      shift ;; # script が使う。値は読み飛ばす
     -*) bad="$bad 未知のオプション$1" ;; # 許可した一覧にない `-` で始まる引数は想定外
+    repos/*) [ -z "$path" ] || bad="$bad 宛先が複数"; path=$1 ;;
+    *) bad="$bad 未知の位置引数$1" ;;
   esac
   shift
 done
+[ -n "$path" ] || bad="$bad 宛先なし"
 if [ -n "$bad" ]; then echo "${method:-?} ${path:-?}$bad" >> "$S/unexpected"; echo '{"message":"unexpected call"}'; exit 1; fi
 [ -n "$method" ] || { [ -n "$rec" ] && method=POST || method=GET; } # gh は -f/-F があると POST
 case "$method $path" in
