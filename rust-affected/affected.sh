@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 変更ファイルから、再テストする crate（`cargo test` の `-p` の並び）を求める。
 # 判断できないときは必ず全体実行（scope が空）に倒す。テストすべき crate を落とすのが最も重い誤り。
-# bash 3.2 互換。cargo・git・jq（1.6・1.7・1.7.1・1.8.2 で確認）と基本コマンドだけを使う。
+# bash 3.2 互換。cargo・git・jq（1.6・1.7・1.7.1・1.8.2 で確認）と基本コマンドだけを使う。同じディレクトリの affected.jq と toml.jq を読む。
 #
 # 入力（環境変数）:
 #   CODE_FILES     changed-paths の code-files（1 行 1 パスの一覧ファイル。パスはリポジトリのルートからの相対）
@@ -22,6 +22,7 @@
 #     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
 #     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed feature-args
 #     not-pull-request unverified-diff diff-failed code-files-mismatch skipped-source dependency-override
+#     config-reference-changed unreadable-config
 #     invalid-crate-name ambiguous-crate-name unmapped-path external-required-feature max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
@@ -41,7 +42,10 @@
 #     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
 #     workspace のルートの package では、target のファイルとディレクトリの外にある symlink と submodule も見ない
 #     （changed-paths は skip-globs に入らない symlink を全体実行にし、submodule の更新は special-file になる）
-#   - PATH・CARGO_HOME・RUSTUP_HOME・RUSTUP_TOOLCHAIN などの環境と、ignore された生成物。PR のコードを実行する
+#   - PATH・CARGO_HOME・RUSTUP_HOME・RUSTUP_TOOLCHAIN と、cargo と rustc の環境変数（RUSTC・RUSTC_WRAPPER・
+#     RUSTC_WORKSPACE_WRAPPER・RUSTDOC・RUSTFLAGS・RUSTDOCFLAGS・CARGO_ENCODED_RUSTFLAGS・CARGO_BUILD_*・
+#     CARGO_TARGET_<triple>_LINKER / RUNNER / RUSTFLAGS など）、ignore された生成物。これらがリポジトリの中のファイルを
+#     指していても、その変更は判定しない（設定ファイルに書いたものだけを判定する）。PR のコードを実行する
 #     step より前に置く（同じ job の前の step は信頼する。changed-paths の信頼境界と同じ）。cargo を / で起動するので、
 #     ファイルシステムのルートに書き込める永続 runner では、PR のコードが / に rust-toolchain や .cargo を残せる。
 #     その runner では特に、PR のコードを動かす step より前に使う（前の job が残したものは信頼する環境に含む）
@@ -53,8 +57,8 @@
 #     member の依存が無ければ lockfile-invalid にする。workspace の外の path 依存を持つ member は常に再テストするので、
 #     古い Cargo.lock で外のパッケージを経由する辺を読み落としても範囲は狭くならない。registry と git のパッケージが member
 #     に依存できるのは差し替え（[patch]・[replace]・paths）を通したときだけなので、workspace のルートの Cargo.toml、
-#     追跡している .cargo/config(.toml)、リポジトリの祖先と CARGO_HOME の設定にそれらが書かれていれば（キーの位置で
-#     判定する。キーの位置のバックスラッシュ・BOM・include を含む設定も）dependency-override で全体実行にする。cargo test には --locked を
+#     追跡している .cargo/config(.toml)、リポジトリの祖先と CARGO_HOME の設定にそれらが書かれていれば（toml.jq で
+#     テーブルとキーの位置を読んで判定する。読めない書き方は unreadable-config）dependency-override で全体実行にする。cargo test には --locked を
 #     付ける（古い Cargo.lock はテストのときに失敗として現れる）
 #   - workspace の Cargo.lock があり、cargo が書いた形のままであること（commit していない workspace と、手で整形したり
 #     注釈を足したりした Cargo.lock では、毎回 lockfile-invalid になる）。cargo の設定の resolver.lockfile-path で別の
@@ -102,10 +106,6 @@ readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
 # 判定に使えるパス（changed-paths の許可と同じ文字）と、後段に 1 行 1 件で渡せる名前（ASCII の表示できる文字）
 readonly SAFE_PATH_RE='^[A-Za-z0-9._/+@ -]+$'
 readonly PRINTABLE_RE='^[ -~]+$'
-# 依存の差し替え（[patch]・[replace]・paths）と、設定の include。TOML はキーをエスケープ（\x・\u・\U）で書けるので、
-# エスケープの種類は並べず、キーの位置（テーブルの見出しの行と、最初の `=` より前）にバックスラッシュが 1 つでもあれば
-# 差し替えとみなす（誤検出は全体実行に倒れるだけ）。リテラル文字列のキー・ドットの前後の空白・BOM も含める
-readonly OVERRIDE_RE='^[[:space:]]*(\[\[?[[:space:]]*["'"'"']?(patch|replace)["'"'"']?[[:space:]]*([].]|$)|["'"'"']?(patch|replace|paths|include)["'"'"']?[[:space:]]*[.=])|^[^=]*\\|^[[:space:]]*\[.*\\|'$'\xef\xbb\xbf'
 
 work_dir=""
 emitted=0
@@ -465,44 +465,86 @@ esac
 lockfile=${workspace_root}/Cargo.lock
 [ -f "${lockfile}" ] && [ ! -L "${lockfile}" ] && [ -r "${lockfile}" ] || finish lockfile-invalid
 
-# 依存の差し替え（[patch]・[replace]・paths）があると、registry や git のパッケージを経由して member に戻る辺が
-# Cargo.lock の古さによって変わりうるので範囲を絞らない。読むのは、workspace のルートの Cargo.toml（必ずある）と、
-# 追跡している .cargo/config(.toml)（必ずある）と、リポジトリのルートとその祖先、CARGO_HOME の設定（あれば）
-overrides=("${workspace_root}/Cargo.toml")
+# Cargo.toml と cargo の設定を toml.jq で読む（キーの位置で判定する。読めない書き方は unreadable-config）。
+# - 依存の差し替え（Cargo.toml の [patch]・[replace]、設定の [patch]・paths・include）があると、registry や git の
+#   パッケージを経由して member に戻る辺が Cargo.lock の古さによって変わりうるので、dependency-override にする
+# - 設定がビルド全体に効くファイル（rustc・rustc-wrapper・rustc-workspace-wrapper・rustdoc・linker・runner・
+#   build.target の target spec・[env] の relative なパス）を指していれば、その変更は crate の中にあっても全体実行に
+#   する（config-reference-changed）。指す先を確かめられない書き方（rustflags の中のパス・相対の基準が分からない
+#   [env]・links の上書き・[unstable]）は unreadable-config にする
+# 読むのは、workspace のルートの Cargo.toml（必ずある）、追跡している .cargo/config(.toml)（必ずある）、リポジトリの
+# ルートとその祖先、CARGO_HOME の設定（あれば）。設定の相対パスの基準は .cargo の親ディレクトリ
+tomls=("${workspace_root}/Cargo.toml")
+kinds=(manifest)
+bases=("${workspace_root}")
 for name in ${configs[@]+"${configs[@]}"}; do
-  overrides[${#overrides[@]}]=${root}/${name}
+  tomls[${#tomls[@]}]=${root}/${name}
+  kinds[${#kinds[@]}]=config
+  dir=${root}/${name%/*}
+  bases[${#bases[@]}]=${dir%/*}
 done
-required_count=${#overrides[@]}
+required_count=${#tomls[@]}
 dir=${root}
 while :; do
-  overrides[${#overrides[@]}]=${dir%/}/.cargo/config
-  overrides[${#overrides[@]}]=${dir%/}/.cargo/config.toml
+  for file in config config.toml; do
+    tomls[${#tomls[@]}]=${dir%/}/.cargo/${file}
+    kinds[${#kinds[@]}]=config
+    bases[${#bases[@]}]=${dir}
+  done
   [ "${dir}" != / ] || break
   dir=${dir%/*}
   [ -n "${dir}" ] || dir=/
 done
 cargo_home=${CARGO_HOME:-${HOME:+${HOME}/.cargo}}
-if [ -n "${cargo_home}" ]; then
-  overrides[${#overrides[@]}]=${cargo_home}/config
-  overrides[${#overrides[@]}]=${cargo_home}/config.toml
+if [ -n "${cargo_home}" ] && physical_dir "${cargo_home}"; then
+  for file in config config.toml; do
+    tomls[${#tomls[@]}]=${physical}/${file}
+    kinds[${#kinds[@]}]=config
+    dir=${physical%/*}
+    bases[${#bases[@]}]=${dir:-/}
+  done
+elif [ -n "${cargo_home}" ] && { [ -e "${cargo_home}" ] || [ -L "${cargo_home}" ]; }; then
+  finish unreadable-config
 fi
 i=0
-for file in "${overrides[@]}"; do
-  i=$((i + 1))
-  if [ "${i}" -le "${required_count}" ]; then
+while [ "${i}" -lt "${#tomls[@]}" ]; do
+  file=${tomls[i]}
+  if [ "${i}" -lt "${required_count}" ]; then
     # リポジトリの中のものは symlink でない通常ファイルに限る
     [ -f "${file}" ] && [ ! -L "${file}" ] || finish dependency-override
+  elif ! [ -e "${file}" ] && ! [ -L "${file}" ]; then
+    i=$((i + 1))
+    continue
   else
-    [ -e "${file}" ] || [ -L "${file}" ] || continue
     [ -f "${file}" ] || finish dependency-override
   fi
-  rc=0
-  grep -Eq -e "${OVERRIDE_RE}" -- "${file}" 2> /dev/null || rc=$?
-  case "${rc}" in
-    0) finish dependency-override ;;
-    1) ;;
-    *) finish internal-error ;;
+  HOME=${work_dir} jq -nr --rawfile text "${file}" --arg kind "${kinds[i]}" --arg base "${bases[i]}" --arg root "${root}" \
+    --arg mark "${END_MARK}" -f "${here}/toml.jq" > "${work_dir}/toml" 2> /dev/null || finish unreadable-config
+  exec 4< "${work_dir}/toml" || finish internal-error
+  IFS= read -r status <&4 || finish unreadable-config
+  case "${status}" in
+    ok) ;;
+    override) finish dependency-override ;;
+    *) finish unreadable-config ;;
   esac
+  # 続く行は設定が指すリポジトリの中のパス。終端の印まで読めたときだけ使う
+  ended=0
+  while IFS= read -r ref <&4; do
+    [ "${ended}" = 0 ] || finish unreadable-config
+    if [ "${ref}" = "${END_MARK}" ]; then
+      ended=1
+      continue
+    fi
+    [[ "${ref}" =~ ${SAFE_PATH_RE} ]] || finish unreadable-config
+    for path in ${all_paths[@]+"${all_paths[@]}"}; do
+      case "${path}" in
+        "${ref}" | "${ref}"/*) finish config-reference-changed ;;
+      esac
+    done
+  done
+  exec 4<&- || finish internal-error
+  [ "${ended}" = 1 ] || finish unreadable-config
+  i=$((i + 1))
 done
 
 result=$(HOME=${work_dir} jq -rs --arg root "${root}" --argjson max "${max_percent}" \

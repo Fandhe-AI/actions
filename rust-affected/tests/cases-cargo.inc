@@ -188,7 +188,9 @@ changed a/src/lib.rs .cargo/config.toml; full "cargo: .cargo/config.toml の変�
 changed a/src/lib.rs; scoped "cargo: 一覧に無い .cargo/config.toml" "-p a -p b" 2/3; not_run "一覧に無い cargo の設定"
 cargo metadata --format-version 1 --offline > /dev/null 2>&1
 if [ -e "$RAN" ]; then ok; mv "$RAN" "$RAN.control2"; else ng "cargo: rustc-wrapper を使う対照が動かない"; fi
-printf '[[broken' > .cargo/config.toml; scoped "cargo: 壊れた .cargo/config.toml を読まない" "-p a -p b" 2/3
+# cargo には読ませないが、判定のために読む。読めなければ全体実行
+printf '[[broken' > .cargo/config.toml; full "cargo: 壊れた .cargo/config.toml" unreadable-config
+printf '[build]\njobs = 1\n' > .cargo/config.toml
 mkdir "$R/rt"; RT=$R/rt; scoped "cargo: 一時ディレクトリがリポジトリの中" "-p a -p b" 2/3
 
 # --- 差し替えを経由する依存（member でないパッケージの中の依存は --no-deps に現れない）
@@ -212,7 +214,8 @@ krate a a "$(printf '[dependencies]\nreg = { git = "file://%s" }' "$UP")"
 krate b b; krate z z
 krate vendor/reg reg "$(dep dependencies b ../../b)"
 if LOG=$(CARGO_NET_OFFLINE=false cargo generate-lockfile 2>&1); then
-  changed b/src/lib.rs; full "cargo: \\x エスケープの [patch]" dependency-override
+  # キーのエスケープは解かずに全体実行にする（読めない書き方）
+  changed b/src/lib.rs; full "cargo: \\x エスケープの [patch]" unreadable-config
   LOG=$(CARGO_NET_OFFLINE=false cargo metadata --format-version 1 2> /dev/null | jq -r '.packages[] | select(.name == "reg") | .source // "path"')
   if [ "$LOG" = path ]; then ok; else ng "cargo: \\x エスケープの [patch] を cargo が差し替えとして扱っていない: $LOG"; fi
 else
@@ -273,8 +276,23 @@ cargo_expect() { # 名前 期待 Running の行の正規表現 テスト名 pani
     pass) [ "$rc" = 0 ] && [ "$seen" = 1 ] && [ "$result" = ok ] && [ "$passed" -ge 1 ] 2> /dev/null && good=1 ;;
     absent) [ "$rc" = 0 ] && [ "$seen" = 0 ] && grep -q '^ *Finished ' <<< "$LOG" && good=1 ;;
   esac
-  if [ "$good" = 1 ]; then ok; else ng "$name: 期待 $want、rc=$rc 節=$seen 結果=$result passed=$passed: $LOG"; fi
+  if [ "$good" = 1 ]; then ok; else ng "$name: 期待 ${want}、rc=$rc 節=$seen 結果=$result passed=$passed: $LOG"; fi
 }
+
+# --- 設定の rustc-wrapper が member の中のスクリプトを指す（その変更は全 crate のコンパイルに効く）
+workspace '"a", "b", "z"'
+krate a a; krate b b; krate z z
+echo '#[test] fn t() { assert!(!cfg!(wrapped)); }' >> b/src/lib.rs
+mkdir -p .cargo && printf '[build]\nrustc-wrapper = "a/w.sh"\n' > .cargo/config.toml || exit 2
+printf '#!/bin/sh\nexec "$@"\n' > a/w.sh && chmod +x a/w.sh || exit 2
+lock
+LIB_B='Running unittests src/lib\.rs \(.*[/\\]b-[0-9a-f]+(\.exe)?\)'
+cargo_expect "rustc-wrapper: 変更前は b のテストが通る" pass "$LIB_B" t "" -- -p b
+printf '#!/bin/sh\nexec "$@" --cfg wrapped\n' > a/w.sh
+changed a/w.sh; full "rustc-wrapper: 指す先のスクリプトの変更" config-reference-changed
+# cargo は wrapper の中身を指紋に含めないので、新しい target ディレクトリで確かめる
+CARGO_TARGET_DIR=$ROOT/target-wrapper cargo_expect "rustc-wrapper: a の中の変更で b のテストが落ちる" fail "$LIB_B" t b/src/lib.rs:2: -- --workspace
+changed a/src/lib.rs; scoped "rustc-wrapper: 指していない変更" "-p a" 1/3
 
 # --- 範囲に入れた member 自身の feature は --workspace と同じにする
 # dev 依存で使う側の feature を別の member が有効にする（required-features のテストが範囲から外れない）

@@ -487,7 +487,8 @@ changed z/x; scoped "全差分: 除外されたファイルを指す symlink の
 SKIPPED=docs/x.md; scoped "全差分: 除外されたファイルを指す symlink" "-p a -p b -p z" 3/4
 SKIPPED=""
 
-# --- 依存の差し替え（[patch]・[replace]・paths）
+# --- 依存の差し替え（Cargo.toml の [patch]・[replace]、設定の [patch]・paths・include）。toml.jq がテーブルとキーの
+# 位置を読む。読めない書き方は unreadable-config
 override_case() { # 名前 期待（scoped か理由） 書くファイル 中身
   json_repo a:a: z:z:
   mkdir -p "$(dirname -- "$3")" && printf '%s\n' "$4" >> "$3" || exit 2
@@ -497,33 +498,37 @@ override_case() { # 名前 期待（scoped か理由） 書くファイル 中�
 }
 for line in '[patch.crates-io]' '[patch."https://example.invalid/x"]' '[ patch . crates-io ]' '["patch".x]' "['patch'.x]" '[replace]' \
   '[ replace ]' '[[patch.x]]' 'patch.crates-io.x = { path = "x" }' 'patch = { crates-io = {} }' "'patch'.x = {}" '"replace" = {}' \
-  '  [patch.x]' $'\t[patch.x]' '["\u0070atch".x]' '["\U00000070atch".x]' '[patch]' 'paths = ["x"]'; do
-  override_case "Cargo.toml: $line" dependency-override Cargo.toml "$line"
+  '  [patch.x]' $'\t[patch.x]' '[patch]' "['patch'.'file:///x']" $'[ patch\t.\t"x" ]' $'[patch."x"]\r' '[patch."file:\x2f\x2fx"]' \
+  $'[workspace]\n[patch.x]' $'[package]\nname = "a"\n\n[replace]'; do
+  override_case "Cargo.toml: $(printf %q "$line")" dependency-override Cargo.toml "$line"
 done
-# TOML の表記の揺れで差し替えのキーを隠せない（cargo 1.100 が差し替えとして受理するもの）。キーの位置の
-# バックスラッシュは種類を問わず差し替えとみなす（エスケープ \x・\u・\U、見出しの後ろの要素、差し替えでないキーも）
+# 先頭のキーのエスケープ（cargo 1.100 は \x・\u・\U を解いて差し替えとして受理する）と、読めない書き方
 for line in '["pa\x74ch"."file:///x"]' '["\x70atch".x]' '"pa\x74ch".x.reg = { path = "x" }' $'["\x5cu0070atch".x]' '["\U00000070atch".x]' \
-  "['patch'.'file:///x']" $'[ patch\t.\t"x" ]' $'\t[patch."x"]' $'[patch."x"]\r' $'"pa\\x74ch".x.reg = {}\r' 'patch = {' \
-  '  "pa\x74ch" = { x = {} }' '[patch."file:\x2f\x2fx"]' '["a"."b\x"]' '["a=b"."c\x"]' '"a\x" = 1' '# a \ comment' $'  continued \x5c' \
-  $'[target."cfg(windows)".x\x5cu0079]'; do
-  override_case "表記の揺れ: $(printf %q "$line")" dependency-override Cargo.toml "$line"
+  $'"pa\\x74ch".x.reg = {}\r' '  "pa\x74ch" = { x = {} }' '"a\x" = 1' 'patch = {' $'  continued \x5c' $'[target."cfg(windows)".x\x5cu0079]' \
+  $'\xef\xbb\xbf[workspace]' $'x = """\nunterminated' $'x = "a\nb"' 'x = 1 2' $'a = 1\na = 2 = 3' '[a' $'[a]\r\rb = 1' \
+  $'[\xd0\xb0]' 'x = ＝' $'x = "\xff"' '[[a]' 'a..b = 1' '.a = 1' 'a. = 1'; do
+  override_case "Cargo.toml: 読めない $(printf %q "$line")" unreadable-config Cargo.toml "$line"
 done
-# 値の中のバックスラッシュは見ない（キーの位置でない）。cargo が受理しない、または差し替えにならない表記も対照に置く
-for line in 'x = "a\\b"' 'rustflags = ["-C", "link-arg=/x\\y"]' 'x = { "a\x" = 1 }' '"раtch".x = 1' '[workspace.metadata]'; do
-  override_case "表記の揺れ（対照）: $(printf %q "$line")" scoped Cargo.toml "$line"
-done
-override_case "Cargo.toml: BOM" dependency-override Cargo.toml $'\xef\xbb\xbf[workspace]'
+# 差し替えでないもの（[package] などの中の include・paths を含む）
 for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "patch tool"' '[workspace.metadata.patch]' \
-  'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]'; do
-  override_case "Cargo.toml: $line" scoped Cargo.toml "$line"
+  'replace-with = "vendored"' '[source.crates-io]' 'patches = 1' 'patch-x = 1' '[workspace.dependencies]' 'paths = ["x"]' 'include = ["x"]' \
+  $'[package]\ninclude = ["src/**"]' $'[workspace.package]\ninclude = ["x"]\nexclude = ["y"]' $'[package]\nreadme = "R.md"\ninclude = [\n  "a",\n  "b",\n]' \
+  $'[package]\nfoo.patch = 1' $'x = """\n[patch.x]\n"""' $'x = \'\'\'\n[patch]\n\'\'\'' $'members = [\n  ["patch"],\n]' \
+  '["a"."b\x"]' '["a=b"."c\x"]' '# a \ comment' 'x = "a\\b"' 'rustflags = ["-C", "link-arg=/x\\y"]' 'x = { "a\x" = 1 }' '"раtch".x = 1' \
+  '[workspace.metadata]' $'x = {\n  patch = 1,\n}' $'[target."cfg(a = \\"b\\")".dependencies]\nx = 1' $'x = 1979-05-27T07:32:00Z\ny = -1.5e3\nz = true'; do
+  override_case "Cargo.toml: 差し替えでない $(printf %q "$line")" scoped Cargo.toml "$line"
 done
 for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml docs/y/.Cargo/CONFIG docs/x/.cargo/config.toml; do
   override_case "設定 $f" dependency-override "$f" 'paths = ["../x"]'
 done
 override_case "設定の include" dependency-override .cargo/config.toml 'include = "other.toml"'
 override_case "設定の [patch]" dependency-override .cargo/config.toml '[patch.crates-io]'
-override_case "設定の差し替えでないもの" scoped .cargo/config.toml $'[build]\nrustflags = []\n[source.crates-io]\nreplace-with = "v"'
+override_case "設定のドット付きの patch" dependency-override .cargo/config.toml 'patch.crates-io.x = { path = "x" }'
+override_case "設定の差し替えでないもの" scoped .cargo/config.toml $'[build]\nrustflags = []\n[source.crates-io]\nreplace-with = "v"\n[alias]\nx = """run"""'
+override_case "設定の [package] 風の include" scoped .cargo/config.toml $'[alias]\ninclude = "run"'
 override_case "設定でない .cargo のファイル" scoped .cargo/other.toml 'paths = ["x"]'
+override_case "設定のキーのエスケープ" unreadable-config .cargo/config.toml $'[build]\n"rustc-wr\\x61pper" = "w"'
+override_case "設定の読めない書き方" unreadable-config .cargo/config.toml $'[build\nx = 1'
 json_repo a:a: z:z:
 mkdir -p .cargo && printf 'paths = ["x"]\n' > "$ROOT/cfg$n" && ln -s "$ROOT/cfg$n" .cargo/config.toml && git add -A
 changed a/x; full "差し替え: 設定が symlink" dependency-override
@@ -543,6 +548,49 @@ MANIFEST=a/Cargo.toml; scoped "差し替え: member の manifest から（対照
 mv Cargo.toml c.toml; full "差し替え: workspace のルートの Cargo.toml が無い" dependency-override
 ln -s c.toml Cargo.toml; full "差し替え: workspace のルートの Cargo.toml が symlink" dependency-override
 MANIFEST=Cargo.toml
+
+# --- 設定がビルド全体に効くファイルを指す（その変更は crate の中にあっても全体実行）
+ref_case() { # 名前 期待（scoped か理由） 設定のファイル 中身 変更するパス（code-files）[skip されたパス]
+  json_repo a:a: 'b:b:n>a' z:z: y:y:
+  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "$4" > "$3" && git add -A > /dev/null 2>&1 || exit 2
+  changed "$5"; SKIPPED=${6:-}
+  case "$2" in -p*) scoped "設定の参照先: $1" "$2" ;; *) full "設定の参照先: $1" "$2" ;; esac
+  SKIPPED=""
+}
+for key in rustc rustc-wrapper rustc-workspace-wrapper rustdoc; do
+  ref_case "build.$key" config-reference-changed .cargo/config.toml $'[build]\n'"$key = \"a/w.sh\"" a/w.sh
+  ref_case "build.${key}（skip された変更）" config-reference-changed .cargo/config.toml $'[build]\n'"$key = \"a/w.sh\"" z/x a/w.sh
+  ref_case "build.${key}（指していない変更）" "-p z" .cargo/config.toml $'[build]\n'"$key = \"a/w.sh\"" z/x
+done
+ref_case "ドット付きキー" config-reference-changed .cargo/config.toml 'build.rustc-wrapper = "a/w.sh"' a/w.sh
+ref_case "インラインテーブル" config-reference-changed .cargo/config.toml 'build = { rustc-wrapper = "a/w.sh" }' a/w.sh
+ref_case "target.runner" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "a/run.sh"' a/run.sh
+ref_case "target.runner（配列）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = ["a/run.sh", "--x"]' a/run.sh
+ref_case "target.runner（cfg）" config-reference-changed .cargo/config.toml $'[target.\'cfg(unix)\']\nrunner = "a/run.sh"' a/run.sh
+ref_case "target.linker" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh"' a/ld.sh
+ref_case "host.linker" config-reference-changed .cargo/config.toml $'[host]\nlinker = "a/ld.sh"' a/ld.sh
+ref_case "build.target の target spec" config-reference-changed .cargo/config.toml $'[build]\ntarget = "a/spec.json"' a/spec.json
+ref_case "build.target の target spec（ルートの直下）" config-reference-changed a/.cargo/config.toml $'[build]\ntarget = "spec.json"' a/spec.json
+ref_case "[env] の relative なパス" config-reference-changed .cargo/config.toml $'[env]\nX = { value = "a/data", relative = true }' a/data/f.json
+ref_case "[env] の relative なパス（配下でない）" "-p a -p b" .cargo/config.toml $'[env]\nX = { value = "a/data", relative = true }' a/database.rs
+ref_case "下の階層の設定の基準" config-reference-changed a/.cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "./run.sh"' a/run.sh
+ref_case "下の階層の設定の基準（..）" config-reference-changed a/.cargo/config.toml $'[build]\nrustc-wrapper = "../z/w.sh"' z/w.sh
+ref_case "パスの .. の正規化" config-reference-changed .cargo/config.toml $'[build]\nrustc-wrapper = "z/../a/w.sh"' a/w.sh
+ref_case "名前の似たファイル" "-p a -p b" .cargo/config.toml $'[build]\nrustc-wrapper = "a/w"' a/w2.sh
+ref_case "PATH から探す名前" "-p a -p b" .cargo/config.toml $'[build]\nrustc-wrapper = "w.sh"' a/w.sh
+ref_case "リポジトリの外の絶対パス" "-p a -p b" .cargo/config.toml $'[build]\nrustc-wrapper = "/usr/local/bin/w"' a/w.sh
+ref_case "リポジトリのルートを指す" unreadable-config .cargo/config.toml $'[build]\nrustc-wrapper = "./"' a/x
+for body in $'[build]\nrustflags = ["-L", "a"]' $'[build]\nrustflags = ["-C", "link-arg=@a/args"]' $'[target.x]\nrustflags = ["-Clinker=a/ld"]' \
+  $'[build]\nrustdocflags = ["--html-in-header", "a/h.html"]' $'[env]\nX = "a/b"' $'[env]\nX = { value = "a/b" }' $'[env]\nX = { relative = true }' \
+  $'[env]\nX = { value = "a", relative = "yes" }' $'[target.x86_64-unknown-linux-gnu.mylib]\nrustc-link-search = ["a"]' $'[unstable]\nbuild-std = ["std"]' \
+  $'[build]\nrustc-wrapper = "a/w\\x2esh"' $'[target.x]\nrunner = """a/run.sh"""'; do
+  ref_case "読めない $(printf %q "$body")" unreadable-config .cargo/config.toml "$body" z/x
+done
+ref_case "対象外のキー" "-p z" .cargo/config.toml $'[build]\njobs = 2\nrustflags = ["-C", "opt-level=s"]\n[term]\ncolor = "never"\n[target.x]\nrustflags = ["-C", "target-feature=+crt-static"]' z/x
+json_repo a:a: 'b:b:n>a' z:z:
+mkdir -p "$CARGO_HOME" && printf '[build]\nrustc-wrapper = "%s/a/w.sh"\n' "$R" > "$CARGO_HOME/config.toml"
+changed a/w.sh; full "設定の参照先: CARGO_HOME の設定がリポジトリの中を指す" config-reference-changed
+mv "$CARGO_HOME/config.toml" "$CARGO_HOME/config.toml.ref"; scoped "設定の参照先: CARGO_HOME の設定を外した対照" "-p a -p b" 2/3
 
 # --- 想定外の JSON
 bad_json() { # 名前 jq の式
@@ -668,7 +716,7 @@ fake_tool jq 'case "$1" in -nj) exec "$REAL_JQ" "$@" ;; esac; exit 5'; full "パ
 # shellcheck disable=SC2016
 fake_tool jq 'case "$1" in -nj) printf "/elsewhere"; exit 0 ;; esac; exec "$REAL_JQ" "$@"'; full "ルートが往復で変わる" repo-root-failed
 # 以降は 2 回目の jq（-f）だけを差し替える
-fake_jq() { fake_tool jq 'case "$*" in *" -f "*) ;; *) exec "$REAL_JQ" "$@" ;; esac
+fake_jq() { fake_tool jq 'case "$*" in *"/affected.jq"*) ;; *) exec "$REAL_JQ" "$@" ;; esac
 '"$1"; }
 fake_jq 'exit 5'; full "グラフの jq が失敗" graph-failed
 fake_jq 'exit 0'; full "グラフの jq の出力が空" graph-failed
@@ -697,10 +745,13 @@ for missing in cargo git jq mktemp cat tr tail grep sed sort comm; do
   TEST_PATH=$MIN; full "$missing が無い" missing-tool
 done
 TEST_PATH=$FAKE:$REAL_PATH
-mkdir -p "$R/sub" "$ROOT/other/sub"; cp "$SUT" "$(dirname -- "$SUT")/affected.jq" "$R/sub/" || exit 2
+mkdir -p "$R/sub" "$ROOT/other/sub"; cp "$SUT" "$(dirname -- "$SUT")/affected.jq" "$(dirname -- "$SUT")/toml.jq" "$R/sub/" || exit 2
 SAVE=$SUT; SUT=sub/affected.sh; export CDPATH=$ROOT/other; scoped "相対パスで呼んだときの CDPATH" "-p a" 1/2; unset CDPATH; SUT=$SAVE
-mkdir -p "$ROOT/nojq"; cp "$SUT" "$ROOT/nojq/affected.sh"; SAVE=$SUT; SUT=$ROOT/nojq/affected.sh
+mkdir -p "$ROOT/nojq"; cp "$SUT" "$ROOT/nojq/affected.sh"; cp "$(dirname -- "$SUT")/toml.jq" "$ROOT/nojq/"; SAVE=$SUT; SUT=$ROOT/nojq/affected.sh
 full "affected.jq が無い" graph-failed
+mkdir -p "$ROOT/notoml"; cp "$SAVE" "$(dirname -- "$SAVE")/affected.jq" "$ROOT/notoml/"; SUT=$ROOT/notoml/affected.sh
+full "toml.jq が無い" unreadable-config
+SUT=$ROOT/nojq/affected.sh
 sed 's/^max_percent=.*/&; echo "${UNBOUND_FOR_TEST}"/' "$SAVE" > "$SUT"
 ensure_hist; OUT=$(PATH=$TEST_PATH CODE_FILES=$LIST RUNNER_TEMP=$RT "$SUT_BASH" "$SUT" 2> /dev/null); RC=$?
 if [ "$RC" = 0 ] && [ "$OUT" = $'scope=\nreason=internal-error\naffected-count=\nmember-count=' ]; then ok; else ng "未束縛の変数: rc=$RC $OUT"; fi
