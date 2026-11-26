@@ -5,7 +5,8 @@
 # 残る競合）・応答を受け取った書き込みを再送しない・最後に終わった通知が正常終了なら、そのときの状態が目標を満たす・
 # どの通知も 0 か 1 で終わる・必ず終わる・どの通知の REST の回数も予算（300）以内。一覧の遅れが無い試行では、さらに、
 # 失敗した通知が最後の観測で目標の状態を見ていない（読み取りの失敗を受けた通知と、行われなかった起票に成否の分からない
-# 応答〔5xx など〕を受けた通知は除く。後者は、作成者の一覧で見つからない間は起票し直さずに失敗する〔README〕）。応答の喪失・拒否・読めない応答と、
+# 応答〔5xx など〕を受けた通知と、自分の起票を作成者の一覧で見つけられなかったのが遅れの最中だけだった通知は除く。後の 2 つは、
+# 作成者の一覧で自分の起票が見つからない間は起票し直さずに失敗する〔README〕）。応答の喪失・拒否・読めない応答と、
 # 一覧の遅れを混ぜる（4xx を返したのに書き込まれていた、というサーバーの不具合は混ぜない。単発のテストで扱う）。
 # PAR_TRIALS（既定 12）と PAR_SEED（既定 1）で回数と乱数を変えられる
 
@@ -154,7 +155,7 @@ par_trial() { # 名前
   if [ "$PAR_LAG" = 0 ] || { [ "$PAR_LAG" = 2 ] && [ ! -e "$STUB/creator.json" ]; }; then
     for i in $PAR_STARTED; do
       if [ "$(cat "$STUB/sched/exit.$i" 2> /dev/null)" = 1 ] && ! grep -qvE '^(issue-create|issue-close|issue-update|label-create)$' "$STUB/fails.$i" 2> /dev/null &&
-        par_goal_seen "$i"; then
+        ! par_lag_excused "$STUB" "$i" && par_goal_seen "$i"; then
         bad="$bad 通知 $i が、最後の観測で目標の状態を見たのに失敗した"
       fi
     done
@@ -168,6 +169,18 @@ par_trial() { # 名前
   PAR_RESULTS="$PAR_RESULTS $(cat "$STUB/sched/exit.$last" 2> /dev/null)/$(sed -n 's/^result=//p' "$STUB/sched/out.$last" 2> /dev/null)"
 }
 
+# 作成者の一覧の遅れが原因の失敗か: 行ったのに成否の分からない応答を返した起票（応答の喪失・読めない応答。断られた起票は
+# 含めない）があり、探索のたびに「まだ無い」と出し（探索の回数とその行数が同じなので、見つけた探索も、読めなかった探索も
+# 無い。成否は最後まで分からなかった）、その探索がどれも遅れの最中だった。遅れが無いときに見つからなかった探索や、見つけた
+# 探索があれば除かない
+par_lag_excused() { # STUB 通知
+  local log=$1/sched/log.$2 seq=$1/lookup-seq.$2 missed lookups
+  [ -e "$1/create-unanswered.$2" ] && [ -s "${seq}" ] || return 1
+  ! grep -qvx lagged "${seq}" || return 1
+  missed=$(grep -c 'この起動の起票がまだ無い$' "${log}" 2> /dev/null)
+  lookups=$(grep -c . "${seq}")
+  [ "${missed:-0}" = "${lookups}" ]
+}
 par_goal_seen() { # 通知。最後に読んだ run と Issue の一覧（snap）が目標を満たすか
   local run now
   [ -e "$STUB/snap.$1.run" ] && [ -e "$STUB/snap.$1.list" ] || return 1
@@ -183,6 +196,26 @@ par_goal_seen() { # 通知。最後に読んだ run と Issue の一覧（snap�
   esac
 }
 
+# par_lag_excused の境界（成否の分からない起票・探索ごとの遅れ・「まだ無い」と「見つけた」のログ）
+excused_case() { # 名前 期待（yes / no） 成否の分からない起票（yes / no） 探索ごとの遅れ（lagged / live を空白区切り） まだ無い 見つけた
+  local d=$ROOT/excused.$((++EXCUSED_N)) k
+  mkdir -p "$d/sched" || exit 2
+  : > "$d/sched/log.1"; : > "$d/lookup-seq.1"
+  [ "$3" != yes ] || : > "$d/create-unanswered.1"
+  for k in $4; do echo "$k" >> "$d/lookup-seq.1"; done
+  for ((k = 0; k < $5; k++)); do echo "main-red-issue: 作成者の一覧に、この起動の起票がまだ無い" >> "$d/sched/log.1"; done
+  for ((k = 0; k < $6; k++)); do echo "main-red-issue: 作成者の一覧で、この起動の起票を見つけた" >> "$d/sched/log.1"; done
+  CASE="並行: 遅れが原因の失敗の判定（$1）" LOG="" RC=- STUB=$d
+  eq "除く" "$(par_lag_excused "$d" 1 && echo yes || echo no)" "$2"
+}
+EXCUSED_N=0
+excused_case "応答の分からない起票を、遅れの最中の探索 2 回で見つけない" yes yes "lagged lagged" 2 0
+excused_case "応答の分からない起票を、遅れの最中の探索 1 回で見つけない" yes yes "lagged" 1 0
+excused_case "断られた起票（成否は分かっている）" no no "lagged lagged" 2 0
+excused_case "後の探索で見つけた" no yes "lagged live" 1 1
+excused_case "遅れの無い探索で見つからない" no yes "lagged live" 2 0
+excused_case "見つからないログが探索より少ない" no yes "lagged lagged" 1 0
+excused_case "探索していない" no yes "" 0 0
 RANDOM=${PAR_SEED:-1}
 PAR_MAX=6 PAR_RESULTS=""
 # 復旧の型: 最初の起票の応答を失い、作成者の一覧も遅れている間に、新しい run の完了で別の通知が動く（その通知の書き込みが、

@@ -247,3 +247,16 @@ read -r u m <<< "$(reserve_line 1)"
 b=$((u + m))
 at_budget "$b" reopen_burst
 eq "確保量ちょうど（$b）で止まらない" "$RC/$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0/0
+
+# 本文に起動の目印（人が書き写したものを含む）がある行を捨てた一覧で見ても、単体取得の対象にはしない（ラベルを見た事実は、
+# ラベルが付かなかった起票と判定しない根拠にだけ使う）。60 件の本文にこの起動の目印を足した版
+reopen_burst_marked() {
+  new completed success; issue 1; fill_page 99
+  edit ". + [range(2000; 2060) | {number: ., state: \"closed\", title: \"t\", body: \"<!-- main-red-issue:123 -->\n$K_F\n<!-- main-red-by:9001-1 -->\nx\", $BOT, labels: [{name: \"main-red:123\"}]}]"
+  hook issue-close 1 edit 'map(if .number >= 2000 then .state = "open" else . end)'
+  hook issues-page 10 edit 'map(if .number >= 2000 then .state = "closed" else . end)'
+}
+CASE="捨てた一覧の副作用（起動の目印のある行）"
+SUT=$FULL; reopen_burst_marked; run_sut
+eq "close して終わる" "$RC/$(writes)/$(sed -n 's/^result=//p' "$STUB/out")" "0/issue-close/closed"
+eq "捨てた一覧で見た番号を単体取得しない" "$(grep -cE 'issues/20[0-5][0-9]( |$)' "$STUB/calls")" 0
