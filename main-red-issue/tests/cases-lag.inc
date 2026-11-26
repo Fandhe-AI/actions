@@ -352,6 +352,23 @@ for c in "created_label_on_reread:読み直しのページで初めて見えた"
   check "緑: ${name}起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
   eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
 done
+# ラベルの付かなかった起票の close を決めた後でも、書き込み直前の確認で（本文の管理の印が一時的に消えた状態で）ラベルを
+# 見たら、判定と同じ規則で評価し直して close しない。直前の確認の単体取得の前に人が印を戻してラベルを外しても同じ（PR #299）
+# 観測（run の一覧 1、ページ 1〜4）、起票（ラベルなしの応答。確認は run の一覧 2、ページ 5〜8）、確かめる観測（3、ページ 9〜12。
+# 1100 を単体取得 1 でラベルなしと見て close を決める）、直前の確認（4、ページ 13〜16、単体取得 2）
+orphan_seen_at_final_check() { # [直前の確認の後の観測で、run をこの結果にする]
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook issues-page 13 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
+  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  [ -z "${1:-}" ] || hook run-list 5 run completed "$1"
+}
+orphan_seen_at_final_check
+check "赤: close を決めた後、直前の確認でラベルを見たら close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "評価し直して中止する" "$(printf '%s\n' "$LOG" | grep -c '判定した後に状態が変わった')" 1
+orphan_seen_at_final_check success
+check "緑: close を決めた後、直前の確認でラベルを見たら close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
 # 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
 new completed failure; labeled; fill_page; : > "$STUB/drop-label"
 check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"

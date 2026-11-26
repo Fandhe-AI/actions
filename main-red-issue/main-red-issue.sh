@@ -544,6 +544,13 @@ fetch_kind() { # 番号
   has "${FRESH}" "$1" || FRESH="${FRESH} $1"
 }
 
+# ラベルの付かなかったこの起動の起票（close してよいもの）かどうか。判定（classify）と書き込み直前の確認（gh_write）は、
+# その時点までに集めた観測の全体に対してこの同じ規則を評価する。調べる番号は SEEN か CREATED なので、SEEN に無ければこの
+# 起動の起票。一度でもラベルを見ていれば（SEEN と、捨てた一覧や管理の印の無い行で見た MINE_LABELED）、人が外したものとして触らない
+is_orphan() { # 番号 種別
+  [ "$2" = unlabeled ] && ! has "${SEEN} ${MINE_LABELED}" "$1"
+}
+
 # 観測した 1 件を、管理対象（OWN と、最小の番号の KEEP）・ラベルの付かなかったこの起動の起票（ORPHAN）・KINDS / MARKS に入れる
 classify() { # 番号 種別 目印
   case "$2" in
@@ -552,9 +559,7 @@ classify() { # 番号 種別 目印
       if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=$2 KEEP_BY=$3; fi
       ;;
     unlabeled)
-      # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票。一度でもラベルを見ていれば（SEEN と、捨てた
-      # 一覧で見た MINE_LABELED）、人が外したものとして触らない
-      if ! has "${SEEN} ${MINE_LABELED}" "$1"; then ORPHAN=$1; fi
+      if is_orphan "$1" "$2"; then ORPHAN=$1; fi
       ;;
   esac
   KINDS="${KINDS} $1/$2" MARKS="${MARKS} $1=$3"
@@ -696,6 +701,12 @@ gh_write() { # メソッド、以降は gh api の引数
       changed
       return 1
     done
+    # ラベルの付かなかった起票の close は、直前の一覧と単体取得で集めた観測（印が消えた行で見たラベルを含む）までを入れて、
+    # 判定と同じ規則で評価し直す。判定時の分類と比べるだけでは、確認の途中で見たラベルを見落とす（FOUND は最後に取得した対象のもの）
+    if [ "${ACTION}" = close-orphan ] && ! is_orphan "${TARGET}" "${FOUND}"; then
+      changed
+      return 1
+    fi
   fi
   spend 1
   WRITE=unknown
