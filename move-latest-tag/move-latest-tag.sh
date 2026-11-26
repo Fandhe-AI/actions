@@ -16,28 +16,23 @@
 # 待ちは既定で 3 秒 x 19 回 = 約 1 分が上限。反映の遅れは数秒〜数十秒を見込み、それを超える
 # 遅れは本物の異常として失敗させる。
 #
-# 読み直しの判定（読み直した値を resolved、付け替え先を SHA とする。付け替え前の値は使わない）:
-#   - 40 桁の 16 進で SHA と完全一致（成功はこれだけ）   -> 成功
-#   - 40 桁の 16 進で、compare API が ahead（resolved は SHA の真の祖先）
-#                                                       -> 反映待ち（間隔を置いて再読み、上限で失敗）
-#   - 40 桁の 16 進で、compare が behind / diverged（祖先でない）
-#                                                       -> 連続 3 回続いたら失敗（下記）
-#   - GET の失敗・空・16 進でない応答、compare の失敗・想定外の値、
-#     SHA と違うのに compare が identical（矛盾した応答）-> 読めなかった回として数え、再読み
+# 読み直しの判定（読み直した値を resolved、付け替え先を SHA とする）:
+#   - resolved が 40 桁の 16 進で SHA と完全一致（成功はこれだけ）-> 成功
+#   - それ以外（古い値・別の値・GET の失敗・空・16 進でない応答）-> 同じ扱いで、間隔を置いて
+#     共通の上限まで再読みし、それでも一致しなければ失敗
 #   gh の呼び出しは終了ステータスを見る。失敗した呼び出しが stdout に何か残しても（エラー本文、
-#   SHA や behind に見える文字列）出力は捨てて「読めなかった回」にする。
-# 「付け替え前の値」ではなく「先端の祖先か」で判定する理由: 古い読み取りは付け替え前の読み取り
-# 自体でも起こり、それを基準にすると本当の旧値が返ったときに「別の値」と誤判定する。祖先なら、
-# 古い読み取りがどの世代を返しても反映待ちと見なせる。そのため付け替え前の読み取りはしない
-# （一時的な GET の失敗で付け替え自体が止まることも無くなる）。
-# 祖先でない値を即失敗にしない理由: main の履歴が書き換わった（force push）後は、正しく付け替えても
-# 反映前の GET が返す旧 SHA が新しい先端に対して behind / diverged になる。1 回で失敗にすると
-# 正常な付け替えを落とすため、祖先でない値が連続 3 回（間隔 2 回分 = 既定で 6 秒）続いたら失敗にする
-# （祖先の値が間に入ると数え直す。読めなかった回は数えも数え直しもしない）。別の何かが動かした
-# 場合は数秒で失敗する。
-# 制約: 誰かが latest を先端の祖先（古いコミット）へ動かした場合は反映待ちと区別できず、
-# 約 1 分待ってから失敗になる（即失敗にはならない）。
-# タグが無い（POST で新規作成する）ときの最初の GET が 404 などで読めないのは「読めなかった回」。
+#   SHA に見える文字列）出力は捨てて「読めなかった回」にする。
+# 古い値と別の値を区別して即失敗にしない理由（Issue の当初案「別の値は即失敗」から変えた）:
+# 付け替え前の値（PATCH 前の読み取り自体が古いことがある）も、先端の祖先かどうか（main の履歴を
+# 書き換えた後は反映前の旧 SHA が祖先でなくなる）も、反映遅れと外からの変更を確実には区別できない。
+# 区別を誤ると正常な付け替えを落とすので、区別せず上限まで待つ。外から latest が動かされた場合も
+# 約 1 分後の失敗になる。
+# 付け替え前の SHA は比較の基準に使わない。ただしタグの存在確認の GET（200 なら PATCH、404 なら
+# POST を選ぶ）は付け替え前に必要で、200 / 404 以外ならその失敗で付け替えずに失敗する。
+# compare API は成否の判定に使わない。失敗したときに、最後に読んだ値が先端に対してどの関係
+# （ahead / behind / diverged / identical）かをメッセージに出して原因を追えるようにするためだけに、
+# 失敗の直前に 1 回呼ぶ（呼べない・想定外の値なら「不明」）。誤成功の経路にはならない。
+# タグが無い（POST で新規作成する）ときの最初の GET が 404 などで読めないのは、同じく再読みする。
 set -euo pipefail
 
 REPO=${REPO:?REPO が要る}
@@ -57,7 +52,6 @@ if (((MAX_READS - 1) * INTERVAL > 120)); then
   echo "::error::待ちの合計 (READBACK_MAX_READS - 1) x READBACK_INTERVAL は 120 秒以下にする"
   exit 2
 fi
-NOT_ANCESTOR_LIMIT=3
 
 is_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 
@@ -111,36 +105,29 @@ esac
 
 # concurrency group が run を直列化するため、この検証の間に別 run が tag を
 # 動かすことはない（期待値はこの run が解決したブランチ先端）。
-last=
 resolved=
-rel=
-not_ancestor=0
+status=
+last=読めず
 for ((i = 1; i <= MAX_READS; i++)); do
   capture resolved gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha'
-  last=読めず
   if is_sha "${resolved}"; then
-    last=${resolved}
     if [ "${resolved}" = "${SHA}" ]; then
       echo "latest -> ${resolved}"
       exit 0
     fi
-    capture rel gh api "repos/${REPO}/compare/${resolved}...${SHA}" --jq '.status'
-    case "${rel}" in
-      ahead) not_ancestor=0 ;; # resolved は SHA の真の祖先。反映待ち
-      behind | diverged)
-        not_ancestor=$((not_ancestor + 1))
-        if ((not_ancestor >= NOT_ANCESTOR_LIMIT)); then
-          echo "::error::付け替え後の latest が ${resolved} で、期待値 ${SHA} の祖先ではない状態が ${not_ancestor} 回続いた（${rel}。別の何かが動かした）"
-          exit 1
-        fi
-        ;;
-      # 失敗・想定外の値、および SHA と違うのに identical（矛盾した応答）は読めなかった回
-      *) last=読めず ;;
-    esac
+    last=${resolved}
+  else
+    last=読めず
   fi
   if ((i < MAX_READS)); then
     sleep "${INTERVAL}"
   fi
 done
-echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後の読み取り: ${last})"
+# 診断用（上記）。表示するのは検証済みの値だけ
+rel=不明
+if is_sha "${last}"; then
+  capture status gh api "repos/${REPO}/compare/${last}...${SHA}" --jq '.status'
+  case "${status}" in ahead | behind | diverged | identical) rel=${status} ;; esac
+fi
+echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後に読んだ値: ${last}、先端との関係: ${rel})"
 exit 1

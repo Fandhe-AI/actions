@@ -42,4 +42,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
-        run: bash move-latest-tag/move-latest-tag.sh
+        run: |
+          set -euo pipefail
+          bash move-latest-tag/move-latest-tag.sh

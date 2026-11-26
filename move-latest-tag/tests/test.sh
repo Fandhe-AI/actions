@@ -71,58 +71,87 @@ lines() { wc -l < "$1" | tr -d ' '; }
 ok_rc() { [ "$rc" -eq 0 ]; }
 ng_rc() { [ "$rc" -eq 1 ]; }
 
-# --- 受け入れ条件（200: 読み直しの値が先端の祖先か）---
+# --- 受け入れ条件（古い値・別の値は区別せず、上限まで読み直す）---
+new 200 "$OLD" "$TIP"
+run READBACK_INTERVAL=6
+ok_rc && [ "$(lines "$S/sleeps")" = 1 ] && [ "$(head -n1 "$S/sleeps")" = 6 ] && grep -q "latest -> $TIP" "$S/out" && [ "$(lines "$S/compares")" = 0 ]
+check "1 回目は古く 2 回目で一致 -> 成功（1 回待つ・間隔は 6 秒・compare は使わない）" $?
+
 new 200 "$OLD" "$TIP"
 cmp_is "$OLD" ahead
-run READBACK_INTERVAL=6
-ok_rc && [ "$(lines "$S/sleeps")" = 1 ] && [ "$(head -n1 "$S/sleeps")" = 6 ] && grep -q "latest -> $TIP" "$S/out"
-check "1 回目は古い祖先で 2 回目で一致 -> 成功（1 回待つ・間隔は 6 秒）" $?
+run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+ok_rc
+check "古い値の後、上限より前に一致 -> 成功" $?
 
 new 200 "$OLD"
 cmp_is "$OLD" ahead
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out"
-check "上限まで祖先 -> 上限（4 回）で失敗・待ちは 3 回" $?
+ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD}、先端との関係: ahead" "$S/out"
+check "上限まで古い（祖先）-> 上限（4 回）で失敗・待ちは 3 回・最後の値と関係を出す" $?
 
 for st in behind diverged; do
-  new 200 "$OTHER"
+  new 200 "$OTHER" "$OTHER" "$TIP"
   cmp_is "$OTHER" $st
-  run READBACK_INTERVAL=0
-  ng_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/sleeps")" = 2 ] && grep -q "$st" "$S/out"
-  check "祖先でない値 ($st) が 3 回続く -> 3 回目で失敗（待ち 2 回 = 数秒）" $?
+  run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+  ok_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/sleeps")" = 2 ]
+  check "祖先でない値 ($st) の後、上限より前に一致 -> 成功（履歴書き換え後の旧 SHA。即失敗しない）" $?
+
+  # 上限の直後（5 回目）に先端 SHA を置く。上限で止まり、そこへ到達しないことを GET の回数で見る
+  new 200 "$OTHER" "$OTHER" "$OTHER" "$OTHER" "$TIP"
+  cmp_is "$OTHER" $st
+  run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+  ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q "先端との関係: $st" "$S/out" && ! grep -q "latest -> " "$S/out"
+  check "祖先でない値 ($st) が上限まで続く -> 上限（4 回）で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 done
 
-new 200 "$OTHER" "$OTHER" "$TIP"
-cmp_is "$OTHER" diverged
-run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/gets")" = 3 ]
-check "祖先でない値が 2 回 -> 3 回目で先端に一致 -> 成功（履歴書き換え後の旧 SHA）" $?
-
-new 200 "$OTHER" "$OLD" "$OTHER" "$OLD" "$OTHER" "$OLD" "$TIP"
-cmp_is "$OTHER" behind
-cmp_is "$OLD" ahead
-run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/gets")" = 7 ]
-check "祖先でない値と祖先の値が交互 -> 祖先で数え直すので失敗せず、一致で成功" $?
-
-new 200 "$OTHER" "$OLD"
+new 200 "$OTHER" "$OLD" "$OTHER" "$OLD" "$TIP"
 cmp_is "$OTHER" diverged
 cmp_is "$OLD" ahead
-run READBACK_MAX_READS=6 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 6 ] && grep -q '6 回' "$S/out"
-check "交互のまま上限 -> 上限で失敗" $?
+run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ]
+check "祖先でない値と祖先の値が交互 -> 上限で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 
-new 200 "$OTHER" ERR "$OTHER" ERR "$OTHER"
+new 200 "$OTHER" "$OLD" "$OTHER" "$TIP"
 cmp_is "$OTHER" diverged
-run READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 5 ]
-check "読めなかった回は祖先でない値の数を数え直さない -> 3 回目の祖先でない値で失敗" $?
+cmp_is "$OLD" ahead
+run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+ok_rc && [ "$(lines "$S/gets")" = 4 ]
+check "交互の後、上限の回で一致 -> 成功" $?
 
-new 200 "$OTHER" "$OLD" "$OTHER" "$OLD" "$OTHER"
-cmp_is "$OTHER" diverged
+# --- compare は診断だけ（成否に効かない）---
+new 200 "$OLD"
+run READBACK_MAX_READS=3 READBACK_INTERVAL=0
+ng_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/compares")" = 1 ] && grep -q '先端との関係: 不明' "$S/out"
+check "compare が失敗 -> 関係は不明と出し、失敗は変わらない（compare は失敗の直前に 1 回だけ）" $?
+
+new 200 "$OLD"
+cmp_is "$OLD" strange
+run READBACK_MAX_READS=3 READBACK_INTERVAL=0
+ng_rc && grep -q '先端との関係: 不明' "$S/out" && ! grep -q strange "$S/out"
+check "compare が想定外の値 -> 値を出さず不明" $?
+
+new 200 "$OLD"
+echo "FAIL:behind" > "$S/cmp/$OLD"
+run READBACK_MAX_READS=3 READBACK_INTERVAL=0
+ng_rc && grep -q '先端との関係: 不明' "$S/out"
+check "compare が失敗しつつ behind を出す -> 拾わず不明" $?
+
+new 200 "$OLD" "$TIP"
+cmp_is "$OLD" identical
 run READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 5 ]
-check "compare の失敗（読めなかった回）は祖先でない値の数を数え直さない" $?
+ok_rc && [ "$(lines "$S/gets")" = 2 ] && [ "$(lines "$S/compares")" = 0 ]
+check "compare が identical でも、SHA と違う値は成功ではない（再読みして一致で成功・compare は成否に使わない）" $?
+
+new 200 "$OLD"
+cmp_is "$OLD" identical
+run READBACK_MAX_READS=3 READBACK_INTERVAL=0
+ng_rc && [ "$(lines "$S/gets")" = 3 ] && ! grep -q "latest -> " "$S/out" && grep -q '先端との関係: identical' "$S/out"
+check "SHA と違うのに identical -> 成功にならず上限で失敗" $?
+
+new 200 ERR
+run READBACK_MAX_READS=3 READBACK_INTERVAL=0
+ng_rc && [ "$(lines "$S/compares")" = 0 ] && grep -q '最後に読んだ値: 読めず、先端との関係: 不明' "$S/out"
+check "最後が読めなかった -> compare せず「読めず・不明」" $?
 
 # --- 失敗した呼び出しの stdout は値として拾わない ---
 new 200 FAILTIP "$TIP"
@@ -132,45 +161,14 @@ check "タグの GET が失敗しつつ先端の SHA を出す -> 成功にせ�
 
 new 200 FAILTIP
 run READBACK_MAX_READS=3 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 3 ] && grep -q '読めず' "$S/out"
+ng_rc && [ "$(lines "$S/gets")" = 3 ] && grep -q '読めず' "$S/out" && ! grep -q "latest -> " "$S/out"
 check "タグの GET が失敗し続ける（先端の SHA を出す）-> 上限で失敗" $?
-
-for st in behind diverged; do
-  new 200 "$OLD" "$TIP"
-  echo "FAIL:$st" > "$S/cmp/$OLD"
-  run READBACK_INTERVAL=0
-  ok_rc && [ "$(lines "$S/gets")" = 2 ] && [ "$(lines "$S/sleeps")" = 1 ]
-  check "compare が失敗しつつ $st を出す -> 祖先でない値と取り違えず再読み" $?
-done
 
 new 200 "$TIP"
 : > "$S/headfail"
 run
 ng_rc && [ "$(lines "$S/ops")" = 0 ] && grep -q '解決できない' "$S/out"
 check "ブランチ先端の解決が失敗しつつ SHA を出す -> 付け替えずに失敗" $?
-
-new 200 "$OLD" "$TIP"
-cmp_is "$OLD" identical
-run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 1 ] && [ "$(lines "$S/gets")" = 2 ]
-check "SHA と違うのに compare が identical -> 矛盾した応答として読めなかった扱い（成功にしない）" $?
-
-new 200 "$OLD"
-cmp_is "$OLD" identical
-run READBACK_MAX_READS=3 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 3 ] && grep -q '読めず' "$S/out"
-check "identical の矛盾が続く -> 成功にならず上限で失敗" $?
-
-new 200 "$OLD" "$OLD" "$TIP"
-run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 2 ]
-check "compare が失敗 -> 読めなかった回として再読み（別の値で即失敗にしない）" $?
-
-new 200 "$OLD"
-cmp_is "$OLD" strange
-run READBACK_MAX_READS=3 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/sleeps")" = 2 ] && grep -q '読めず' "$S/out"
-check "compare が想定外の値 -> 読めなかった回として上限で失敗" $?
 
 # --- 既存の挙動 ---
 new 200 "$TIP"
@@ -188,11 +186,11 @@ run READBACK_INTERVAL=0
 ok_rc && [ "$(lines "$S/sleeps")" = 1 ]
 check "作成直後の GET が 404 -> 読めなかった回として再読みして成功" $?
 
-new 404 "$OTHER"
+new 404 "$OTHER" "$TIP"
 cmp_is "$OTHER" diverged
 run READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 3 ]
-check "作成直後に祖先でない値が 3 回続く -> 失敗" $?
+ok_rc && [ "$(lines "$S/gets")" = 2 ]
+check "作成直後に別の値 -> 即失敗せず再読みして一致で成功" $?
 
 new 403 "$TIP"
 run
