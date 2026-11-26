@@ -582,18 +582,18 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
       fi
       ;;
     *)
-      # 指す先の無いもの。指す先（経路の symlink は実体へ進めた行き先）かその配下が一覧にあるか、配下か経路に別の
+      # 指す先の無いもの。指す先（経路の symlink は実体へ進めた行き先）かその配下が一覧にあるか、行き先か経路に別の
       # symlink があれば c。外を指すものは s
       hit=1 code=0
       target=${link_targets[i]}
       if [ "${target}" = "?" ]; then
         code=1
       elif [ "${target}" != "-" ]; then
-        if has_under "${target}" ${code_paths[@]+"${code_paths[@]}"} ||
-          has_under "${target}" ${link_names[@]+"${link_names[@]}"}; then
+        if has_under "${target}" ${code_paths[@]+"${code_paths[@]}"}; then
           code=1
         fi
-        # 行き先の経路に、たどれなかった symlink（指す先の無いもの）が残っていれば、その先が分からない
+        # 行き先か、その経路に、たどれなかった symlink（指す先の無いもの）があれば、その先が分からない（行き先は
+        # 作業ツリーに無いので、その配下に symlink は無い）
         for path in ${link_names[@]+"${link_names[@]}"}; do
           case "${target}/" in
             "/${path}"/*) code=1 ;;

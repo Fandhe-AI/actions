@@ -325,6 +325,9 @@ json_repo b:b: z:z: y:y:
 mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data fixtures/shared && ln -s ../b/data/x.json fixtures/one.json &&
   git add -A || exit 2
 changed b/data/x.json; full "どの member にも属さない symlink の先の変更" unowned-link
+mv fixtures/one.json "$ROOT/one$n" && git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないディレクトリの symlink の先の変更" unowned-link
+changed b/data/X.JSON; full "どの member にも属さないディレクトリの symlink の先の変更（大文字小文字）" unowned-link
 changed z/x; scoped "どの member にも属さない symlink（先が変わらない）" "-p z" 1/3
 changed b/src/lib.rs; scoped "どの member にも属さない symlink（先の外の変更）" "-p b" 1/3
 changed z/x; SKIPPED=b/data/x.json; scoped "どの member にも属さない symlink（skip された変更だけ）" "-p z" 1/3; SKIPPED=""
@@ -353,7 +356,7 @@ mkdir -p fixtures && ln -s /nowhere/else fixtures/out && ln -s "$R/b/new.json" f
 changed z/x; scoped "どの member にも属さない、指す先の無い symlink（外を指す・中を指す絶対パス）" "-p z" 1/3
 changed b/new.json; full "どの member にも属さない、指す先の無い symlink（中を指す絶対パスの追加）" unowned-link
 json_repo b:b: z:z: y:y:
-BLOB=$(printf 'a\0b' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
+mkdir fixtures && BLOB=$(printf 'a\0b' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
 changed z/x; full "どの member にも属さない symlink の中身に NUL（解けない）" unowned-link
 BLOB=$(printf 'a\nb' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
 full "どの member にも属さない symlink の中身に改行（解けない）" unowned-link
@@ -717,7 +720,7 @@ ref_case "credential-alias の配列の要素の空白" config-reference-changed
 # file の URL のパーセントエンコード・クエリ・フラグメントは解かずに判定しない。生のパスはリポジトリの外で、
 # 解くと中になる URL（%2F・%2E）も同じ
 for url in 'file://@ROOT@/x%2F..%2F@B@/a/idx' 'file://@ROOT@/x/%2E%2E/@B@/a/idx' 'file://@R@/a/local%20index' 'file:///@R@/a?x' \
-  'file://@R@/a#f' 'file:@R@/a' 'file://host/@R@/a'; do
+  'file://@R@/a#f' 'file://@R@/a/idx?x' 'file://@R@/a/idx#f' 'file:@R@/a' 'file:ab@R@/a/idx' 'file://host/@R@/a'; do
   ref_case "file の URL: $url" unreadable-config .cargo/config.toml "[source.v]"$'\n'"registry = \"$url\"" a/idx/f
 done
 ref_case "file の URL: 大文字の scheme" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "FILE://@R@/a/idx"' a/idx/f
