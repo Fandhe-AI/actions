@@ -45,12 +45,19 @@ new() {
   : > "$S/sleeps" || exit 2
   : > "$S/gets" || exit 2
   : > "$S/calls" || exit 2
+  : > "$ROOT/ticks.$n" || exit 2 # stub が呼ばれるたびに 1 行足す。記録（calls）とは別の場所・別の経路
+  exp_n=
   cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
-  cat > "$S/bin/gh" << 'GH' || exit 2
-#!/bin/bash
+  # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す
+  printf '#!/bin/bash\nTICKS=%s\nMARK2=%s\n' "$ROOT/ticks.$n" "$ROOT/rec_fail.$n" > "$S/bin/gh" || exit 2
+  cat >> "$S/bin/gh" << 'GH' || exit 2
 S=${STUB:?}
-. "$S/fmt.sh"
-fmt_call "$@" >> "$S/calls"
+# 記録に失敗したら、応答せずに失敗し、印を 2 か所（S と ROOT）に残す。check は、印・呼び出し回数
+# （ticks）・記録（calls）を突き合わせるので、検査対象の終了コードや応答の使い方に頼らない
+fail_rec() { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }
+echo x >> "$TICKS" || fail_rec
+. "$S/fmt.sh" || fail_rec
+fmt_call "$@" >> "$S/calls" || fail_rec
 # 応答のためだけに、メソッド（--method の次の引数。無ければ GET）と最初の宛先を拾う。
 # 正しさはここでは見ない（引数の完全一致は check が記録で見る）
 method=GET dest= incl= prev=
@@ -66,11 +73,14 @@ case "$method $dest" in
   "GET repos/o/r/git/ref/heads/main") echo "$TIP"; [ ! -f "$S/headfail" ] || exit 1 ;;
   "GET repos/o/r/git/ref/tags/latest")
     if [ -n "$incl" ]; then
-      echo "HTTP/2.0 $(cat "$S/code") x"; [ "$(cat "$S/code")" = 200 ] || exit 1
+      code=$(cat "$S/code") || fail_rec
+      echo "HTTP/2.0 $code x"; [ "$code" = 200 ] || exit 1
     else
-      echo x >> "$S/gets"
-      k=$(wc -l < "$S/gets"); k=$((k))
-      line=$(sed -n "${k}p" "$S/seq"); [ -n "$line" ] || line=$(tail -n 1 "$S/seq")
+      echo x >> "$S/gets" || fail_rec
+      k=$(wc -l < "$S/gets") || fail_rec
+      k=$((k))
+      line=$(sed -n "${k}p" "$S/seq") || fail_rec
+      [ -n "$line" ] || line=$(tail -n 1 "$S/seq") || fail_rec
       case $line in
         FAILTIP) echo "$TIP"; exit 1 ;; # 失敗しつつ stdout に先端の SHA を出す
         ERR) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
@@ -91,7 +101,7 @@ GH
 # 不正な宣言（誤記・0・負・数値でない回数）や期待値の生成の失敗は、declared を作らず
 # expect_error に理由を残す（check がそのケースを失敗させて理由を表示する）。
 expect() {
-  local t c k err=
+  local t c k err='' total=0
   rm -f "$S/declared" "$S/expect_error"
   : > "$S/expected" || { echo "expected を作れない" >&2; exit 2; }
   for t in "$@"; do
@@ -99,13 +109,15 @@ expect() {
     k=1
     [ "$t" = "$c" ] || k=${t#*:}
     case $c in head | status | get | patch | post) ;; *) err="$err 呼び出し名が不正:$t"; continue ;; esac
-    [[ $k =~ ^[1-9][0-9]*$ ]] || { err="$err 回数が正の整数でない:$t"; continue; }
+    # 数値比較の前に桁数と上限（1〜99）で検証する（整数の範囲を超える値で比較が壊れない）
+    [[ $k =~ ^[1-9][0-9]?$ ]] || { err="$err 回数が 1〜99 の整数でない:$t"; continue; }
     while [ "$k" -gt 0 ]; do
       "c_$c" >> "$S/expected" || { err="$err 期待値の生成に失敗:$t"; break; }
       k=$((k - 1))
+      total=$((total + 1))
     done
   done
-  if [ -n "$err" ]; then echo "$err" > "$S/expect_error"; else : > "$S/declared"; fi
+  if [ -n "$err" ]; then echo "$err" > "$S/expect_error"; else exp_n=$total; : > "$S/declared"; fi
 }
 run() { # 環境変数を足して実行。出力は $S/out、終了コードは $rc
   env -i PATH="$S/bin:$PATH" HOME="$HOME" STUB="$S" TIP="$TIP" REPO=o/r BRANCH=main "$@" \
@@ -118,6 +130,10 @@ check() {
   local why=
   if [ -f "$S/expect_error" ]; then why="expect が不正:$(cat "$S/expect_error")"
   elif [ ! -f "$S/declared" ]; then why="expect が宣言されていない"; fi
+  # stub の記録の失敗（印）と、呼び出し回数（ticks）と期待した回数の不一致は、検査対象の
+  # 終了コードや応答の使い方によらず失敗にする
+  [ -z "$why" ] && { [ -e "$S/rec_fail" ] || [ -e "$ROOT/rec_fail.$n" ]; } && why="stub の記録に失敗した"
+  [ -z "$why" ] && [ "$(wc -l < "$ROOT/ticks.$n" | tr -d ' ')" != "$exp_n" ] && why="stub の呼び出し回数が期待（${exp_n}）と違う"
   [ -z "$why" ] && ! cmp -s "$S/expected" "$S/calls" && why="呼び出しが期待と違う"
   [ -z "$why" ] && grep -aq '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
   if [ "$2" -eq 0 ] && [ -z "$why" ]; then pass=$((pass + 1)); echo "ok   $1"; else
