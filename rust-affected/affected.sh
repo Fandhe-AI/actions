@@ -584,22 +584,34 @@ resolve_file() {
 # symlink の親の祖先のディレクトリをまとめて ls -di で 1 回だけ求め（inode だけで比べるので、別の FS の同じ番号は
 # 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。指す先の無いものは解けないとする
 : > "${work_dir}/file-targets" || finish internal-error
+: > "${work_dir}/file-index" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
   if [ "${link_kinds[i]}" = file ]; then
     if resolve_file "${root}/${link_names[i]}"; then link_targets[i]=${fpath:--}; else link_targets[i]="?"; fi
     case "${link_targets[i]}" in
-      /*) printf '%s\0' "${root}${link_targets[i]}" >> "${work_dir}/file-targets" || finish internal-error ;;
+      /*)
+        printf '%s\0' "${root}${link_targets[i]}" >> "${work_dir}/file-targets" || finish internal-error
+        printf '%s\t%s\n' "${i}" "${root}${link_targets[i]}" >> "${work_dir}/file-index" || finish internal-error
+        ;;
     esac
   fi
   i=$((i + 1))
 done
-multi=""
+# リンク数が 2 以上のファイルを指す symlink の番号を multi_links に印す（find の出力と番号の表を awk で 1 回で突き合わせ、
+# リンクごとに出力を走査しない）。パスには改行もタブも無い（ルートと行き先に制御文字が無いことを確かめている）
+multi_links=()
 if [ -s "${work_dir}/file-targets" ]; then
   xargs -0 sh -c 'exec find "$@" -prune -links +1 -print' sh < "${work_dir}/file-targets" \
     > "${work_dir}/multi-links" 2> /dev/null || finish internal-error
-  multi=$(cat "${work_dir}/multi-links" && printf x) || finish internal-error
-  multi=$'\n'${multi%x}
+  if [ -s "${work_dir}/multi-links" ]; then
+    awk -F '\t' 'FNR == NR { m[$0] = 1; next } ($2 in m) { print $1 }' "${work_dir}/multi-links" "${work_dir}/file-index" \
+      > "${work_dir}/multi-index" 2> /dev/null || finish internal-error
+    while IFS= read -r j; do
+      [[ "${j}" =~ ^[0-9]+$ ]] || finish internal-error
+      multi_links[j]=1
+    done < "${work_dir}/multi-index"
+  fi
 fi
 # 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）
 link_inode() {
@@ -618,7 +630,7 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
   inode=""
   case "${link_kinds[i]}:${target}" in
     file:/*)
-      if [[ "${target}" == *[^\ -~]* ]] || [[ "${multi}" == *$'\n'"${root}${target}"$'\n'* ]]; then link_inode "${root}${target}"; fi
+      if [[ "${target}" == *[^\ -~]* ]] || [ -n "${multi_links[i]:-}" ]; then link_inode "${root}${target}"; fi
       ;;
     dir:*[^\ -~]*) link_inode "${root}${target}" ;;
     *[^\ -~]*) target="?" ;;
