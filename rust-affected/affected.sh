@@ -314,7 +314,7 @@ esac
 [ -n "${CODE_FILES:-}" ] || finish no-code-files
 { [ -f "${CODE_FILES}" ] && [ ! -L "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
 
-for name in cargo git jq mktemp cat tr tail grep sed sort comm wc; do
+for name in cargo git jq mktemp cat tr tail grep sed sort comm wc awk readlink xargs find sh ls rm; do
   command -v "${name}" > /dev/null 2>&1 || finish missing-tool
 done
 
@@ -574,38 +574,15 @@ resolve_file() {
   esac
   shopt -u nocasematch
 }
-# ディレクトリ $1（実体）が、パス $2（ルートからの相対）か、その祖先のディレクトリと同じものか
-dir_contains() {
-  local d=$2
-  while :; do
-    [ ! "${root}/${d}" -ef "$1" ] || return 0
-    case "${d}" in
-      */*) d=${d%/*} ;;
-      *) return 1 ;;
-    esac
-  done
-}
-# symlink ごとに「種類<TAB>指す先<TAB>名前」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、
-# ルートは空。file でたどれないものは ?）。下の awk は ASCII の大文字小文字だけを畳むので、ASCII の外の文字を含む
+# symlink ごとに「種類<TAB>指す先<TAB>名前<TAB>inode」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に
+# /、ルートは空。file でたどれないものは ?）。下の awk は ASCII の大文字小文字だけを畳むので、ASCII の外の文字を含む
 # 行き先は綴りで比べられない（大文字小文字を ASCII の外まで畳む FS では、ケルビン記号 U+212A の名前で k のファイルを
 # 開ける）。変更パスは ASCII に限る（それ以外は unsafe-path）ので、そうした行き先が現れるのは symlink の中身だけ。
-# ファイルを指すものは全差分とファイルの同一性（-ef）で引き直す。ディレクトリを指すものは、一覧のパスと判定中の
-# リンク以外の symlink の祖先のディレクトリを同一性で比べ、配下にあれば ?（c）、無ければ -（s）にする。指す先の
-# 無いものは解けないとする。
-# git の checkout はハードリンクを作らないが、作業ツリーで後から作られると、別の名前（綴りが畳んでも違う）の追跡して
-# いるファイルが同じファイルになる。ファイルを指すもののうち、リンク数が 2 以上のもの（find -links +1 を 1 回で
-# まとめて調べる）も同一性で引き直す
-# 全差分のうち、ファイル $1 と同じファイルを fpath に入れる。一覧にあるものを優先し、無ければ全差分だけのもの、
-# どれも無ければ -
-same_file_in_diff() {
-  local path
-  fpath="-"
-  for path in ${all_paths[@]+"${all_paths[@]}"}; do
-    [ "$1" -ef "${root}/${path}" ] || continue
-    fpath=/${path}
-    ! grep -qxF -- "${path}" "${work_dir}/code.sorted" || return 0
-  done
-}
+# git の checkout はハードリンクを作らないが、作業ツリーで後から作られると、綴りの違う追跡しているファイルが同じ
+# ファイルになる（リンク数が 2 以上のものは find -links +1 を 1 回でまとめて調べる）。これらのファイルとディレクトリを
+# 指すものは、綴りでなくファイルの同一性（inode）で比べる。inode は、全差分のパス・一覧のパスの祖先のディレクトリ・
+# symlink の親の祖先のディレクトリをまとめて ls -di で 1 回だけ求め（inode だけで比べるので、別の FS の同じ番号は
+# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。指す先の無いものは解けないとする
 : > "${work_dir}/file-targets" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
@@ -617,46 +594,65 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
   fi
   i=$((i + 1))
 done
-: > "${work_dir}/multi-links" || finish internal-error
+multi=""
 if [ -s "${work_dir}/file-targets" ]; then
   xargs -0 sh -c 'exec find "$@" -prune -links +1 -print' sh < "${work_dir}/file-targets" \
     > "${work_dir}/multi-links" 2> /dev/null || finish internal-error
+  multi=$(cat "${work_dir}/multi-links" && printf x) || finish internal-error
+  multi=$'\n'${multi%x}
 fi
+# 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）
+link_inode() {
+  local out
+  inode="?"
+  out=$(cd / && ls -diL -- "$1" 2> /dev/null) || return 0
+  out=${out#"${out%%[! ]*}"}
+  out=${out%% *}
+  [[ "${out}" =~ ^[0-9]+$ ]] && inode=${out}
+}
 exec 6> "${work_dir}/link-targets" || finish internal-error
+by_inode=0
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
   target=${link_targets[i]}
-  if [ "${link_kinds[i]}" = file ]; then
-    case "${target}" in
-      /*)
-        if [[ "${target}" == *[^\ -~]* ]] ||
-          { [ -s "${work_dir}/multi-links" ] && grep -qxF -- "${root}${target}" "${work_dir}/multi-links"; }; then
-          same_file_in_diff "${root}${target}"
-          target=${fpath}
-        fi
-        ;;
-    esac
-  elif [[ "${target}" == *[^\ -~]* ]] && [ "${link_kinds[i]}" = dir ]; then
-    dir=${root}${target}
-    target="-"
-    while IFS= read -r path; do
-      if dir_contains "${dir}" "${path}"; then target="?" && break; fi
-    done < "${work_dir}/code.sorted"
-    j=0
-    while [ "${target}" = "-" ] && [ "${j}" -lt "${#link_names[@]}" ]; do
-      # リンク自身は指す先へ進むので、その親から比べる
-      case "${link_names[j]}" in
-        */*) if [ "${j}" != "${i}" ] && dir_contains "${dir}" "${link_names[j]%/*}"; then target="?"; fi ;;
-      esac
-      j=$((j + 1))
-    done
-  elif [[ "${target}" == *[^\ -~]* ]]; then
-    target="?"
-  fi
-  printf '%s\t%s\t%s\n' "${link_kinds[i]}" "${target}" "${link_names[i]}" >&6 || finish internal-error
+  inode=""
+  case "${link_kinds[i]}:${target}" in
+    file:/*)
+      if [[ "${target}" == *[^\ -~]* ]] || [[ "${multi}" == *$'\n'"${root}${target}"$'\n'* ]]; then link_inode "${root}${target}"; fi
+      ;;
+    dir:*[^\ -~]*) link_inode "${root}${target}" ;;
+    *[^\ -~]*) target="?" ;;
+  esac
+  [ -z "${inode}" ] || by_inode=1
+  printf '%s\t%s\t%s\t%s\n' "${link_kinds[i]}" "${target}" "${link_names[i]}" "${inode}" >&6 || finish internal-error
   i=$((i + 1))
 done
 exec 6>&- || finish internal-error
+# 同一性で比べるものがあるときだけ、比べる相手の inode を「inode<TAB>パス」で 1 回で求める（無いパスは除く）
+: > "${work_dir}/inodes" || finish internal-error
+if [ "${by_inode}" = 1 ]; then
+  : > "${work_dir}/inode-paths" || finish internal-error
+  add_ancestors() {
+    local d=$1
+    while :; do
+      [ ! -e "${root}/${d}" ] || printf '%s\0' "${d}" >> "${work_dir}/inode-paths" || finish internal-error
+      case "${d}" in
+        */*) d=${d%/*} ;;
+        *) return 0 ;;
+      esac
+    done
+  }
+  for path in ${all_paths[@]+"${all_paths[@]}"}; do add_ancestors "${path}"; done
+  for path in ${link_names[@]+"${link_names[@]}"}; do
+    case "${path}" in */*) add_ancestors "${path%/*}" ;; esac
+  done
+  if [ -s "${work_dir}/inode-paths" ]; then
+    # パスは ASCII の表示できる文字だけなので、ls はそのまま出す。区切りの空白の後をパスとして読む
+    (cd "${root}" && xargs -0 ls -diL -- < "${work_dir}/inode-paths") 2> /dev/null |
+      LC_ALL=C awk '{ sub(/^ +/, ""); i = index($0, " "); if (i < 2) exit 1; print substr($0, 1, i - 1) "\t" substr($0, i + 1) }' \
+        > "${work_dir}/inodes" || finish internal-error
+  fi
+fi
 : > "${work_dir}/link-names" || finish internal-error
 if [ "${#link_names[@]}" -gt 0 ]; then
   printf '%s\n' "${link_names[@]}" > "${work_dir}/link-names" || finish internal-error
@@ -670,6 +666,9 @@ fi
 # - 指す先の無いもの（削除を含む）: 常に書く。行き先（経路の symlink は実体へ進めたもの）か配下が一覧にあるか、
 #   行き先かその経路に別の symlink（たどれなかったもの）があれば c。経路の自分自身（解けない循環で、どの変更でも
 #   直らない）は数えない。解けないもの（?）は c、外を指すもの（-）は s
+# - inode で比べるもの: ファイルなら、全差分のうち同じ inode のものが一覧にあれば c、全差分にだけあれば s、どれにも
+#   無ければ書かない。ディレクトリなら、一覧のパスの祖先か、判定中のリンク以外の symlink の親の祖先に同じ inode が
+#   あれば c。inode を求められなかったもの（?）は c
 awk -F '\t' '
   function prefixes(set, p,   n, k, parts, acc) {
     n = split(tolower(p), parts, "/")
@@ -689,11 +688,44 @@ awk -F '\t' '
     }
     return 0
   }
-  FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; ncode++; next }
-  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; next }
-  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)]++; nlink++; next }
+  # パス p の親から上の祖先のディレクトリの inode を anc に集める（ino_of にあるものだけ）
+  function ancestors(anc, p,   d) {
+    d = p
+    while (sub(/\/[^\/]*$/, "", d)) if (d in ino_of) anc[ino_of[d]] = 1
+  }
+  function build(   k, a, x, seen) {
+    for (k = 1; k <= nall; k++) {
+      if (!(alls[k] in ino_of)) continue
+      all_ino[ino_of[alls[k]]] = 1
+      if (alls[k] in code_raw) code_ino[ino_of[alls[k]]] = 1
+    }
+    for (k = 1; k <= ncode; k++) ancestors(code_anc, codes[k])
+    for (k = 1; k <= nlink; k++) {
+      split("", seen)
+      ancestors(seen, links[k])
+      for (x in seen) link_anc[x]++
+    }
+  }
+  FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; codes[++ncode] = $0; code_raw[$0] = 1; next }
+  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; alls[++nall] = $0; next }
+  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)]++; links[++nlink] = $0; next }
+  FILENAME == ARGV[4] { ino_of[$2] = $1; next }
   {
     kind = $1; t = $2; lt = tolower(t); own = "/" tolower($3)
+    if ($4 != "") {
+      if (!built) { build(); built = 1 }
+      ino = $4
+      if (ino == "?") flag = "c"
+      else if (kind == "file") flag = (ino in code_ino) ? "c" : ((ino in all_ino) ? "s" : "-")
+      else {
+        split("", mine)
+        ancestors(mine, $3)
+        others = ((ino in link_anc) ? link_anc[ino] : 0) - ((ino in mine) ? 1 : 0)
+        flag = ((ino in code_anc) || others > 0) ? "c" : "s"
+      }
+      print flag
+      next
+    }
     if (kind == "file") {
       if (t == "?") flag = "c"
       else if (t == "-" || !(lt in all)) flag = "-"
@@ -716,7 +748,7 @@ awk -F '\t' '
     }
     print flag
   }
-' "${work_dir}/code.sorted" "${work_dir}/all.sorted" "${work_dir}/link-names" "${work_dir}/link-targets" \
+' "${work_dir}/code.sorted" "${work_dir}/all.sorted" "${work_dir}/link-names" "${work_dir}/inodes" "${work_dir}/link-targets" \
   > "${work_dir}/link-flags" 2> /dev/null || finish internal-error
 exec 6< "${work_dir}/link-flags" || finish internal-error
 i=0

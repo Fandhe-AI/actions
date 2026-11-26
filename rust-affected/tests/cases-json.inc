@@ -450,6 +450,28 @@ changed b/a.json; full "ハードリンクのファイルを指すリンク（�
 changed b/a.json; SKIPPED=b/k.json; full "ハードリンクのファイルを指すリンク（指す名前は skip・別の名前は一覧）" unowned-link; SKIPPED=""
 changed z/x; SKIPPED=b/a.json; scoped "ハードリンクのファイルを指すリンク（別の名前が skip だけ）" "-p z" 1/3; SKIPPED=""
 changed z/x; scoped "ハードリンクのファイルを指すリンク（変わらない）" "-p z" 1/3
+# 同一性の照合に使う道具の失敗は、照合を省かず internal-error にする
+broken_path() { # 失敗させる道具
+  local d=$ROOT/broken-$n-$1
+  mkdir -p "$d" && printf '#!/bin/sh\nexit 2\n' > "$d/$1" && chmod +x "$d/$1" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
+broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
+broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
+TEST_PATH=$FAKE:$REAL_PATH
+min_path() { # 除く道具（無ければ空）
+  local d=$ROOT/min-$n-${1:-none} t
+  mkdir -p "$d" || exit 2
+  for t in git jq mktemp cat tr tail grep sed sort comm wc awk readlink xargs find sh ls rm; do # 下の TOOLS と同じ
+    [ "$t" = "$1" ] || ln -s "$(PATH=$REAL_PATH command -v "$t")" "$d/$t" || exit 2
+  done
+  [ "$1" = cargo ] || ln -s "$FAKE/cargo" "$d/cargo" || exit 2
+  TEST_PATH=$d
+}
+# 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
+min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
+TEST_PATH=$FAKE:$REAL_PATH
 # git の checkout はハードリンクを作らない（同じ中身の 2 つのファイルも別のファイルになる）
 json_repo b:b: z:z:
 { echo same > b/one.json && echo same > b/two.json && git add -A && git commit -qm two && git clone -q . "$R.clone"; } > /dev/null 2>&1 ||
@@ -1051,9 +1073,11 @@ fake_tool sort 'exit 1'; full "sort が失敗" internal-error
 fake_tool comm 'exit 1'; full "comm が失敗" internal-error
 fake_tool comm 'exit 0'; scoped "comm の出力が空（一覧が部分集合で、除外された変更が無いのと同じ）" "-p a" 1/2
 # 1 つだけ欠けた PATH
-for missing in cargo git jq mktemp cat tr tail grep sed sort comm; do
+# 前提の道具は、使う分岐に入るかどうかによらず最初に確かめる（missing-tool）
+TOOLS="cargo git jq mktemp cat tr tail grep sed sort comm wc awk readlink xargs find sh ls rm"
+for missing in $TOOLS; do
   MIN=$ROOT/min.$missing; mkdir -p "$MIN"
-  for name in cargo git jq mktemp cat tr tail grep sed sort comm rm; do
+  for name in $TOOLS; do
     [ "$name" != "$missing" ] || continue
     if [ "$name" = cargo ]; then ln -sf "$FAKE/cargo" "$MIN/cargo"; else ln -sf "$(PATH=$REAL_PATH command -v "$name")" "$MIN/$name"; fi
   done
