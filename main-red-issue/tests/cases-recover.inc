@@ -13,8 +13,8 @@ eq "本文" "$(last .body | sed -n 1,5p)" '<!-- main-red-issue:123 -->
 <!-- main-red-by:778-2 -->
 `main` の最新の実行が**失敗**しました。'
 new completed failure; labeled; issue 1 "| .body = \"<!-- main-red-issue:123 -->\\n$K_U\\n<!-- main-red-by:777-1 -->\""
-hook issue-get 2 edit 'map(.body += "\n<!-- main-red-by:999-1 -->")'
-check "更新の直前に目印が増えたら、判定し直して両方を残す" 0 updated; eq "目印" "$(bymark)" "main-red-by:777-1 main-red-by:999-1 "
+hook issue-get 2 edit 'map(.body |= sub("<!-- main-red-by:777-1 -->"; "<!-- main-red-by:777-1 -->\n<!-- main-red-by:999-1 -->"))'
+check "更新の直前に先頭のメタデータの目印が増えたら、判定し直して両方を残す" 0 updated; eq "目印" "$(bymark)" "main-red-by:777-1 main-red-by:999-1 "
 eq "1 回" "$(op_count issue-update)" 1
 
 # 起票した通知の応答が失われ、見つける前に別の通知が失敗に更新する組み合わせは、並行のテスト（cases-parallel.inc）で確かめる

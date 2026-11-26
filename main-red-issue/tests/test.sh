@@ -85,11 +85,16 @@ hook() { # 操作 何回目か state.sh の引数...
 state() { (cd "$STUB" && bash "$ROOT/state.sh" "$@") || exit 2; }
 edit() { state edit "$1"; }
 run_truth() { jq -r '"\(.status) \(.conclusion)"' "$STUB/run-$(jq -r '.[0].databaseId' "$STUB/runs.json").json"; }
-managed() { # 本当に管理対象の open な Issue の「番号:種別」
-  jq -r --arg wid "$WID" '[.[] | select(.state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
-    and ((.body // "") | contains("<!-- main-red-issue:" + $wid + " -->")) and any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i")))
-    | "\(.number):" + (if .body | contains("main-red-kind:failure") then "failure" elif .body | contains("main-red-kind:unverified") then "unverified" else "none" end)] | join(" ")' "$STUB/issues.json"
+# 本当の、本文の先頭のメタデータ（README の「管理対象」）。検査対象の式とは別に、本文全体への正規表現で書く: 1 行目が
+# 目印と完全に一致し、続けて種別の目印か起票元の目印だけの行が並ぶ部分（改行は \n か \r\n）。1 行目が違えば null
+HDR_T='def hdr: [(.body // "") | match("\\A<!-- main-red-issue:" + $wid + " -->\r?(?:\n|\\z)((?:<!-- main-red-(?:kind:(?:failure|unverified)|by:[0-9]{1,15}-[0-9]{1,15}) -->\r?(?:\n|\\z))*)")]
+  | if . == [] then null else .[0].captures[0].string // "" end;'
+managed_of() { # ファイル。本当に管理対象の open な Issue の「番号:種別」
+  jq -r --arg wid "$WID" "$HDR_T"' [.[] | select(.state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
+    and hdr != null and any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i")))
+    | "\(.number):" + (hdr | if contains("main-red-kind:failure") then "failure" elif contains("main-red-kind:unverified") then "unverified" else "none" end)] | join(" ")' "$1"
 }
+managed() { managed_of "$STUB/issues.json"; }
 converged() { # 正常終了したときに満たすべき状態。run が未完了なら何も問わない
   local now
   now=$(managed)
@@ -190,8 +195,9 @@ check "一覧の絞り込みが効かなくても対象外に触れない" 0 clo
 eq "open" "$(open_numbers)" 1; eq "close は 1 回" "$(op_count issue-close)" 1
 new completed success; issue 1 '| .user = {login: "someone", type: "User"}'
 check "他人の Issue だけなら何もしない" 0 nothing-to-close; no_write
-new completed success; issue 1 '| .labels = [{name: "bug"}, {name: "Main-Red:123"}] | .body = "追記\r\n<!-- main-red-issue:123 -->\r\nx"'
-check "ラベルの大文字小文字と本文の追記" 0 closed
+# ブラウザで本文の末尾に書き足すと改行が \r\n になる。先頭のメタデータは変わらないので管理対象のまま
+new completed success; issue 1 '| .labels = [{name: "bug"}, {name: "Main-Red:123"}] | .body = "<!-- main-red-issue:123 -->\r\n<!-- main-red-kind:failure -->\r\nx\r\n追記"'
+check "ラベルの大文字小文字と、改行が \\r\\n になった本文の末尾の追記" 0 closed
 eq "close" "$(open_numbers)" ""
 new completed success; issue 1 '| .user.type = "User"'
 check "login が同じでも Bot でなければ対象外" 0 nothing-to-close; no_write
@@ -562,6 +568,8 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 . "${HERE}/cases-shell.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-recover.inc"
+# shellcheck source=/dev/null
+. "${HERE}/cases-marker.inc"
 # shellcheck source=/dev/null
 . "${HERE}/cases-budget.inc"
 # shellcheck source=/dev/null

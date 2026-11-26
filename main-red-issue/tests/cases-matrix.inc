@@ -24,11 +24,11 @@ matrix_change() { # 操作 何回目か 書き込み 状態変化
     t-closed) hook "$1" "$2" edit "map(if .number == $target then .state = \"closed\" else . end)" ;;
     t-unlabel) hook "$1" "$2" edit "map(if .number == $target then .labels = [] else . end)" ;;
     t-unmark) hook "$1" "$2" edit "map(if .number == $target then .body = \"x\" else . end)" ;;
-    t-unkind) hook "$1" "$2" edit "map(if .number == $target then .body |= sub(\"<!-- main-red-kind:[a-z]+ -->\"; \"\") else . end)" ;;
+    t-unkind) hook "$1" "$2" edit "map(if .number == $target then .body |= sub(\"<!-- main-red-kind:[a-z]+ -->\\n\"; \"\") else . end)" ;;
     t-label) hook "$1" "$2" edit "map(if .number == $target then .labels = [{name: \"main-red:123\"}] else . end)" ;;
     k-closed) hook "$1" "$2" edit 'map(if .number == 2 then .state = "closed" else . end)' ;;
     k-unlabel) hook "$1" "$2" edit 'map(if .number == 2 then .labels = [] else . end)' ;;
-    k-unkind) hook "$1" "$2" edit 'map(if .number == 2 then .body |= sub("<!-- main-red-kind:[a-z]+ -->"; "") else . end)' ;;
+    k-unkind) hook "$1" "$2" edit 'map(if .number == 2 then .body |= sub("<!-- main-red-kind:[a-z]+ -->\n"; "") else . end)' ;;
     k-unmark) hook "$1" "$2" edit 'map(if .number == 2 then .body = "x" else . end)' ;;
     l-created) hook "$1" "$2" label ;;
     l-deleted) hook "$1" "$2" unlabel ;;
