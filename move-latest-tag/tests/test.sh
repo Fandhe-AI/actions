@@ -33,6 +33,13 @@ count_lines() {
   [[ $c =~ ^[[:space:]]*[0-9]+$ ]] || return 1
   COUNT=$((c))
 }
+# stub（gh・sleep）の共通の記録の補助。どの stub も同じ経路で記録し、失敗を check へ届ける。
+# fail_rec: 記録に失敗したら、応答せずに失敗し、印を 2 か所（S と MARK2）に残す。
+# stub_tick: 呼び出しのたびに TICKS（記録とは別の場所・別の経路）へ 1 行足す。
+# stub_append <file> <text>: 記録（追記）。失敗は fail_rec。stub の種類が増えても使う。
+fail_rec() { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }
+stub_tick() { echo x >> "$TICKS" || fail_rec; }
+stub_append() { printf '%s\n' "$2" >> "$1" || fail_rec; }
 FMT
 # shellcheck source=/dev/null
 . "$ROOT/fmt.sh" || exit 2
@@ -43,6 +50,13 @@ c_status() { fmt_call api -i repos/o/r/git/ref/tags/latest; }
 c_get() { fmt_call api repos/o/r/git/ref/tags/latest --jq .object.sha; }
 c_patch() { fmt_call api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha; }
 c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha; }
+
+# stub_header <ticks のファイル>: stub の先頭（共通）。ROOT のパスを埋め込むので %q で引用する
+# （空白や ; を含んでも壊れない）。fmt.sh を読み込めないときも印を残して失敗する
+stub_header() {
+  printf '#!/bin/bash\nS=${STUB:?}\nTICKS=%q\nMARK2=%q\n' "$1" "$ROOT/rec_fail.$n"
+  printf '. "$S/fmt.sh" || { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }\n'
+}
 
 # new <存在判定の HTTP status> <タグの GET の応答を 1 行ずつ>
 # GET の応答: 40 桁の値 / FAILTIP（失敗しつつ先端の SHA を stdout に出す）/ ERR（gh の失敗）/ EMPTY（成功だが空）/ HTML（16 進でない本文）。尽きたら最後の行を繰り返す。
@@ -62,14 +76,11 @@ new() {
   cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
   # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す。
   # 生成する script へ埋め込むパスは、空白や ; を含んでも壊れないよう %q で引用する
-  printf '#!/bin/bash\nTICKS=%q\nMARK2=%q\n' "$ROOT/ticks.$n" "$ROOT/rec_fail.$n" > "$S/bin/gh" || exit 2
+  stub_header "$ROOT/ticks.$n" > "$S/bin/gh" || exit 2
   cat >> "$S/bin/gh" << 'GH' || exit 2
-S=${STUB:?}
-# 記録に失敗したら、応答せずに失敗し、印を 2 か所（S と ROOT）に残す。check は、印・呼び出し回数
-# （ticks）・記録（calls）を突き合わせるので、検査対象の終了コードや応答の使い方に頼らない
-fail_rec() { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }
-echo x >> "$TICKS" || fail_rec
-. "$S/fmt.sh" || fail_rec
+# check は、印・呼び出し回数（ticks）・記録（calls）を突き合わせるので、検査対象の終了コードや
+# 応答の使い方に頼らない
+stub_tick
 fmt_call "$@" >> "$S/calls" || fail_rec
 # 応答のためだけに、メソッド（--method の次の引数。無ければ GET）と最初の宛先を拾う。
 # 正しさはここでは見ない（引数の完全一致は check が記録で見る）
@@ -106,12 +117,14 @@ case "$method $dest" in
   *) echo '{"message":"not in the allow table"}'; exit 1 ;;
 esac
 GH
-  printf '#!/bin/bash\necho "$1" >> %q\n' "$S/sleeps" > "$S/bin/sleep" || exit 2
+  : > "$ROOT/sticks.$n" || exit 2
+  { stub_header "$ROOT/sticks.$n"; printf 'stub_tick\nstub_append "$S/sleeps" "$1"\n'; } > "$S/bin/sleep" || exit 2
   chmod +x "$S/bin/gh" "$S/bin/sleep" || exit 2
 }
 # expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし。
 # 呼び出し名は head・status・get・patch・post のどれか、回数は 1〜EXPECT_MAX の整数（省略は 1）。
-# EXPECT_MAX は本体の READBACK_MAX_READS の上限（100）と同じ値（同じであることは下のテストで確かめる）。
+# EXPECT_MAX は本体の READBACK_MAX_READS の上限（100）と同じ値。本体が 100 回を受理すること
+# は下の get:100 のケース、101 回を拒否することは設定値の「範囲外 MAX=101 INTERVAL=0」のケースで確かめる。
 # 不正な宣言（誤記・0・負・数値でない回数）や期待値の生成の失敗は、declared を作らず
 # expect_error に理由を残す（check がそのケースを失敗させて理由を表示する）。
 expect() {
@@ -141,7 +154,7 @@ run() { # 環境変数を足して実行。出力は $S/out、終了コードは
 # check <名前> <条件の終了コード>: 条件に加えて、記録した呼び出しが期待した並びと完全に一致すること、
 # どの呼び出しの引数にも compare の宛先が無いことを、全ケースで確かめる
 check() {
-  local why=
+  local why='' st=''
   if [ -f "$S/expect_error" ]; then why="expect が不正:$(cat "$S/expect_error")"
   elif [ ! -f "$S/declared" ]; then why="expect が宣言されていない"; fi
   # stub の記録の失敗（印）と、呼び出し回数（ticks）と期待した回数の不一致は、検査対象の
@@ -150,6 +163,15 @@ check() {
   if [ -z "$why" ]; then
     if ! count_lines "$ROOT/ticks.$n"; then why="stub の呼び出し回数を数えられない"
     elif [ "$COUNT" -ne "$exp_n" ]; then why="stub の呼び出し回数が期待（${exp_n}）と違う"; fi
+  fi
+  if [ -z "$why" ]; then
+    # sleep の stub も同じ経路: 呼び出し回数（sticks）と記録（sleeps）の行数が一致すること
+    if ! count_lines "$ROOT/sticks.$n"; then why="sleep の呼び出し回数を数えられない"
+    else
+      st=$COUNT
+      if ! count_lines "$S/sleeps"; then why="sleeps を数えられない"
+      elif [ "$COUNT" -ne "$st" ]; then why="sleep の呼び出し回数（${st}）と記録（${COUNT}）が違う"; fi
+    fi
   fi
   [ -z "$why" ] && ! cmp -s "$S/expected" "$S/calls" && why="呼び出しが期待と違う"
   [ -z "$why" ] && grep -aq '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
@@ -334,21 +356,15 @@ check "既定の間隔は 3 秒" $?
 new 200 "$OLD"
 expect head status patch get:20
 run
-ng_rc && lines_is "$S/sleeps" 19
+ng_rc && lines_is "$S/sleeps" 19 && grep -q '20 回' "$S/out" && grep -q "期待値 $TIP" "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out"
 check "既定の上限は 20 回（待ち 19 回 x 3 秒 = 57 秒）" $?
 
-# --- expect の回数の上限は本体の READBACK_MAX_READS の上限（100）と同じ値（リテラルで確かめる）---
+# --- expect の回数の上限は本体の READBACK_MAX_READS の上限（100）と同じ値（本体の 101 回の拒否は設定値のケース）---
 new 200 "$OLD"
 expect head status patch get:100
 run READBACK_MAX_READS=100 READBACK_INTERVAL=0
-ng_rc && lines_is "$S/sleeps" 99
+ng_rc && lines_is "$S/sleeps" 99 && grep -q '100 回' "$S/out" && grep -q "期待値 $TIP" "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out"
 check "100 回まで読み直せる（expect の get:100 が受理される）" $?
-
-new 200 "$TIP"
-expect
-run READBACK_MAX_READS=101
-[ "$rc" -eq 2 ]
-check "本体は 101 回の READBACK_MAX_READS を拒否する（expect の上限 100 と同じ）" $?
 
 new 200 "$TIP"
 expect head status patch get:101
