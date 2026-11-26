@@ -465,6 +465,20 @@ broken_path() { # 失敗させる道具
 broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
 broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
 broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
+# リンク数を調べる find の出力が、渡したパスのどれとも完全に一致しない行を含むなら（終了コードが 0 でも）internal-error
+odd_find() { # 出力に通す sed の式（' を含まない）
+  local d=$ROOT/oddfind-$n real
+  real=$(PATH=$REAL_PATH command -v find) || exit 2
+  mkdir -p "$d" && printf '#!/bin/sh\n"%s" "$@" | sed '\''%s'\''\n' "$real" "$1" > "$d/find" && chmod +x "$d/find" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+odd_find 's/x/x/'; changed z/x; scoped "ハードリンクのファイルを指すリンク（find を通しただけ）" "-p z" 1/3
+odd_find 'p'; changed z/x; scoped "ハードリンクのファイルを指すリンク（find が同じ行を重ねて出す）" "-p z" 1/3
+odd_find 's/.*/"&"/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が名前を引用する）" internal-error
+odd_find 'y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が名前を大文字にする）" internal-error
+odd_find '$s/$/\
+\/nowhere\/extra/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が渡していないパスを出す）" internal-error
+TEST_PATH=$FAKE:$REAL_PATH
 # 行き先の inode を 1 件ずつ求める ls（絶対パスで呼ぶ）だけが失敗するか、想定外の出力なら、解けないとして c
 odd_ls() { # 絶対パスで呼ばれたときの sh の本文
   local d=$ROOT/oddls-$n

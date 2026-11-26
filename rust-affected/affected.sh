@@ -601,14 +601,22 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
   i=$((i + 1))
 done
 # リンク数が 2 以上のファイルを指す symlink の番号を multi_links に印す（find の出力と番号の表を awk で 1 回で突き合わせ、
-# リンクごとに出力を走査しない）。パスには改行もタブも無い（ルートと行き先に制御文字が無いことを確かめている）
+# リンクごとに出力を走査しない）。パスには改行もタブも無い（ルートと行き先に制御文字が無いことを確かめている）。
+# find は渡したパスをそのまま出すはずだが、ls と同じく出力の名前を信じない。出力の各行が渡したパスのどれかと完全に
+# 一致することを確かめ、1 行でも外れれば internal-error（変換されて一致しないと、ハードリンクを見落とす側に倒れる）
 multi_links=()
 if [ -s "${work_dir}/file-targets" ]; then
   xargs -0 sh -c 'exec find "$@" -prune -links +1 -print' sh < "${work_dir}/file-targets" \
     > "${work_dir}/multi-links" 2> /dev/null || finish internal-error
   if [ -s "${work_dir}/multi-links" ]; then
-    awk -F '\t' 'FNR == NR { m[$0] = 1; next } ($2 in m) { print $1 }' "${work_dir}/multi-links" "${work_dir}/file-index" \
-      > "${work_dir}/multi-index" 2> /dev/null || finish internal-error
+    awk -F '\t' '
+      FNR == 1 { f++ }
+      f == 1 { known[$2] = 1; next }
+      f == 2 { if (!($0 in known)) { bad = 1; exit } m[$0] = 1; next }
+      ($2 in m) { print $1 }
+      END { if (bad || f != 3) exit 1 }
+    ' "${work_dir}/file-index" "${work_dir}/multi-links" "${work_dir}/file-index" > "${work_dir}/multi-index" 2> /dev/null ||
+      finish internal-error
     while IFS= read -r j; do
       [[ "${j}" =~ ^[0-9]+$ ]] || finish internal-error
       multi_links[j]=1
