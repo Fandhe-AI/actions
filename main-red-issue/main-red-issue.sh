@@ -360,7 +360,9 @@ observe() {
   read_list || return 1
   for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
     if has "${LISTED}" "${number}"; then
+      # 確定した一覧には同じ番号が無い（read_list）。念のため 1 行だけのときに読む
       entry=$(tr ' ' '\n' <<< "${LISTED_INFO}" | grep "^${number}/") || return 1
+      [[ "${entry}" != *$'\n'* ]] || return 1
       kind=${entry#*/}
       marks=${kind#*/} kind=${kind%%/*}
       # 応答を受け取った close と、まだ失敗に見えない更新の対象と、直前の確認で一覧と違った番号は、一覧が古いかもしれないので
@@ -391,13 +393,15 @@ observe() {
 # ラベルの一覧（作成者が bot のものだけ。管理対象の条件と同じ）を全ページ読み、管理対象の open な番号を LISTED に、
 # 「番号/種別/目印」を LISTED_INFO に、読んだページ数を LIST_PAGES に入れる。人が同じラベルを付けた Issue は読まない。
 # 一覧はページ番号で読むので、読んでいる間に前のページの Issue が減ると、後のページの Issue が読み終えたページへ移って
-# 見落とす（増えると重複して読む）。そこで、複数ページなら、最後のページを読んだ後に、それより前のページを読み直し、
-# 応答（そのページの全件の番号と管理対象の行）が最初に読んだときと同じことを確かめる。違えば一覧が変わったので、
-# 観測できなかったものとして先頭から観測し直す。1 ページで収まれば 1 回の応答なので読み直さない。
+# 見落とし、増えると同じ Issue を 2 回読む。減ってから戻る・増えてから消えるように行き来すると、変化の前に読んだページは
+# 読み直しても同じになる。そこで、複数ページなら、全ページを読んだ後に、同じ番号を 2 回読んでいないことと、全ページを
+# 読み直して応答（そのページの全件の番号と管理対象の行）が最初と同じことを確かめる（行き来した変化も、変化の間に読んだ
+# ページが読み直しと違うので捕まる）。どちらかが違えば、観測できなかったものとして先頭から観測し直す。確定した一覧には
+# 同じ番号が無い。1 ページで収まれば 1 回の応答なので読み直さない。
 # 読んだ内容（LISTED・LISTED_INFO と、SEEN・DONE への反映）は、読み直して同じと確かめた後にだけ反映する。捨てた一覧は
 # この起動の状態を変えない（捨てた一覧で見た番号を、次の観測で単体取得しない）
 read_list() {
-  local page length numbers number kind marks listed="" info=""
+  local page length numbers number kind marks listed="" info="" all=""
   local -a got=()
   LISTED="" LISTED_INFO="" LIST_PAGES=0
   for ((page = 1; ; page++)); do
@@ -411,6 +415,7 @@ read_list() {
       echo "main-red-issue: Issue の一覧を読めない"
       return 1
     fi
+    all="${all} ${numbers//,/ }"
     while IFS=$'\t' read -r number kind marks; do
       [ -n "${number}" ] || continue
       if ! is_number "${number}" || ! known_kind "${kind}" || ! [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]]; then
@@ -421,7 +426,11 @@ read_list() {
     done <<< "$(sed 1d <<< "${OUT}")"
     [ "${length}" -ge 100 ] || break
   done
-  for ((page = 1; page < LIST_PAGES; page++)); do
+  if [ -n "$(tr ' ' '\n' <<< "${all}" | grep . | sort | uniq -d)" ]; then
+    echo "main-red-issue: Issue の一覧で同じ番号を 2 回読んだ（先頭から観測し直す）"
+    return 1
+  fi
+  for ((page = 1; LIST_PAGES > 1 && page <= LIST_PAGES; page++)); do
     spend 1
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -f "creator=github-actions[bot]" \
       -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
@@ -750,7 +759,7 @@ act() {
 
 # 書き込みの前に確保する API の呼び出しの数を NEED に入れる。書いた後に、予算の都合で確かめられなくなることが無いように、
 # その書き込みの後に要りうる最大の回数を取る。直前の観測の一覧のページ P と、単体取得しうる番号の数 F と、残りの待ちの
-# 数 R から、一覧を p ページ読む回数を L(p) = 2p - 1（複数ページなら最後より前のページを読み直す。1 ページなら 1）とする。
+# 数 R から、一覧を p ページ読む回数を L(p) = 2p（複数ページなら全ページを読み直す。1 ページなら 1）とする。
 # 見積もった後に一覧が 1 ページ増えうる（待つ間や書いた後の観測の間の並行した起票）ので、どの一覧の項も 1 ページ多く数え、
 # 起票はさらに起票する 1 件の分を足す
 #   直前の確認 K = run 3 + タグ 1 + 一覧 L(P + 1) + ラベルか Issue 2
@@ -761,8 +770,8 @@ act() {
 #   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
 # として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（起票した番号は F に
 # 入っていて、作成者の一覧は読まない）で K' + 1 + N × (O - 作成者の一覧) だけ足す（K' は一覧を L(P + 2) で数えた K）
-list_cost() { # ページ数
-  echo $((2 * $1 - 1))
+list_cost() { # ページ数。複数ページなら全ページを読み直す
+  if [ "$1" -le 1 ]; then echo 1; else echo $((2 * $1)); fi
 }
 reserve() {
   local check observe lookup=0 grow=0 rounds=2 delay number known=0

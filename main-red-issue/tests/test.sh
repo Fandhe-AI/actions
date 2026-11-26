@@ -205,7 +205,7 @@ many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる（
 }
 many
 check "2 ページ目も close" 0 closed
-eq "100 件ずつ 2 ページ（観測 3 回。各回で 1 ページ目を読み直す）" "$(op_count issues-page)" 9
+eq "100 件ずつ 2 ページ（観測 3 回。各回で 2 ページとも読み直す）" "$(op_count issues-page)" 12
 eq "他人の Issue は取得しない（残す Issue・直前の確認・close したもの）" "$(op_count issue-get)" 3
 eq "close" "$(count '.state == "closed"') $(jq -r '.[0].state' "$STUB/issues.json")" "1 closed"
 many; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/issues-page"
