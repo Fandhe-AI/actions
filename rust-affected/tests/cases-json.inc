@@ -307,9 +307,101 @@ changed z/x; scoped "member の dir と同じ submodule" "-p z" 1/4
 changed a; full "member の dir と同じ submodule の更新" special-file
 json_repo root:.: a:a: z:z:
 mkdir .claude tests; : > tests/t.rs; ln -s ../a .claude/l; git add -A
-changed z/x; scoped "ルートのパッケージの target の外の symlink" "-p z" 1/3
+changed z/x; scoped "ルートのパッケージの target の外の symlink（先が変わらない）" "-p z" 1/3
 edit_json '.packages[0].targets += [{src_path: ($root + "/tests/t.rs")}]'
 ln -s ../a tests/data; git add -A; scoped "ルートのパッケージの target の中の symlink" "-p root -p z" 2/3
+# ルートの package の target の外の symlink（例: build.rs が読む fixtures/shared）は共有の場所にあり、どの crate も
+# 読みうるので、指す先の一覧のパスが変われば全体実行
+json_repo root:.: 'a:a:n>root' b:b: z:z:
+edit_json '.packages[0].targets += [{src_path: ($root + "/build.rs")}]'
+mkdir -p fixtures b/data && echo x > b/data/x.json && : > build.rs && ln -s ../b/data fixtures/shared && git add -A || exit 2
+changed b/data/x.json; full "ルートの package の target の外の symlink の先の変更" unowned-link
+changed z/x; scoped "ルートの package の target の外の symlink（先が変わらない）" "-p z" 1/4
+changed z/x; SKIPPED=b/data/x.json; scoped "ルートの package の target の外の symlink（skip された変更だけ）" "-p z" 1/4; SKIPPED=""
+json_repo root:.: b:b: z:z:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json fixtures/one.json && git add -A || exit 2
+changed b/data/x.json; full "ルートの package の target の外のファイルの symlink の先の変更" unowned-link
+changed z/x; scoped "ルートの package の target の外のファイルの symlink（先が変わらない）" "-p z" 1/3
+# どの member にも属さない symlink（ルートの package が無い）。指す先の一覧のパスの変更は、読む crate が分からないので全体実行
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data fixtures/shared && ln -s ../b/data/x.json fixtures/one.json &&
+  git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さない symlink の先の変更" unowned-link
+mv fixtures/one.json "$ROOT/one$n" && git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないディレクトリの symlink の先の変更" unowned-link
+changed B/Data/x.json; full "どの member にも属さないディレクトリの symlink の先の変更（大文字小文字）" unowned-link
+changed z/x; scoped "どの member にも属さない symlink（先が変わらない）" "-p z" 1/3
+changed b/src/lib.rs; scoped "どの member にも属さない symlink（先の外の変更）" "-p b" 1/3
+changed z/x; SKIPPED=b/data/x.json; scoped "どの member にも属さない symlink（skip された変更だけ）" "-p z" 1/3; SKIPPED=""
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json fixtures/one.json && git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink の先の変更" unowned-link
+# 通常ファイルを指す symlink の実体は、経路のディレクトリの symlink と、symlink を指す symlink をたどって決める
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data z/alias && ln -s ../z/alias/x.json fixtures/one.json &&
+  git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（経路のディレクトリの symlink）" unowned-link
+changed z/x; scoped "どの member にも属さないファイルの symlink（経路のディレクトリの symlink・先が変わらない）" "-p z" 1/3
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json z/link.json && ln -s ../z/link.json fixtures/two.json &&
+  git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（symlink を指す symlink）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/X.JSON fixtures/one.json && git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（大文字小文字だけ違う綴り）" unowned-link
+changed z/x; SKIPPED=b/data/x.json; scoped "どの member にも属さないファイルの symlink（skip された変更だけ）" "-p z" 1/3; SKIPPED=""
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data/sub y/d && ln -s ../../y/d b/data/sub/link && ln -s ../b/data fixtures/shared && git add -A || exit 2
+changed z/x; full "どの member にも属さない symlink の先に別の symlink" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s ../nowhere fixtures/gone && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（指す先に変更が無い）" "-p z" 1/3
+changed nowhere; full "どの member にも属さない、指す先の無い symlink（指す先の追加）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && ln -s ../gone/x.json fixtures/x.json && ln -s b/data gone && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（経路の symlink の先は変わらない）" "-p z" 1/3
+changed b/data/x.json; full "どの member にも属さない、指す先の無い symlink（経路の symlink の先の追加）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s ../gone/x.json fixtures/x.json && ln -s nowhere gone && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（経路に指す先の無い symlink）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s "../../no-such-dir-$n/x" fixtures/up && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（.. でリポジトリの外）" "-p z" 1/3
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s /nowhere/else fixtures/out && ln -s "$R/b/new.json" fixtures/abs && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（外を指す・中を指す絶対パス）" "-p z" 1/3
+changed b/new.json; full "どの member にも属さない、指す先の無い symlink（中を指す絶対パスの追加）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir fixtures && BLOB=$(printf 'a\0b' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
+changed z/x; full "どの member にも属さない symlink の中身に NUL（解けない）" unowned-link
+BLOB=$(printf 'a\nb' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
+full "どの member にも属さない symlink の中身に改行（解けない）" unowned-link
+# 経路の存在しない要素（またはディレクトリでない要素）の後の .. は、カーネルでは打ち消されず指す先が無くなる
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > b/data.json && ln -s ../b/tmp/../data.json fixtures/d && git add -A || exit 2
+changed b/tmp/x; full "どの member にも属さない、指す先の無い symlink（無いディレクトリの後の ..）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > b/data.json && : > b/tmp && ln -s ../b/tmp/../data.json fixtures/d && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（ファイルの後の ..）" unowned-link
+# 経路の symlink（指す先の無いもの）と大文字小文字だけ違う綴り
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s ../GONE/x.json fixtures/x.json && ln -s nowhere gone && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（経路の symlink と大文字小文字だけ違う）" unowned-link
+# symlink の位置と member の dir が大文字小文字だけ違う（区別しない FS では同じ member の中）
+json_repo b:b: z:z: y:y:
+BLOB=$(printf 'nowhere' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,B/link" || exit 2
+changed z/x; full "member の dir と大文字小文字だけ違う位置の symlink" unowned-link
+json_repo root:.: b:b: z:z:
+BLOB=$(printf 'nowhere' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,B/link" || exit 2
+changed z/x; full "member の dir と大文字小文字だけ違う位置の symlink（ルートの package がある）" unowned-link
+# 中身が PATH_MAX を超える symlink は読まずに判定できないとする
+json_repo b:b: z:z: y:y:
+mkdir fixtures && BLOB=$(head -c 5000 /dev/zero | tr '\0' a | git hash-object -w --stdin) &&
+  git update-index --add --cacheinfo "120000,$BLOB,fixtures/long" || exit 2
+changed z/x; full "どの member にも属さない symlink の中身が長すぎる" unowned-link
+json_repo b:b: z:z: y:y:
+git update-index --add --cacheinfo "160000,0123456789012345678901234567890123456789,vendor/sub" || exit 2
+changed z/x; scoped "どの member にも属さない submodule（参照の更新なしに中身は変わらない）" "-p z" 1/3
 json_repo a:a: z:z:
 mv a/src a/real; ln -s real a/src
 changed z/x; full "target のパスの途中の symlink（未追跡）" symlinked-path
@@ -372,7 +464,7 @@ rm -f "$RA_TEST_JSON.ran"; MANIFEST=sub/Cargo.toml
 # 追跡している symlink
 symlink_case() { # 名前 期待（scoped か理由） symlink の置き場所 指し先
   json_repo a:a: z:z:
-  mkdir -p "$(dirname -- "$3")" "$ROOT/outdir$n" "${R}x" && : > "$ROOT/outdir$n/Cargo.toml" || exit 2
+  mkdir -p "$(dirname -- "$3")" "$ROOT/outdir$n" "${R}x" .agents && : > "$ROOT/outdir$n/Cargo.toml" || exit 2
   ln -s "$4" "$3" && git add -A -- "$3" || exit 2
   rm -f "$RA_TEST_JSON.ran"
   changed z/x
@@ -385,7 +477,9 @@ symlink_case "指し先の無い Cargo.toml" symlinked-path y/Cargo.toml nowhere
 symlink_case "リポジトリの外のディレクトリ" symlinked-path y/ext "$ROOT/outdir$((n + 1))"
 symlink_case "リポジトリの外のディレクトリ（相対）" symlinked-path y/ext "../../outdir$((n + 1))"
 symlink_case "/ を指す" symlinked-path y/root /
-symlink_case "リポジトリのルートを指す" scoped y/root ..
+json_repo a:a: z:z:
+mkdir -p y && ln -s .. y/root && git add -A -- y/root || exit 2
+changed z/x; full "追跡している symlink: リポジトリのルートを指す（どの member にも属さず、指す先に変更がある）" unowned-link
 symlink_case "リポジトリの中のディレクトリ" scoped .claude/skills ../.agents
 symlink_case "リポジトリの外のファイル" scoped y/LICENSE "$ROOT/outdir$((n + 1))/Cargo.toml"
 symlink_case "指し先の無いもの" scoped y/gone nowhere
@@ -555,7 +649,7 @@ MANIFEST=Cargo.toml
 # --- 設定がビルド全体に効くファイルを指す（その変更は crate の中にあっても全体実行）
 ref_case() { # 名前 期待（scoped か理由） 設定のファイル 中身 変更するパス（code-files）[skip されたパス]
   json_repo a:a: 'b:b:n>a' z:z: y:y:
-  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "${4//@R@/$R}" > "$3" && git add -A > /dev/null 2>&1 || exit 2
+  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "$(v=${4//@R@/$R}; v=${v//@ROOT@/$ROOT}; printf '%s' "${v//@B@/${R##*/}}")" > "$3" && git add -A > /dev/null 2>&1 || exit 2
   changed "$5"; SKIPPED=${6:-}
   case "$2" in -p*) scoped "設定の参照先: $1" "$2" ;; *) full "設定の参照先: $1" "$2" ;; esac
   SKIPPED=""
@@ -592,7 +686,7 @@ done
 ref_case "対象外のキー" "-p z" .cargo/config.toml $'[build]\njobs = 2\nrustflags = ["-C", "opt-level=s"]\n[term]\ncolor = "never"\n[target.x]\nrustflags = ["-C", "target-feature=+crt-static"]' z/x
 # --- 指す先の書き方（空白での分割・symlink・大文字小文字・外の symlink・取得元と認証のプログラム）
 ref_case "runner の引数つきの文字列（先頭の語）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "a/run.sh --flag"' a/run.sh
-ref_case "runner の引数つきの文字列（引数のパス）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "run.sh  a/arg"' a/arg
+ref_case "runner の引数つきの文字列（引数の相対パスは基準が分からない）" unreadable-config .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "run.sh  a/arg"' a/arg
 ref_case "runner の引数つきの文字列（関係のない変更）" "-p z" .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "a/run.sh --flag"' z/x
 ref_case "linker は空白で分けない（全体が 1 つのパス）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh --x"' 'a/ld.sh --x'
 ref_case "linker は空白で分けない（先頭だけの変更）" "-p a -p b" .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh --x"' a/ld.sh
@@ -646,6 +740,54 @@ for body in $'[credential-alias]\nfoo = "a\\x2fcred.sh --x"' $'[target.x86_64-un
   ref_case "エスケープ $(printf %q "$body")" unreadable-config .cargo/config.toml "$body" z/x
 done
 ref_case "指す先を読まない表のエスケープ" "-p z" .cargo/config.toml $'[alias]\nfoo = "a\\x2fb"\n[term]\ncolor = "n\\x65ver"' z/x
+# 引数つきのプログラムの配列は要素の境界を保つ（cargo は要素を分けずに渡す）。先頭は設定の場所を基準に解き、
+# 引数は実行するときの作業ディレクトリ（テストは crate ごとに違う）が基準なので、/ を含む相対パスは判定しない
+R1='[target.x86_64-unknown-linux-gnu]'
+ref_case "runner の配列の要素の空白（先頭）" config-reference-changed .cargo/config.toml "$R1"$'\nrunner = ["a/test runner.sh", "--x"]' 'a/test runner.sh'
+ref_case "runner の配列の要素の空白（先頭の一部だけの変更）" "-p a -p b" .cargo/config.toml "$R1"$'\nrunner = ["a/test runner.sh", "--x"]' a/test
+ref_case "runner の文字列の空白（先頭の語）" "-p a -p b" .cargo/config.toml "$R1"$'\nrunner = "a/test runner.sh"' 'a/test runner.sh'
+ref_case "runner の文字列の空白（先頭の語の変更）" config-reference-changed .cargo/config.toml "$R1"$'\nrunner = "a/test runner.sh"' a/test
+ref_case "runner の配列の引数の相対パス" unreadable-config .cargo/config.toml "$R1"$'\nrunner = ["bash", "a/test runner.sh"]' z/x
+ref_case "runner の文字列の引数の相対パス" unreadable-config .cargo/config.toml "$R1"$'\nrunner = "bash a/r.sh"' z/x
+ref_case "runner の配列の引数の絶対パス" config-reference-changed .cargo/config.toml "$R1"$'\nrunner = ["bash", "@R@/a/test runner.sh"]' 'a/test runner.sh'
+ref_case "runner の引数のパスでない語" "-p z" .cargo/config.toml "$R1"$'\nrunner = ["bash", "--flag", "x.sh"]' z/x
+ref_case "credential-provider の配列の要素の空白" config-reference-changed .cargo/config.toml $'[registries.my]\ncredential-provider = ["a/c d.sh", "--x"]' 'a/c d.sh'
+ref_case "credential-provider の配列の引数の相対パス" unreadable-config .cargo/config.toml $'[registries.my]\ncredential-provider = ["c.sh", "a/x"]' z/x
+ref_case "global-credential-providers の要素は文字列形式" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["a/g h.sh"]' a/g
+ref_case "global-credential-providers の空白を含む要素の全体" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["a/g h.sh"]' 'a/g h.sh'
+ref_case "credential-alias の配列の要素の空白" config-reference-changed .cargo/config.toml $'[credential-alias]\nmy = ["a/al s.sh", "x"]' 'a/al s.sh'
+# file の URL のパーセントエンコード・クエリ・フラグメントは解かずに判定しない。生のパスはリポジトリの外で、
+# 解くと中になる URL（%2F・%2E）と、クエリ・フラグメントの後の .. で生のパスだけ別の場所になる URL も同じ
+for url in 'file://@ROOT@/x%2F..%2F@B@/a/idx' 'file://@ROOT@/x/%2E%2E/@B@/a/idx' 'file://@R@/a/local%20index' 'file:///@R@/a?x' \
+  'file://@R@/a#f' 'file://@R@/a/idx?x' 'file://@R@/a/idx#f' 'file://@R@/a/idx?/../../z' 'file://@R@/a/idx#/../../z' 'file:@R@/a' 'file:ab@R@/a/idx' 'file://host/@R@/a'; do
+  ref_case "file の URL: $url" unreadable-config .cargo/config.toml "[source.v]"$'\n'"registry = \"$url\"" a/idx/f
+done
+# URL の解析は \ を / として扱い、前後の空白と途中のタブを除く。生の文字列ではリポジトリの外や URL でないものに見える
+ref_case "file の URL: \\ の区切り" unreadable-config .cargo/config.toml $'[source.v]\nregistry = \'file://@ROOT@/x\\..\\@B@/a/idx\'' a/idx/f
+ref_case "file の URL: 途中のタブ" unreadable-config .cargo/config.toml $'[source.v]\nregistry = \'file://@ROOT@/x/.\t./@B@/a/idx\'' a/idx/f
+ref_case "file の URL: 先頭の空白（source）" unreadable-config .cargo/config.toml $'[source.v]\nregistry = " file://@R@/a/idx"' a/idx/f
+ref_case "file の URL: 先頭の空白（registries）" unreadable-config .cargo/config.toml $'[registries.my]\nindex = " file://@R@/a/idx"' a/idx/f
+# URL のパスの正規化（空のセグメントの後の .. は空のセグメントを打ち消す）と、ファイルのパスの解き方がずれる書き方
+for url in 'file://@R@/a/idx//../f' 'file://@R@/a/./idx' 'file://@R@/z/../a/idx' 'file://@R@/a/idx/.' 'file://@R@//a/idx'; do
+  ref_case "file の URL のパスの形: $url" unreadable-config .cargo/config.toml "[source.v]"$'\n'"registry = \"$url\"" a/idx/f/config.json
+done
+ref_case "file の URL のパスの形: 末尾の /" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "file://@R@/a/idx/"' a/idx/f
+# 設定のパスも、存在しない要素（またはファイル）の後の .. は字句的に打ち消さない
+ref_case "パスの無いディレクトリの後の .." unreadable-config .cargo/config.toml $'[env]\nX = { value = "a/tmp/../d.json", relative = true }' a/tmp/x
+ref_case "パスのファイルの後の .." unreadable-config .cargo/config.toml $'[build]\nrustc-wrapper = "a/Cargo.toml/../w.sh"' z/x
+# URL を受け取るキーだけを URL として読む。ソース名・トークンなどの値は検査しない（ソースの表はすべて読む）
+ref_case "replace-with のソース名の空白" "-p z" .cargo/config.toml $'[source.crates-io]\nreplace-with = "local mirror"' z/x
+ref_case "replace-with の先のソースの directory" config-reference-changed .cargo/config.toml \
+  $'[source.crates-io]\nreplace-with = "local mirror"\n[source."local mirror"]\ndirectory = "a/vendor"' a/vendor/x
+ref_case "[registries] の token の空白" "-p z" .cargo/config.toml $'[registries.my]\ntoken = "a b/c"' z/x
+ref_case "[registry] の default の空白" "-p z" .cargo/config.toml $'[registry]\ndefault = "my reg"' z/x
+ref_case "[source] の branch の /" "-p z" .cargo/config.toml $'[source.g]\ngit = "https://e.invalid/r"\nbranch = "a/x"' z/x
+ref_case "[registries] の index の URL でないパス" config-reference-changed .cargo/config.toml $'[registries.my]\nindex = "a/idx"' a/idx/f
+ref_case "[source] の git の file の URL" config-reference-changed .cargo/config.toml $'[source.g]\ngit = "file://@R@/a/repo"' a/repo/x
+ref_case "[source] の git の file の URL の %" unreadable-config .cargo/config.toml $'[source.g]\ngit = "file://@R@/a/re%70o"' a/repo/x
+ref_case "file の URL: 大文字の scheme" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "FILE://@R@/a/idx"' a/idx/f
+ref_case "file の URL: sparse+file" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "sparse+file://@R@/a/idx"' a/idx/f
+ref_case "file の URL: registries の index の %" unreadable-config .cargo/config.toml $'[registries.my]\nindex = "file://@R@/a/i%64x"' a/idx/f
 ref_case "file:// の書き方の誤り" unreadable-config .cargo/config.toml $'[source.v]\nregistry = "file://host/x"' a/x
 # 大きなファイルは読まない
 json_repo a:a: z:z:

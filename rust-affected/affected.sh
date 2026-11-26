@@ -22,7 +22,7 @@
 #     missing-tool repo-root-failed internal-error manifest-changed build-config-changed special-file
 #     metadata-failed metadata-invalid lockfile-invalid symlinked-path graph-failed feature-args
 #     not-pull-request unverified-diff diff-failed code-files-mismatch skipped-source dependency-override
-#     config-reference-changed unreadable-config
+#     config-reference-changed unreadable-config unowned-link
 #     invalid-crate-name ambiguous-crate-name unmapped-path external-required-feature max-percent
 #   affected-count=<n>  再テストする crate の数（求める前に全体実行と決めたときは空）
 #   member-count=<n>    workspace の member の数（同上）
@@ -40,8 +40,12 @@
 #     symlink と submodule（special-file）、Rust のソース（*.rs。skipped-source）なら全体実行にする。それ以外の除外された
 #     変更（文書など）はテストが読まないという skip-globs の宣言を信頼する（include_str! で読む README などは対象外）。
 #     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
-#     workspace のルートの package では、target のファイルとディレクトリの外にある symlink と submodule も見ない
-#     （changed-paths は skip-globs に入らない symlink を全体実行にし、submodule の更新は special-file になる）
+#     member（workspace のルートの package を含む。target の外も含む）の中の symlink と submodule は、その member を
+#     再テストする（通常ファイルを指す symlink は、そのファイルが変わったときだけ。ディレクトリを指すもの・指す先の
+#     無いもの・submodule は常に）。どの member にも属さない submodule は見ない（中身の更新は special-file になる）。
+#     どの member にも属さない symlink は、skip-globs で除外されなかった変更が指す先にあれば unowned-link で全体実行に
+#     する（除外された変更だけなら、指す先はテストが読まないという skip-globs の宣言を信頼する。skip-globs に入らない
+#     パスのリンクが除外されたファイルを指すときは、changed-paths が全体実行にする）
 #   - PATH・CARGO_HOME・RUSTUP_HOME・RUSTUP_TOOLCHAIN と、cargo と rustc の環境変数（RUSTC・RUSTC_WRAPPER・
 #     RUSTC_WORKSPACE_WRAPPER・RUSTDOC・RUSTFLAGS・RUSTDOCFLAGS・CARGO_ENCODED_RUSTFLAGS・CARGO_BUILD_*・
 #     CARGO_TARGET_<triple>_LINKER / RUNNER / RUSTFLAGS など）、ignore された生成物。これらがリポジトリの中のファイルを
@@ -141,7 +145,7 @@ finish() { # 理由 [scope 再テストする crate の数 member の数]
 is_full_reason() {
   case "$1" in
     metadata-invalid | lockfile-invalid | invalid-crate-name | ambiguous-crate-name | unmapped-path | \
-      external-required-feature | max-percent) return 0 ;;
+      external-required-feature | unowned-link | max-percent) return 0 ;;
   esac
   return 1
 }
@@ -157,7 +161,8 @@ physical_dir() {
 # 設定が指す絶対パスを、作業ツリー上で要素ごとにたどる。リポジトリの外の symlink は実体へ進み、リポジトリの中の
 # symlink（ルートの直下を含む）と最後の要素の symlink は指す先を確かめないので 1 を返す。リポジトリの中なら ref_rel に
 # ルートからの相対パス、外なら空を入れる。大文字小文字を区別しない FS では別の綴りが同じファイルを指すので、
-# ルートとの比較は大文字小文字を区別しない（区別する FS では全体実行が増えるだけ）
+# ルートとの比較は大文字小文字を区別しない（区別する FS では全体実行が増えるだけ）。存在しない要素かディレクトリで
+# ない要素の後の .. は、カーネルでは打ち消されず開けない（その要素の追加・削除で意味が変わる）ので 1 を返す
 reference_path() {
   local rest=${1#/} cur="" comp next rc=0
   ref_rel=""
@@ -171,6 +176,10 @@ reference_path() {
     case "${comp}" in
       '' | .) continue ;;
       ..)
+        if [ -n "${cur}" ] && [ ! -d "${cur}" ]; then
+          rc=1
+          break
+        fi
         cur=${cur%/*}
         continue
         ;;
@@ -195,6 +204,58 @@ reference_path() {
   fi
   shopt -u nocasematch
   return "${rc}"
+}
+
+# 指す先の無いリンク $1（ルートからの相対）の中身 $2 を、作業ツリー上でたどれるところまで実体で解き（途中の symlink は
+# 実体へ進む）、残りは字句的につなぐ。ltarget にルートからの相対（先頭に /。ルートは空）を入れる。外を指すものは
+# 「-」、解けないもの（制御文字・空・実体のパスに制御文字・存在しない要素かディレクトリでない要素の後の ..）は「?」。
+# 存在しない要素の後の .. はカーネルでは打ち消されないので、字句的に打ち消すと、その要素が消えて切れたリンクを
+# 別の場所（変わっていないもの）と比べてしまう
+lexical_target() {
+  local text=$2 rest cur comp next missing=0
+  ltarget="?"
+  [ -n "${text}" ] && [[ "${text}" != *[[:cntrl:]]* ]] || return 0
+  case "${text}" in
+    /*) cur="" ;;
+    *)
+      case "$1" in
+        */*) physical_dir "${root}/${1%/*}/" || return 0 ;;
+        *) physical=${root} ;;
+      esac
+      cur=${physical%/}
+      ;;
+  esac
+  rest=${text#/}
+  while [ -n "${rest}" ]; do
+    comp=${rest%%/*}
+    case "${rest}" in
+      */*) rest=${rest#*/} ;;
+      *) rest="" ;;
+    esac
+    case "${comp}" in
+      '' | .) ;;
+      ..)
+        [ "${missing}" = 0 ] || return 0
+        cur=${cur%/*}
+        ;;
+      *)
+        next=${cur}/${comp}
+        if [ "${missing}" = 0 ] && [ -d "${next}" ]; then
+          physical_dir "${next}/" || return 0
+          cur=${physical%/}
+        else
+          cur=${next}
+          missing=1
+        fi
+        ;;
+    esac
+  done
+  shopt -s nocasematch
+  case "${cur}/" in
+    "${root}"/*) ltarget=${cur:${#root}} ;;
+    *) ltarget="-" ;;
+  esac
+  shopt -u nocasematch
 }
 
 # 変更されたら範囲を絞らないパスの理由を path_reason に入れる（該当しなければ空）。manifest と lockfile が変わると
@@ -418,6 +479,10 @@ exec 4< "${work_dir}/index" || finish internal-error
 exec 5> "${work_dir}/links" || finish internal-error
 ended=0
 configs=()
+link_entries=()
+link_kinds=()
+link_targets=()
+link_names=()
 while IFS= read -r -d '' entry <&4; do
   [ "${ended}" = 0 ] || finish internal-error
   if [ "${entry}" = "${END_MARK}" ]; then
@@ -444,34 +509,149 @@ while IFS= read -r -d '' entry <&4; do
     case "/${name}" in
       */[Cc][Aa][Rr][Gg][Oo].[Tt][Oo][Mm][Ll]) finish symlinked-path ;;
     esac
-    if physical_dir "${root}/${name}/"; then
+    # 後段（jq）には 1 行 1 件で渡すので、改行や制御文字、ASCII 以外を含む名前は表せない
+    [[ "${name}" =~ ${PRINTABLE_RE} ]] || finish unsafe-path
+    # 指す先の変更は、すべての symlink の名前を集めてから下で判定する
+    link_entries[${#link_entries[@]}]=${entry}
+    link_names[${#link_names[@]}]=${name}
+    if [ -f "${root}/${name}" ]; then
+      link_kinds[${#link_kinds[@]}]="file"
+      link_targets[${#link_targets[@]}]=""
+    elif physical_dir "${root}/${name}/"; then
       case "${physical}/" in
         "${root}"/*) ;;
         *) finish symlinked-path ;;
       esac
+      link_kinds[${#link_kinds[@]}]="dir"
+      link_targets[${#link_targets[@]}]=${physical#"${root}"}
     elif [ -d "${root}/${name}" ]; then
       finish symlinked-path
+    else
+      # 指す先の無いもの（削除を含む）。リンクの中身（指す先の文字列）を字句的に解き、リポジトリの中なら記録する
+      link_kinds[${#link_kinds[@]}]="none"
+      oid=${entry#* }
+      oid=${oid%% *}
+      # 大きさを先に調べ、PATH_MAX（4096）を超える中身は読まずに解けないとする（カーネルも解かない）
+      link_size=$(git cat-file -s "${oid}" 2> /dev/null) || finish internal-error
+      [[ "${link_size}" =~ ^[0-9]+$ ]] || finish internal-error
+      ltarget="?"
+      if [ "${link_size}" -le 4096 ]; then
+        { link_text=$(git cat-file blob "${oid}" 2> /dev/null && printf x); } 2> /dev/null || finish internal-error
+        link_text=${link_text%x}
+        # コマンド置換は NUL を落とすので、読んだ長さが blob の大きさと違えば解かない
+        [ "${link_size}" != "${#link_text}" ] || lexical_target "${name}" "${link_text}"
+      fi
+      link_targets[${#link_targets[@]}]=${ltarget}
     fi
-    # 指し先が通常ファイルなら、それが差分にあるときだけ。ディレクトリと、指し先の無いもの（削除を含む）は常に
-    # 比べるのは全差分（skip-globs で除外された変更を含む）。除外されたファイルを指すリンクも見落とさない
-    if [ -f "${root}/${name}" ]; then
-      hit=0
-      for path in ${all_paths[@]+"${all_paths[@]}"}; do
-        if [ "${root}/${name}" -ef "${root}/${path}" ]; then
-          hit=1
-          break
-        fi
-      done
-      [ "${hit}" = 1 ] || continue
-    fi
+    continue
   fi
-  # 後段（jq）には 1 行 1 件で渡すので、改行や制御文字、ASCII 以外を含む名前は表せない
   [[ "${name}" =~ ${PRINTABLE_RE} ]] || finish unsafe-path
-  printf '%s\n' "${entry}" >&5 || finish internal-error
+  # submodule の中身は、参照の更新（special-file になる）なしには変わらないので、持ち主の判定にだけ使う
+  printf 's %s\n' "${entry}" >&5 || finish internal-error
 done
 exec 4<&- || finish internal-error
-exec 5>&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
+
+# 通常ファイルを指す symlink の実体のパスを fpath に入れる（ルートからの相対、先頭に /。外なら空）。たどれなければ 1
+resolve_file() {
+  local p=$1 n=0 t
+  while [ -L "${p}" ]; do
+    n=$((n + 1))
+    [ "${n}" -le 40 ] || return 1
+    { t=$(readlink -- "${p}" 2> /dev/null && printf x); } 2> /dev/null || return 1
+    t=${t%$'\n'x}
+    [ -n "${t}" ] && [[ "${t}" != *[[:cntrl:]]* ]] || return 1
+    case "${t}" in
+      /*) p=${t} ;;
+      *) p=${p%/*}/${t} ;;
+    esac
+  done
+  physical_dir "${p%/*}/" || return 1
+  fpath=""
+  shopt -s nocasematch
+  case "${physical}/" in
+    "${root}"/*) fpath=${physical:${#root}}/${p##*/} ;;
+  esac
+  shopt -u nocasematch
+}
+# symlink ごとに「種類<TAB>指す先」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、ルートは空。
+# file でたどれないものは ?）
+exec 6> "${work_dir}/link-targets" || finish internal-error
+i=0
+while [ "${i}" -lt "${#link_entries[@]}" ]; do
+  target=${link_targets[i]}
+  if [ "${link_kinds[i]}" = file ]; then
+    if resolve_file "${root}/${link_names[i]}"; then target=${fpath:--}; else target="?"; fi
+  fi
+  printf '%s\t%s\n' "${link_kinds[i]}" "${target}" >&6 || finish internal-error
+  i=$((i + 1))
+done
+exec 6>&- || finish internal-error
+: > "${work_dir}/link-names" || finish internal-error
+if [ "${#link_names[@]}" -gt 0 ]; then
+  printf '%s\n' "${link_names[@]}" > "${work_dir}/link-names" || finish internal-error
+fi
+# symlink の印を awk で 1 回で求める（symlink の数だけ一覧を走査しない）。パスは大文字小文字を畳んで比べる。印は、
+# skip-globs で除外されなかった変更が指す先にある（または分からない）とき c、それ以外は s、書かないものは -。
+# - 通常ファイルを指すもの: 全差分に同じファイル（実体のパス）があるときだけ書く（skip-globs で除外された変更も含めて
+#   比べ、除外されたファイルを指すリンクも見落とさない）。一覧にあれば c
+# - ディレクトリを指すもの: 常に書く。配下（自身を含む）に一覧のパスか別の symlink（さらに先が変わりうる）があれば c
+# - 指す先の無いもの（削除を含む）: 常に書く。行き先（経路の symlink は実体へ進めたもの）か配下が一覧にあるか、
+#   行き先かその経路に別の symlink（たどれなかったもの）があれば c。解けないもの（?）は c、外を指すもの（-）は s
+awk -F '\t' '
+  function prefixes(set, p,   n, k, parts, acc) {
+    n = split(tolower(p), parts, "/")
+    acc = ""
+    for (k = 1; k <= n; k++) {
+      acc = acc "/" parts[k]
+      set[acc] = 1
+    }
+  }
+  function has_ancestor(set, t,   n, k, parts, acc) {
+    n = split(substr(tolower(t), 2), parts, "/")
+    acc = ""
+    for (k = 1; k <= n; k++) {
+      acc = acc "/" parts[k]
+      if (acc in set) return 1
+    }
+    return 0
+  }
+  FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; ncode++; next }
+  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; next }
+  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)] = 1; nlink++; next }
+  {
+    kind = $1; t = $2; lt = tolower(t)
+    if (kind == "file") {
+      if (t == "?") flag = "c"
+      else if (t == "-" || !(lt in all)) flag = "-"
+      else flag = (lt in code) ? "c" : "s"
+    } else if (kind == "dir") {
+      if (t == "") flag = (ncode > 0 || nlink > 0) ? "c" : "s"
+      else flag = ((lt in code_under) || (lt in link_under)) ? "c" : "s"
+    } else {
+      if (t == "?") flag = "c"
+      else if (t == "-") flag = "s"
+      else if (t == "") flag = (ncode > 0) ? "c" : "s"
+      else flag = ((lt in code_under) || has_ancestor(link, t)) ? "c" : "s"
+    }
+    print flag
+  }
+' "${work_dir}/code.sorted" "${work_dir}/all.sorted" "${work_dir}/link-names" "${work_dir}/link-targets" \
+  > "${work_dir}/link-flags" 2> /dev/null || finish internal-error
+exec 6< "${work_dir}/link-flags" || finish internal-error
+i=0
+while [ "${i}" -lt "${#link_entries[@]}" ]; do
+  IFS= read -r flag <&6 || finish internal-error
+  case "${flag}" in
+    c | s) printf '%s %s\n' "${flag}" "${link_entries[i]}" >&5 || finish internal-error ;;
+    -) ;;
+    *) finish internal-error ;;
+  esac
+  i=$((i + 1))
+done
+IFS= read -r flag <&6 && finish internal-error
+exec 6<&- || finish internal-error
+exec 5>&- || finish internal-error
 
 # --no-deps を外さない。外すと依存の解決のために rustc が起動し、.cargo/config.toml の rustc-wrapper などで PR の
 # コードが動きうる（レジストリの取得も要る）。/ で起動するのは、rustup が cwd の祖先の rust-toolchain（path は任意の
@@ -517,8 +697,10 @@ lockfile=${workspace_root}/Cargo.lock
 #   [source] の directory・local-registry・file:// の取得元、認証のプログラム、http.cainfo、
 #   build.target の target spec・[env] の relative なパス）を指していれば、その変更は crate の中にあっても全体実行に
 #   する（config-reference-changed）。指す先を確かめられない書き方（rustflags の中のパス・相対の基準が分からない
-#   [env]・links の上書き・[unstable]）は unreadable-config にする。runner と認証のプログラムは cargo と同じく空白で分けた
-#   各語を、それ以外は文字列全体をパスとして見る。指す先の経路のリポジトリの中に symlink があるもの、最後の要素が
+#   [env]・links の上書き・[unstable]）は unreadable-config にする。runner と認証のプログラムは cargo と同じく、文字列なら
+#   空白で分けた各語を、配列なら各要素を分けずに見る（引数の / を含む相対パスは実行時の作業ディレクトリが基準なので
+#   unreadable-config。file の URL のホスト部・% エンコード・クエリ・フラグメントも同じ）。それ以外は文字列全体をパスと
+#   して見る。指す先の経路のリポジトリの中に symlink があるもの、最後の要素が
 #   symlink のもの、ASCII の表示できる文字以外を含むものは unreadable-config にする。大文字小文字を区別しない FS を
 #   考え、指す先と変更の比較は大文字小文字を区別しない。256 KiB を超えるファイルと 4096 文字を超える行は読まない
 #   （unreadable-config）
