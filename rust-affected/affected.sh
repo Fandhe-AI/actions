@@ -603,9 +603,9 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
       target="-"
       for path in ${all_paths[@]+"${all_paths[@]}"}; do
         [ "${file}" -ef "${root}/${path}" ] || continue
+        # 全差分は ASCII なので、同じファイルの別の綴りが 2 つあっても awk で畳むと同じになる
         target=/${path}
-        # 一覧にあるものを優先する（同じファイルの別の綴りが全差分に 2 つあるとき）
-        grep -qxF -- "${path}" "${work_dir}/code.sorted" && break
+        break
       done
     fi
   elif [[ "${target}" == *[^\ -~]* ]] && [ "${link_kinds[i]}" = dir ]; then
@@ -676,7 +676,7 @@ awk -F '\t' '
       else if (t == "") flag = (ncode > 0 || nlink > 1) ? "c" : "s"
       else {
         others = (lt in link_under) ? link_under[lt] : 0
-        if (own == lt || index(own, lt "/") == 1) others--
+        if (index(own, lt "/") == 1) others--
         flag = ((lt in code_under) || others > 0) ? "c" : "s"
       }
     } else {
