@@ -341,9 +341,7 @@ page_sightings() { # ページの応答
   local length created numbers number kind marks
   IFS=$'\t' read -r length created numbers <<< "${1%%$'\n'*}"
   [ "${created}" = - ] || [[ "${created}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 1
-  for number in ${created//,/ }; do
-    [ "${number}" != "${CREATED}" ] || saw_mine_label "${number}"
-  done
+  for number in ${created//,/ }; do saw_mine_label "${number}"; done
   while IFS=$'\t' read -r number kind marks; do
     is_number "${number:-x}" && [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]] || continue
     if has " ${marks//,/ }" "${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT}"; then saw_mine_label "${number}"; fi

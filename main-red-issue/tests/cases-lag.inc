@@ -333,7 +333,17 @@ created_label_unmanaged() { # [新しい run の結果]
   hook run-list 4 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
   [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
 }
-for c in "created_label_on_reread:読み直しのページで初めて見えた" "created_label_unmanaged:本文の管理マーカーが消えていたときに見えた"; do
+# - 初回のページだけで見えたラベル: 確かめる観測の 1 ページ目（9）に 1100 がラベル付きで現れ、2 ページ目（10）の取得に
+#   失敗する（読み直しまで進まない）
+created_label_first_page_only() { # [新しい run の結果]
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] else . end)'
+  { printf 'pass\n%.0s' 1 2 3 4 5 6 7 8 9; echo 'gh: x (HTTP 502)'; } > "$STUB/fail/issues-page"
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] else . end)'
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+for c in "created_label_on_reread:読み直しのページで初めて見えた" "created_label_unmanaged:本文の管理マーカーが消えていたときに見えた" \
+  "created_label_first_page_only:初回のページだけで見えた"; do
   f=${c%%:*} name=${c#*:}
   $f
   check "赤: ${name}起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
