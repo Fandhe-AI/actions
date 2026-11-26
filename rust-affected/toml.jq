@@ -78,15 +78,16 @@ def bare_value:
   test("\\A([+-]?(inf|nan|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?|0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+)|true|false|[0-9]{4}-[0-9]{2}-[0-9]{2}([Tt][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?)?|[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?)\\z");
 def read_value:
   .toks[.i] as $v
-  | if $v.t == "str" then emit({path: .path, str: $v.v, esc: $v.esc}) | .i += 1
+  | if $v.t == "str" then emit({path: .path, str: $v.v, esc: $v.esc, arr: (.arr_pos != null), idx: .arr_pos}) | .i += 1
     elif $v.t == "bare" then
       (if $v.v | bare_value then . else fail end) | emit({path: .path, bare: $v.v}) | .i += 1
     elif $v.t == "[" then
-      .i += 1 | skip_nl
+      # 配列の中の値には要素の位置を付ける（引数つきのプログラムは、配列なら要素の境界を保ち、先頭がプログラム）
+      .i += 1 | .arr_stack += [.arr_pos] | .arr_pos = 0 | skip_nl
       | until(.toks[.i].t == "]";
-          read_value | skip_nl
+          read_value | .arr_pos += 1 | skip_nl
           | if .toks[.i].t == "," then .i += 1 | skip_nl elif .toks[.i].t == "]" then . else fail end)
-      | .i += 1
+      | .i += 1 | .arr_pos = .arr_stack[-1] | .arr_stack = .arr_stack[:-1]
     elif $v.t == "{" then
       .i += 1 | .path as $base | skip_nl
       | until(.toks[.i].t == "}";
@@ -98,7 +99,7 @@ def read_value:
     else fail end;
 
 def parse:
-  {toks: tokens, i: 0, table: [], cur: [], chunks: []}
+  {toks: tokens, i: 0, table: [], cur: [], chunks: [], arr_pos: null, arr_stack: []}
   | (.toks | length) as $n
   | until(.i >= $n;
       .toks[.i] as $t
@@ -126,13 +127,32 @@ def resolve($base):
   if test("[^ -~]") then fail else . end
   | if startswith("/") then . else $base + "/" + . end;
 
-# cargo が空白で分ける「引数つきのプログラム」（runner・credential-provider）。文字列は空白で分けた各語、配列は各要素
-def program_words:
-  if .str == null then empty else .str | [splits("[ \t]+")][] | select(. != "") end;
+# cargo の「引数つきのプログラム」（runner・credential-provider・credential-alias）が指すファイル。文字列は空白で分けた
+# 各語、配列は各要素をそのまま見る（cargo は配列の要素を分けずに渡す。runner は cargo 1.100 で確認）。
+# global-credential-providers は要素の 1 つずつが文字列形式のプログラムなので、要素ごとに分ける（$split_elements）。
+# 先頭（プログラム）は設定の場所を基準に解く。引数はそのまま渡され、基準は実行するときの作業ディレクトリ（テストは
+# crate ごとに違う）なので、絶対パスだけを解き、/ を含む相対パスは判定しない（/ を含まない語はファイルとみなさない）
+def program_refs($split_elements):
+  def args: .[] | if startswith("/") then resolve($base) elif test("/") then fail else empty end;
+  if .str == null then empty
+  elif .arr and ($split_elements | not) then
+    if .idx == 0 then (if (.str | test("/")) then .str | resolve($base) else empty end) else [.str] | args end
+  else [.str | splits("[ \t]+") | select(. != "")]
+    | (.[0] // "" | if test("/") then resolve($base) else empty end), (.[1:] | args)
+  end;
+def program_refs: program_refs(false);
 
-# file:// の URL が指すパス（それ以外の URL は外部）
-def file_url:
-  if startswith("file://") then .[7:] | (if startswith("/") then . else fail end) else empty end;
+# URL の形。{file: パス}（file の URL。scheme の前に sparse+ などが付いてもよい）、{external: true}（他の scheme）、
+# {plain: true}（URL でない）。file の URL は、ホスト部・パーセントエンコード・クエリ・フラグメントを解かないので、
+# それらを含めば判定しない（cargo はパーセントエンコードを解いてからパスにする）
+def url_form:
+  ascii_downcase as $l
+  | if ($l | test("\\A([a-z][a-z0-9.-]*\\+)*file:")) then
+      .[(($l | index("file:")) + 5):] as $rest
+      | if ($rest | startswith("//") | not) or ($rest[2:] | startswith("/") | not) or ($rest | test("[%?#]")) then fail
+        else {file: $rest[2:]} end
+    elif ($l | test("\\A[a-z][a-z0-9.+-]*:")) then {external: true}
+    else {plain: true} end;
 
 def flag_like: test("/|@|\\\\") or startswith("-L") or test("link-arg|linker=");
 
@@ -149,7 +169,7 @@ def table_refs($recs):
         elif $k == "linker" then
           if .str == null then empty elif (.str | test("/")) then .str | resolve($base) else empty end
         elif $k == "runner" then
-          program_words | select(test("/")) | resolve($base)
+          program_refs
         elif $k == "rustflags" or $k == "rustdocflags" then
           if .str == null then empty elif (.str | flag_like) then fail else empty end
         else fail end
@@ -180,17 +200,20 @@ def table_refs($recs):
     elif $p[0] == "source" then
       if .str == null then empty
       elif ($p[-1] | IN("directory", "local-registry")) then .str | resolve($base)
-      elif (.str | startswith("file://")) then .str | file_url | resolve($base)
-      elif (.str | test("://")) then empty
-      elif (.str | test("/")) then .str | resolve($base)
-      else empty end
+      else (.str | url_form) as $u
+        | if $u.file then $u.file | resolve($base)
+          elif $u.external then empty
+          elif (.str | test("/")) then .str | resolve($base)
+          else empty end
+      end
     elif $p[0] == "registries" or $p[0] == "registry" then
       if .str == null then empty
-      elif ($p[-1] | IN("credential-provider", "global-credential-providers")) then program_words | select(test("/")) | resolve($base)
-      elif (.str | startswith("file://")) then .str | file_url | resolve($base)
-      else empty end
+      elif $p[-1] == "credential-provider" then program_refs
+      elif $p[-1] == "global-credential-providers" then program_refs(true)
+      else (.str | url_form) as $u | if $u.file then $u.file | resolve($base) else empty end
+      end
     elif $p[0] == "credential-alias" then
-      program_words | select(test("/")) | resolve($base)
+      program_refs
     elif $p[0] == "http" then
       if .str != null and ($p[-1] | IN("cainfo", "proxy-cainfo")) then .str | resolve($base) else empty end
     else error("not-a-reference-table") end;
