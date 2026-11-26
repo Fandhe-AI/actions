@@ -129,7 +129,8 @@ def resolve($base):
 
 # cargo の「引数つきのプログラム」（runner・credential-provider・credential-alias）が指すファイル。文字列は空白で分けた
 # 各語、配列は各要素をそのまま見る（cargo は配列の要素を分けずに渡す。runner は cargo 1.100 で確認）。
-# global-credential-providers は要素の 1 つずつが文字列形式のプログラムなので、要素ごとに分ける（$split_elements）。
+# global-credential-providers は要素の 1 つずつが文字列形式のプログラム（cargo の文書による。実際の cargo では未確認）
+# なので、要素ごとに分ける（$split_elements）。分けない場合にも備え、空白を含む要素は全体もパスとして見る。
 # 先頭（プログラム）は設定の場所を基準に解く。引数はそのまま渡され、基準は実行するときの作業ディレクトリ（テストは
 # crate ごとに違う）なので、絶対パスだけを解き、/ を含む相対パスは判定しない（/ を含まない語はファイルとみなさない）
 def program_refs($split_elements):
@@ -137,8 +138,10 @@ def program_refs($split_elements):
   if .str == null then empty
   elif .arr and ($split_elements | not) then
     if .idx == 0 then (if (.str | test("/")) then .str | resolve($base) else empty end) else [.str] | args end
-  else [.str | splits("[ \t]+") | select(. != "")]
-    | (.[0] // "" | if test("/") then resolve($base) else empty end), (.[1:] | args)
+  else
+    (if $split_elements and (.str | test("/") and test("[ \t]")) then .str | resolve($base) else empty end),
+    ([.str | splits("[ \t]+") | select(. != "")]
+      | (.[0] // "" | if test("/") then resolve($base) else empty end), (.[1:] | args))
   end;
 def program_refs: program_refs(false);
 

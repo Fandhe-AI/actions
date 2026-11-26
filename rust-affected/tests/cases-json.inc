@@ -712,6 +712,7 @@ ref_case "runner の引数のパスでない語" "-p z" .cargo/config.toml "$R1"
 ref_case "credential-provider の配列の要素の空白" config-reference-changed .cargo/config.toml $'[registries.my]\ncredential-provider = ["a/c d.sh", "--x"]' 'a/c d.sh'
 ref_case "credential-provider の配列の引数の相対パス" unreadable-config .cargo/config.toml $'[registries.my]\ncredential-provider = ["c.sh", "a/x"]' z/x
 ref_case "global-credential-providers の要素は文字列形式" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["a/g h.sh"]' a/g
+ref_case "global-credential-providers の空白を含む要素の全体" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["a/g h.sh"]' 'a/g h.sh'
 ref_case "credential-alias の配列の要素の空白" config-reference-changed .cargo/config.toml $'[credential-alias]\nmy = ["a/al s.sh", "x"]' 'a/al s.sh'
 # file の URL のパーセントエンコード・クエリ・フラグメントは解かずに判定しない。生のパスはリポジトリの外で、
 # 解くと中になる URL（%2F・%2E）も同じ

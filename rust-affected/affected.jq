@@ -4,7 +4,7 @@
 #   $max      全体実行にする割合（%）
 #   $changed  「最も近い Cargo.toml のあるディレクトリ<TAB>変更ファイル」の行（ルートからの相対。ルートは空）
 #   $links    「印 `git ls-files -s` の行」。指す先が変わったか分からない symlink と submodule。印は c（skip-globs で
-#             除外されなかった変更が指す先にある、または分からない）か s
+#             除外されなかった変更が指す先にある、または分からない）か s（submodule は常に s）
 #   $lock     workspace の Cargo.lock の中身
 #   出力      「理由|再テストする crate の数|member の数|scope」の 1 行。scope が空なら全体実行
 # 想定した形と違うものはすべて全体実行にする。jq 1.6 で動く機能だけを使う。
@@ -181,8 +181,8 @@ def graph:
   | [$links | split("\n")[] | select(. != "")
       | (split("\t")[1:] | join("\t")) as $path
       | need(test("\\A[cs] (120000|160000) "))
-      | {flag: .[:1], mode: .[2:8], member: ($path | nearest_member($by_dir))}] as $link_recs
-  | if any($link_recs[]; .member == null and .mode == "120000" and .flag == "c") then stop("unowned-link") else . end
+      | {flag: .[:1], member: ($path | nearest_member($by_dir))}] as $link_recs
+  | if any($link_recs[]; .member == null and .flag == "c") then stop("unowned-link") else . end
   | [$link_recs[] | .member // empty | .name] as $linked
 
   | [
