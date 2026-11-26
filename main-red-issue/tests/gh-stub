@@ -53,10 +53,11 @@ case "${GH_CONFIG_DIR:-}" in "${STUB}/tmp/main-red-issue."*) ;; *) unexpected "e
 [ "${LABEL:-}" = "main-red:${WORKFLOW_ID}" ] && [ "${MARKER:-}" = "<!-- main-red-issue:${WORKFLOW_ID} -->" ] || unexpected "env LABEL/MARKER"
 read -r by < "${STUB}/by${SFX}"
 [ "${RUN_MARKER:-}" = "<!-- main-red-by:${by} -->" ] || unexpected "env RUN_MARKER=${RUN_MARKER:-}"
+[[ "${CREATED-}" =~ ^([1-9][0-9]*)?$ ]] || unexpected "env CREATED=${CREATED-}"
 for variable in $(compgen -e); do
   [[ "${variable}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
   case "${variable}" in
-    PATH | HOME | TMPDIR | https_proxy | LC_ALL | STUB | PWD | OLDPWD | SHLVL | _ | NO_COLOR | LABEL | MARKER | RUN_MARKER | ISSUE) ;;
+    PATH | HOME | TMPDIR | https_proxy | LC_ALL | STUB | PWD | OLDPWD | SHLVL | _ | NO_COLOR | LABEL | MARKER | RUN_MARKER | ISSUE | CREATED) ;;
     GH_TOKEN | GH_REPO | GH_HOST | GH_CONFIG_DIR | GH_PROMPT_DISABLED | GH_NO_UPDATE_NOTIFIER | GH_TELEMETRY) ;;
     WORKFLOW_ID | WORKFLOW_NAME | BRANCH | REPOSITORY_ID | LOOKUP_SINCE) ;;
     *) unexpected "余分な環境変数: ${variable}" ;;

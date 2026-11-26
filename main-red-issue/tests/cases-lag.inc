@@ -313,6 +313,35 @@ eq "一覧を捨てた" "$(changed_msg)" 1
 seen_unmarked_then_unlabeled success
 check "緑: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
 eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 起票の番号が分かっている起票のラベルを見た事実は、どの読み取りでも残す（#291）。起票の応答ではラベルを確かめられず
+# （1100 は応答ではラベルなし）、その後に人がラベルを外して本文を戻しても close しない（緑・赤）
+# - 読み直しのページで初めて見えたラベル: 確かめる観測の 1・2 ページ（9・10）には 1100 が無く、1 ページ目の読み直し（11）の
+#   前にラベルが付く（読み直しが違うので一覧を捨てる）
+# - 本文の管理マーカーが消えていたときのラベル: 確かめる観測（3）の前に、ラベルを付け、本文の管理マーカーを消す
+#   （管理対象の行には出ないが、ラベルの一覧には出る）。2 ページ目（10）の前に 1050 が閉じて一覧を捨てる（捨てなければ、
+#   その観測の単体取得で管理対象でないと分かり、以後は取得しない）
+created_label_on_reread() { # [新しい run の結果]
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook issues-page 11 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] else . end)'
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+created_label_unmanaged() { # [新しい run の結果]
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
+  hook issues-page 10 edit 'map(if .number == 1050 then .state = "closed" else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+for c in "created_label_on_reread:読み直しのページで初めて見えた" "created_label_unmanaged:本文の管理マーカーが消えていたときに見えた"; do
+  f=${c%%:*} name=${c#*:}
+  $f
+  check "赤: ${name}起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+  eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+  $f success
+  check "緑: ${name}起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+  eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+done
 # 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
 new completed failure; labeled; fill_page; : > "$STUB/drop-label"
 check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
