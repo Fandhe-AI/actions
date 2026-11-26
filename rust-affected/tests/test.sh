@@ -28,12 +28,27 @@ done
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://127.0.0.1:9 CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
 
-n=0 pass=0 fail=0 HIST_N=0
-# 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）。環境（rustup の有無など）で件数が変わる
-# 検査があるので、macOS と Linux の少ないほうに合わせる
-MIN_JSON=928 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=137
+n=0 pass=0 fail=0 skipped=0 HIST_N=0 SKIP_LOG=""
+# 各検査ファイルで定義した検査の総数（環境によらない値。検査を足したら同じだけ足す）。各検査は、走る（ok か ng）か、
+# 理由をつけて skip で飛ばすかのどちらかで、その合計がこの数と一致しなければテスト全体を失敗にする。読み込みが途中で
+# 止まったときと、検査を理由なしに飛ばしたとき（環境で走らない分岐を skip で数えていないときを含む）に件数が合わなくなる
+TOTAL_JSON=954 TOTAL_LOCK=189 TOTAL_FEATURE=63 TOTAL_CARGO=138
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
+# 環境で走らない検査を、件数と理由をつけて飛ばす。理由は「飛ばした理由ごとの件数」の集計のキーになる
+skip() { # 件数 理由 何を飛ばすか
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ -n "$2" ] || { echo "skip の引数が不正: $*" >&2; exit 2; }
+  skipped=$((skipped + $1))
+  SKIP_LOG="$SKIP_LOG$1"$'\t'"$2"$'\n'
+  printf '飛ばす（%s）: %s（%s 件）\n' "$2" "$3" "$1" >&2
+}
+# 飛ばした件数を理由ごとに集計して出す
+skip_summary() { # 見出し
+  [ -n "$SKIP_LOG" ] || return 0
+  printf '%s' "$SKIP_LOG" | awk -F '\t' -v head="$1" '
+    { if (!($2 in sum)) order[++k] = $2; sum[$2] += $1 }
+    END { for (i = 1; i <= k; i++) printf "%s  飛ばした（%s）: %s 件\n", head, order[i], sum[order[i]] }'
+}
 
 # 検査ごとに作り直す空のリポジトリ
 new_repo() {
@@ -135,27 +150,38 @@ full() { # 名前 理由 [件数]
   fi
 }
 
+# 検査ファイルの検査の数を確かめる。走った件数と飛ばした件数の合計が、定義した総数と一致しなければ失敗にする
+check_total() { # 名前 総数 走った件数 飛ばした件数
+  printf '%s: %s 件（走った %s・飛ばした %s）\n' "$1" "$(($3 + $4))" "$3" "$4"
+  skip_summary "$1"
+  [ "$(($3 + $4))" = "$2" ] || { echo "検査の件数が定義と合わない: $1 走った $3 + 飛ばした $4 != $2" >&2; exit 2; }
+}
 # 検査ファイルを読み込む。無い・途中で止まった（構文エラーなど。各ファイルの最後の行で INC_END を自分の名前にする）・
-# 検査の件数が下限に満たない、のどれかならテスト全体を失敗にする（読み込みの失敗で fail が増えないまま通らないように）
-load() { # 名前 件数の下限
-  local before=$((pass + fail))
-  INC_END=""
+# 検査の件数が総数と合わない、のどれかならテスト全体を失敗にする（読み込みの失敗で fail が増えないまま通らないように）
+load() { # 名前 総数
+  local ran=$((pass + fail)) skips=$skipped
+  INC_END="" SKIP_LOG=""
   [ -f "${HERE}/$1.inc" ] || { echo "検査ファイルが無い: $1" >&2; exit 2; }
   # shellcheck source=/dev/null
   . "${HERE}/$1.inc"
   [ "$INC_END" = "$1" ] || { echo "検査ファイルを最後まで読めていない: $1" >&2; exit 2; }
-  [ "$((pass + fail - before))" -ge "$2" ] || { echo "検査の件数が足りない: $1 $((pass + fail - before)) < $2" >&2; exit 2; }
-  printf '%s: %s 件\n' "$1" "$((pass + fail - before))"
+  check_total "$1" "$2" "$((pass + fail - ran))" "$((skipped - skips))"
   cd "$ROOT" || exit 2
 }
-load cases-json "$MIN_JSON"
-load cases-lock "$MIN_LOCK"
-load cases-feature "$MIN_FEATURE"
+load cases-json "$TOTAL_JSON"
+load cases-lock "$TOTAL_LOCK"
+load cases-feature "$TOTAL_FEATURE"
 if [ "$NO_CARGO" = 1 ]; then
-  echo "cargo を使う検査を省いた（RUST_AFFECTED_TEST_NO_CARGO=1）"
+  SKIP_LOG=""
+  skip "$TOTAL_CARGO" "cargo が無い（RUST_AFFECTED_TEST_NO_CARGO=1）" "cargo を使う検査（cases-cargo）"
+  check_total cases-cargo "$TOTAL_CARGO" 0 "$TOTAL_CARGO"
 else
-  load cases-cargo "$MIN_CARGO"
+  load cases-cargo "$TOTAL_CARGO"
 fi
+[ "$((pass + fail + skipped))" = "$((TOTAL_JSON + TOTAL_LOCK + TOTAL_FEATURE + TOTAL_CARGO))" ] || {
+  echo "検査の件数が定義と合わない: 全体 $((pass + fail + skipped))" >&2
+  exit 2
+}
 # shellcheck disable=SC2016 # 検査対象の bash に展開させる
-printf 'bash=%s jq=%s pass=%s fail=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$(jq --version)" "$pass" "$fail"
+printf 'bash=%s jq=%s pass=%s fail=%s skipped=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$(jq --version)" "$pass" "$fail" "$skipped"
 [ "$fail" = 0 ] && [ "$pass" -gt 0 ]

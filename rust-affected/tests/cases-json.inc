@@ -421,7 +421,7 @@ if [ -e "$R/b/${KELVIN}.json" ]; then
   changed b/k.json; full "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更" unowned-link
   changed z/x; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイル（変わらない）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の綴りのリンクが指す、畳むと同じファイル" >&2
+  skip 3 "大文字小文字を ASCII の外まで畳む FS ではない" "ASCII の外の綴りのリンクが指す、畳むと同じファイル"
 fi
 # ASCII の外の文字を含むディレクトリを指すリンクは、配下の一覧のパスと別のリンクをディレクトリの同一性で比べる
 json_repo b:b: z:z: y:y:
@@ -440,7 +440,7 @@ if [ -e "$R/b/dk/x" ]; then
     git update-index --add --cacheinfo "120000,$(printf . | git hash-object -w --stdin),fixtures/dk/up" || exit 2
   changed z/x; scoped "自分を含む ASCII の外の名前のディレクトリを指すリンク（配下に別のリンクが無い）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
+  skip 4 "大文字小文字を ASCII の外まで畳む FS ではない" "ASCII の外の名前のディレクトリを指すリンク"
 fi
 # ASCII の外の名前のファイルを指すリンクは、全差分のうち同じファイル（-ef）のどれかが一覧にあれば c。git の checkout は
 # ハードリンクを作らないが、作業ツリーで後から作られたもの（追跡していない別名を含む）も同じファイルとして扱う
@@ -597,7 +597,7 @@ if [ "$GLS" != none ]; then
     quoting_cases "QUOTING_STYLE=$style" "$GLS" "$style"
   done
 else
-  echo "飛ばす（GNU の ls も gls も無い）: GNU ls の QUOTING_STYLE の各値での同一性の照合" >&2
+  skip 24 "GNU の ls も gls も無い" "GNU ls の QUOTING_STYLE の各値（4 値 × 6 件）での同一性の照合"
 fi
 # member の中のリンクは、同じファイルが skip された変更にだけあっても書く（持ち主を再テストする）
 json_repo a:a: b:b: z:z:
@@ -615,7 +615,7 @@ if [ ! -e fixtures/Link ] && [ ! -L fixtures/Link ]; then
   ln -s link/x fixtures/Link && git add -A || exit 2
   changed z/x; full "経路に、畳むと自分と同じ名前の別の指す先の無いリンク" unowned-link
 else
-  echo "飛ばす（大文字小文字を区別しない FS）: 経路に、畳むと自分と同じ名前の別の指す先の無いリンク" >&2
+  skip 1 "大文字小文字を区別しない FS" "経路に、畳むと自分と同じ名前の別の指す先の無いリンク"
 fi
 # パスの空白（dir_contains の引数）
 if [ "${FOLDS_KELVIN}" = 1 ]; then
@@ -624,7 +624,7 @@ if [ "${FOLDS_KELVIN}" = 1 ]; then
   changed "b/dk x/y z"; full "ASCII の外の名前のディレクトリを指すリンク（空白を含む畳むと同じ綴りの配下の変更）" unowned-link
   changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（空白を含む・配下が変わらない）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: 空白を含む ASCII の外の名前のディレクトリ" >&2
+  skip 2 "大文字小文字を ASCII の外まで畳む FS ではない" "空白を含む ASCII の外の名前のディレクトリ"
 fi
 # 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
 json_repo a:a: b:b: z:z:
@@ -1233,6 +1233,8 @@ if [ "$RC" = 0 ] && [ "$REASON" = internal-error ] && [ -z "$SCOPE" ]; then ok; 
 RT=$SAVE_RT
 if [ -e /dev/full ]; then
   ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" > /dev/full 2> /dev/null; then ng "出力が書けないのに成功した"; else ok; fi
+else
+  skip 1 "/dev/full が無い" "出力が書けないときの失敗"
 fi
 ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" >&- 2> /dev/null; then ng "出力が閉じているのに成功した"; else ok; fi
 WRAP=$ROOT/nocase-bash; printf '#!/bin/sh\nBASHOPTS=nocasematch exec "%s" "$@"\n' "$SUT_BASH" > "$WRAP"; chmod +x "$WRAP"
