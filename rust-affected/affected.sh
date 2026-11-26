@@ -40,7 +40,9 @@
 #     symlink と submodule（special-file）、Rust のソース（*.rs。skipped-source）なら全体実行にする。それ以外の除外された
 #     変更（文書など）はテストが読まないという skip-globs の宣言を信頼する（include_str! で読む README などは対象外）。
 #     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
-#     member（workspace のルートの package を含む）の中の symlink は、指す先が変わればその member を再テストする。
+#     member（workspace のルートの package を含む。target の外も含む）の中の symlink と submodule は、その member を
+#     再テストする（通常ファイルを指す symlink は、そのファイルが変わったときだけ。ディレクトリを指すもの・指す先の
+#     無いもの・submodule は常に）。どの member にも属さない submodule は見ない（中身の更新は special-file になる）。
 #     どの member にも属さない symlink は、skip-globs で除外されなかった変更が指す先にあれば unowned-link で全体実行に
 #     する（除外された変更だけなら、指す先はテストが読まないという skip-globs の宣言を信頼する。skip-globs に入らない
 #     パスのリンクが除外されたファイルを指すときは、changed-paths が全体実行にする）

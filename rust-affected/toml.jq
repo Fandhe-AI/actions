@@ -146,13 +146,16 @@ def program_refs($split_elements):
 def program_refs: program_refs(false);
 
 # URL の形。{file: パス}（file の URL。scheme の前に sparse+ などが付いてもよい）、{external: true}（他の scheme）、
-# {plain: true}（URL でない）。file の URL は、ホスト部・パーセントエンコード・クエリ・フラグメントを解かないので、
-# それらを含めば判定しない（cargo はパーセントエンコードを解いてからパスにする）
+# {plain: true}（URL でない）。URL の解析は前後の空白と途中のタブ・改行を除き、file の URL の \ を / として扱い、
+# パーセントエンコードを解く（cargo はその後のパスを読む）。生の文字列と読む場所がずれないよう、ASCII の表示できる
+# 文字以外を含む値と、file の URL のパスに英数字と ._/+@- 以外（ホスト部・% エンコード・クエリ・フラグメント・\ など）を
+# 含むものは判定しない
 def url_form:
-  ascii_downcase as $l
+  if test("[^!-~]") then fail else . end
+  | ascii_downcase as $l
   | if ($l | test("\\A([a-z][a-z0-9.-]*\\+)*file:")) then
       .[(($l | index("file:")) + 5):] as $rest
-      | if ($rest | startswith("//") | not) or ($rest[2:] | startswith("/") | not) or ($rest | test("[%?#]")) then fail
+      | if ($rest | startswith("//") | not) or ($rest[2:] | startswith("/") | not) or ($rest | test("[^A-Za-z0-9._/+@-]")) then fail
         else {file: $rest[2:]} end
     elif ($l | test("\\A[a-z][a-z0-9.+-]*:")) then {external: true}
     else {plain: true} end;

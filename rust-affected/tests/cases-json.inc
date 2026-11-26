@@ -724,6 +724,11 @@ for url in 'file://@ROOT@/x%2F..%2F@B@/a/idx' 'file://@ROOT@/x/%2E%2E/@B@/a/idx'
   'file://@R@/a#f' 'file://@R@/a/idx?x' 'file://@R@/a/idx#f' 'file://@R@/a/idx?/../../z' 'file://@R@/a/idx#/../../z' 'file:@R@/a' 'file:ab@R@/a/idx' 'file://host/@R@/a'; do
   ref_case "file の URL: $url" unreadable-config .cargo/config.toml "[source.v]"$'\n'"registry = \"$url\"" a/idx/f
 done
+# URL の解析は \ を / として扱い、前後の空白と途中のタブを除く。生の文字列ではリポジトリの外や URL でないものに見える
+ref_case "file の URL: \\ の区切り" unreadable-config .cargo/config.toml $'[source.v]\nregistry = \'file://@ROOT@/x\\..\\@B@/a/idx\'' a/idx/f
+ref_case "file の URL: 途中のタブ" unreadable-config .cargo/config.toml $'[source.v]\nregistry = \'file://@ROOT@/x/.\t./@B@/a/idx\'' a/idx/f
+ref_case "file の URL: 先頭の空白（source）" unreadable-config .cargo/config.toml $'[source.v]\nregistry = " file://@R@/a/idx"' a/idx/f
+ref_case "file の URL: 先頭の空白（registries）" unreadable-config .cargo/config.toml $'[registries.my]\nindex = " file://@R@/a/idx"' a/idx/f
 ref_case "file の URL: 大文字の scheme" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "FILE://@R@/a/idx"' a/idx/f
 ref_case "file の URL: sparse+file" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "sparse+file://@R@/a/idx"' a/idx/f
 ref_case "file の URL: registries の index の %" unreadable-config .cargo/config.toml $'[registries.my]\nindex = "file://@R@/a/i%64x"' a/idx/f
