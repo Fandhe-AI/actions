@@ -11,6 +11,7 @@ new completed failure; labeled; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 
 check "起票が単体取得に現れないまま" 1 ""; one_create
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json; echo "[]" > list.json'; hook lookup 3 hide creator.json
 check "応答を失った起票が、作成者の一覧に遅れて現れる（ラベルの一覧には現れない）" 0 opened; one_create
+eq "探索ごとに、まだ無い・見つけたをログに出す" "$(printf '%s\n' "$LOG" | grep -cE 'この起動の起票(がまだ無い|を見つけた)$')/$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" "$(op_count lookup)/1"
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json; echo "[]" > list.json'
 check "応答を失った起票が、どの一覧にも現れないまま" 1 ""; one_create
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; : > "$STUB/drop-label"
@@ -27,6 +28,12 @@ check "他の起動の Issue が一覧に遅れて現れたら、重複を close
 # 見つからない間は終わらずに失敗する（後から現れうるので。README の「応答を受け取れなかった起票」）
 new completed failure; labeled; echo '@502 gh: x' > "$STUB/fail/issue-create"; hook issue-create 1 other 7 failure
 check "起票が 502 のまま見つからなければ、他の起動の Issue があっても失敗" 1 ""; one_create; eq "残す" "$(open_numbers)" 7
+# 応答を失ったラベルなしの起票が、作成者の一覧の遅れで最後まで見つからなければ、緑になっても失敗する（自分の起票を後始末
+# できていないため）。見つからなかった探索ごとに、そのことをログに出す
+new completed failure; labeled; : > "$STUB/drop-label"; echo lost > "$STUB/fail/issue-create"
+hook issue-create 1 sh 'cat issues.json > creator.json'; hook run-list 3 run completed success
+check "応答を失ったラベルなしの起票が、作成者の一覧の遅れで見つからないまま" 1 ""; one_create
+eq "見つからなかった探索ごとにログを出す" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票がまだ無い$')" "$(op_count lookup)"
 new completed failure; labeled; echo 'gh: x (HTTP 408)' > "$STUB/fail/issue-create"
 check "起票が 408（成否が分からない）" 1 ""; one_create
 # 応答の状態は状態行からだけ取る。本文・標準エラー・ヘッダに書かれた別の状態（偽の HTTP 403・201 など）では分類が変わらない
@@ -252,6 +259,63 @@ check "赤: 1 ページ目の 1 件が消えてから戻る" 0 already-open; eq 
 # で終わって 1 を残す
 new completed success; issue 1; fill_page; hook issues-page 2 edit "$shrink"; hook issues-page 3 edit 'map(if .number == 1050 then .state = "open" else . end)'
 check "緑: 2 ページ目の唯一の管理対象を、消えてから戻る変化で見落とさない" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+# 捨てた一覧でも、この起動の起票にラベルが付いているのを見た事実は残す（#282）。起票の応答ではラベルを確かめられず
+# （起票した 1100 は応答ではラベルなし）、次の観測の 1 ページ目にラベル付きで現れ、2 ページ目の変動で一覧を捨てる。その後に
+# 人がラベルを外しても、人が外したものとして扱い、close しない（緑・赤）
+seen_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
+  # 観測（run の一覧 1・ラベルの一覧 1〜4）、起票の直前の確認（2・5〜8）、起票、確かめる観測（3・9〜11。9 で 1100 が
+  # ラベル付きで現れ、10 の前に 1 ページ目の 1050 が閉じて一覧を捨てる）、待った後の観測（4。その前にラベルを外す）
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] else . end)'
+  hook issues-page 10 edit 'map(if .number == 1050 then .state = "closed" else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] else . end)'
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+seen_then_unlabeled
+check "赤: 捨てた一覧で見た起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "一覧を捨てた" "$(changed_msg)" 1
+seen_then_unlabeled success
+check "緑: 捨てた一覧で見た起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 起票の応答を失い、作成者の一覧が遅れて番号が分からない間（CREATED が空）でも、ラベルの一覧の行の起動の目印でこの起動の
+# 起票と分かれば、一覧を捨てても、ラベルを見た事実は残す。その後に人がラベルを外し、遅れが解けて作成者の一覧でラベルの
+# 無い起票が初めて見つかっても close しない（緑・赤。PR #286 の指摘）
+lost_seen_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
+  # 観測（run 1・ラベルの一覧 1〜4）、起票の直前の確認（2・5〜8）、起票（応答を失う。作成者の一覧はその前の写し）、
+  # 確かめる観測（3。作成者の一覧は遅れて見つからない。ラベルの一覧 9 に 1100 がラベル付きで現れ、10 の前に 1050 が閉じて
+  # 捨てる）、待った後の観測（4 の前にラベルを外し、作成者の一覧の遅れが解ける）
+  new completed failure; labeled; fill_page; echo lost > "$STUB/fail/issue-create"
+  hook issue-create 1 sh 'cat issues.json > creator.json'
+  hook issues-page 10 edit 'map(if .number == 1050 then .state = "closed" else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] else . end)'
+  hook run-list 4 hide creator.json
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+lost_seen_then_unlabeled
+check "赤: 応答を失った起票のラベルを捨てた一覧で見た後に人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "一覧を捨てた" "$(changed_msg)" 1
+lost_seen_then_unlabeled success
+check "緑: 応答を失った起票のラベルを捨てた一覧で見た後に人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 起票の番号が CREATED で分かっていれば、ラベルを見たときに本文の起動の目印が（人の編集で）一時的に消えていても、
+# ラベルを見た事実は残す。その後に人がラベルを外して目印を戻しても close しない（緑・赤。PR #286 の 2 回目の指摘）
+seen_unmarked_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
+  seen_then_unlabeled "${1:-}"
+  hook run-list 3 edit 'map(if .number == 1100 then .body |= sub("<!-- main-red-by:9001-1 -->"; "") else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .body += "\n<!-- main-red-by:9001-1 -->" else . end)'
+}
+seen_unmarked_then_unlabeled
+check "赤: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "一覧を捨てた" "$(changed_msg)" 1
+seen_unmarked_then_unlabeled success
+check "緑: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
+new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
 # 変わり続けて確かめられなければ、書かずに失敗する
 new completed success; issue 1; fill_page
 for k in 2 5 8 11 14; do # 1 件 close して 1 件足す（2 ページのまま）
