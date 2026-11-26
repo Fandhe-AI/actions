@@ -418,6 +418,19 @@ if [ -e "$R/b/${KELVIN}.json" ]; then
 else
   echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の綴りのリンクが指す、畳むと同じファイル" >&2
 fi
+# ASCII の外の文字を含むディレクトリを指すリンクは、配下の一覧のパスと別のリンクをディレクトリの同一性で比べる
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && git add -A || exit 2
+changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" "-p z" 1/3
+changed b/src/lib.rs; scoped "ASCII の外の名前のディレクトリを指すリンク（外の変更）" "-p b" 1/3
+if [ -e "$R/b/dk/x" ]; then
+  # 畳むと同じ ASCII の綴りのパス（b/dk/x）の変更は、そのディレクトリの中の変更
+  changed b/dk/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下の変更）" unowned-link
+  ln -s ../../z b/dk/inner && git update-index --add --cacheinfo "120000,$(printf ../../z | git hash-object -w --stdin),b/dk/inner" || exit 2
+  changed z/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下に別のリンク）" unowned-link
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
+fi
 # 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
 json_repo a:a: b:b: z:z:
 mkdir -p fixtures b && ln -s "../b/${KELVIN}.json" fixtures/one.json && git add -A || exit 2

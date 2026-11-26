@@ -574,11 +574,24 @@ resolve_file() {
   esac
   shopt -u nocasematch
 }
+# ディレクトリ $1（実体）が、パス $2（ルートからの相対）か、その祖先のディレクトリと同じものか
+dir_contains() {
+  local d=$2
+  while :; do
+    [ ! "${root}/${d}" -ef "$1" ] || return 0
+    case "${d}" in
+      */*) d=${d%/*} ;;
+      *) return 1 ;;
+    esac
+  done
+}
 # symlink ごとに「種類<TAB>指す先<TAB>名前」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、
 # ルートは空。file でたどれないものは ?）。下の awk は ASCII の大文字小文字だけを畳むので、ASCII の外の文字を含む
 # 行き先は綴りで比べられない（大文字小文字を ASCII の外まで畳む FS では、ケルビン記号 U+212A の名前で k のファイルを
 # 開ける）。変更パスは ASCII に限る（それ以外は unsafe-path）ので、そうした行き先が現れるのは symlink の中身だけ。
-# ファイルを指すものは全差分とファイルの同一性（-ef）で引き直し、指す先の無いものは解けないとする
+# ファイルを指すものは全差分とファイルの同一性（-ef）で引き直す。ディレクトリを指すものは、一覧のパスと判定中の
+# リンク以外の symlink の祖先のディレクトリを同一性で比べ、配下にあれば ?（c）、無ければ -（s）にする。指す先の
+# 無いものは解けないとする
 exec 6> "${work_dir}/link-targets" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
@@ -595,6 +608,20 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
         grep -qxF -- "${path}" "${work_dir}/code.sorted" && break
       done
     fi
+  elif [[ "${target}" == *[^\ -~]* ]] && [ "${link_kinds[i]}" = dir ]; then
+    dir=${root}${target}
+    target="-"
+    while IFS= read -r path; do
+      if dir_contains "${dir}" "${path}"; then target="?" && break; fi
+    done < "${work_dir}/code.sorted"
+    j=0
+    while [ "${target}" = "-" ] && [ "${j}" -lt "${#link_names[@]}" ]; do
+      # リンク自身は指す先へ進むので、その親から比べる
+      case "${link_names[j]}" in
+        */*) if [ "${j}" != "${i}" ] && dir_contains "${dir}" "${link_names[j]%/*}"; then target="?"; fi ;;
+      esac
+      j=$((j + 1))
+    done
   elif [[ "${target}" == *[^\ -~]* ]]; then
     target="?"
   fi
@@ -644,7 +671,9 @@ awk -F '\t' '
       else flag = (lt in code) ? "c" : "s"
     } else if (kind == "dir") {
       # 配下のリンクの数から、配下にある判定中のリンク自身を引く
-      if (t == "") flag = (ncode > 0 || nlink > 1) ? "c" : "s"
+      if (t == "?") flag = "c"
+      else if (t == "-") flag = "s"
+      else if (t == "") flag = (ncode > 0 || nlink > 1) ? "c" : "s"
       else {
         others = (lt in link_under) ? link_under[lt] : 0
         if (own == lt || index(own, lt "/") == 1) others--
