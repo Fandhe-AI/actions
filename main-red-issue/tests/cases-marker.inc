@@ -82,6 +82,36 @@ done
 new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 3 edit 'map(.body |= gsub("\n"; "\r\n"))'
 check "対照: 改行が \\r\\n でも、先頭のメタデータに起動の目印があれば close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
 
+# ラベルの一覧（page_sightings）: 起票の応答を失い番号が分からない間は、一覧の管理対象の行の先頭のメタデータにこの起動の
+# 目印があることで、ラベルを見たと記録する（cases-lag.inc の lost_seen_then_unlabeled。一覧を捨てた後に人がラベルを外し、
+# 作成者の一覧で見つかっても close しない）。一覧に現れた間だけ起動の目印が先頭のメタデータの外にあれば記録せず、
+# 目印が先頭に戻ってから作成者の一覧でラベルの無い起票として見つかったときに close する
+sight_edits=(
+  "対照（先頭のメタデータ）:."
+  "途中の行:sub(\"$BY\\n\"; \"\") + \"\\n$BY\""
+  "引用:sub(\"$BY\\n\"; \"\") + \"\\n> $BY\""
+  "コードブロック:sub(\"$BY\\n\"; \"\") + \"\\n$FENCE\\n$BY\\n$FENCE\""
+)
+for s in "${sight_edits[@]}"; do
+  name=${s%%:*} e=${s#*:}
+  for c in failure success; do
+    # 確かめる観測（run の一覧 3）のラベルの一覧に、起動の目印をその形にした 1100 が現れ、待った後の観測（4）の前に戻す
+    if [ "$c" = failure ]; then lost_seen_then_unlabeled; else lost_seen_then_unlabeled success; fi
+    hook run-list 3 edit "map(if .number == 1100 then .orig = .body | .body |= ($e) else . end)"
+    hook run-list 4 edit 'map(if .number == 1100 then .body = .orig | del(.orig) else . end)'
+    case "$name/$c" in
+      対照*/failure) want="1 /issue-create/open" ;;
+      対照*/success) want="0 result=nothing-to-close/issue-create/open" ;;
+      */failure) want="1 /issue-create issue-close/closed" ;;
+      */success) want="0 result=nothing-to-close/issue-create issue-close/closed" ;;
+    esac
+    CASE="ラベルの一覧の起動の目印（${c}）: $name"; run_sut
+    eq "ラベルを見たと記録するのは先頭のメタデータの目印だけ" "$RC $(cat "$STUB/out")/$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "$want"
+    eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
+    eq "一覧を捨てた" "$(changed_msg)" 1
+  done
+done
+
 # --- 種別の目印は先頭のメタデータの中だけを読む（失敗の目印が引用や途中の行にあっても、失敗とみなさない）
 for s in "途中の行:$M\\n$K_U\\nx\\n$K_F" "引用:$M\\n$K_U\\n> $K_F" "コードブロック:$M\\n$K_U\\nx\\n$FENCE\\n$K_F\\n$FENCE" \
   "空行の後:$M\\n$K_U\\n\\n$K_F" "後に文字:$M\\n$K_U\\n$K_F x" "種別なしで途中の行:$M\\nx\\n$K_F"; do
