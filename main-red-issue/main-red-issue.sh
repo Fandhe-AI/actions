@@ -296,10 +296,11 @@ COMMON_JQ='def meta: ((.body // "") | split("\n") | map(rtrimstr("\r"))) as $l
   def by_this_run: any((meta // [])[]; . == env.RUN_MARKER);
   def created_labeled: (env.CREATED // "") != "" and (.number | tostring) == env.CREATED and labeled;'
 # ラベルの一覧の 1 ページ: 1 行目に件数・この起動の起票（CREATED）がラベル付きで現れたらその番号（管理対象の条件によらない。
-# 無ければ -。タブが続くと read が詰めるので空にしない）・全件の番号、続けて管理対象の open な Issue を
-# 「番号 種別 起票元の目印」で 1 行ずつ
+# 無ければ -。タブが続くと read が詰めるので空にしない）・ラベルの付いた行の番号（管理対象の条件と本文によらない。無ければ -）・
+# 全件の番号、続けて管理対象の open な Issue を「番号 種別 起票元の目印」で 1 行ずつ
 LIST_OWN_JQ="${COMMON_JQ} ([(length | tostring),
   ([.[] | select(created_labeled) | .number | tostring] | if . == [] then \"-\" else join(\",\") end),
+  ([.[] | select(labeled) | .number | tostring] | if . == [] then \"-\" else join(\",\") end),
   (map(.number | tostring) | join(\",\"))] | join(\"\t\")),
   (.[] | select(.state == \"open\" and mine and labeled) | [.number, kind, marks] | @tsv)"
 # 種別と、本文の先頭のメタデータにある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
@@ -319,10 +320,13 @@ CREATE=none     # この起動の起票: none（していない）/ refused（�
 export CREATED="" # その番号（jq の created_labeled が読む）
 SEEN=""         # 管理対象のラベルが付いているところを見た番号（起票の応答・作成者の一覧・読み直して確かめたラベルの一覧・
                 # 単体取得のどれか）。単体取得の対象と予算の見積もり F に入る
-MINE_LABELED="" # この起動の起票と分かる行（番号が CREATED にあるか、本文の先頭のメタデータにこの起動の目印がある）に
-                # ラベルが付いているのを見た番号。読み直しで捨てたラベルの一覧からも残す。ラベルが付かなかった起票（ORPHAN）と判定しない根拠にだけ使い、
-                # 単体取得の対象や予算の見積もりには入れない（目印は人が本文に書けるので、目印だけで単体取得の対象や管理対象の
-                # 判断を増やさない。誤って入っても、その番号を close しない側にしか働かない）
+MINE_LABELED="" # この起動の起票（番号が CREATED にある）にラベルが付いているのを見た番号。読み直しで捨てたラベルの一覧からも
+                # 残す。ラベルが付かなかった起票（ORPHAN）と判定しない根拠にだけ使い、単体取得の対象や予算の見積もりには
+                # 入れない（誤って入っても、その番号を close しない側にしか働かない）
+LISTED_UNKNOWN="" # 起票の番号が分からない間に、ラベルの一覧（捨てた一覧を含む）でラベルが付いていた行の番号（管理対象かどうか・
+                # 本文の目印によらない）。番号が分かったときに、その番号がここにあれば MINE_LABELED に入れる（created_is）。
+                # 使うのはそれだけで、単体取得の対象や予算の見積もりには入れない。大きさはラベルの一覧の応答に載った行の
+                # 数（1 ページ 100 件 × 読んだページ数）以下で、番号が分かったら空にする
 CLOSED=""       # close の応答を受け取った番号
 UPDATED=""      # 更新の応答を受け取った番号
 LABEL_SENT=""   # ラベルの作成の応答を受け取った
@@ -346,9 +350,10 @@ saw_label() { # 番号
 
 # この起動の起票にラベルが付いているのを見た事実を MINE_LABELED に記録する、ただ 1 つの場所。どの読み取りの応答でも
 # （起票の応答・作成者の一覧・ラベルの一覧の初回と読み直しのページ・単体取得）、管理対象の条件や一覧の一致の判定より前に
-# 呼ぶ。番号が CREATED にあればそれで分かり（応答の jq の created_labeled）、番号が分からない間は、ラベルの一覧の管理対象の
-# 行の本文の先頭のメタデータにこの起動の目印があることで補う。SEEN には入れない（単体取得の対象と予算を増やさない）。
-# MINE_LABELED には観測した Issue の番号だけを入れる。番号でない値は記録せずに 1
+# 呼ぶ。番号が CREATED にあればそれで分かり（応答の jq の created_labeled）、番号が分からない間は、ラベルの一覧でラベルが
+# 付いていた行の番号をすべて LISTED_UNKNOWN に持ち、番号が分かったときに created_is がここへ合流させる（本文の目印は
+# 人の編集で一時的に先頭のメタデータから外れうるので、番号が分からない間の記録には使わない）。SEEN には入れない
+# （単体取得の対象と予算を増やさない）。MINE_LABELED には観測した Issue の番号だけを入れる。番号でない値は記録せずに 1
 saw_mine_label() { # 番号
   if ! is_number "$1"; then
     echo "main-red-issue: ラベルを見た Issue の番号を読めない"
@@ -356,22 +361,36 @@ saw_mine_label() { # 番号
   fi
   has "${MINE_LABELED}" "$1" || MINE_LABELED="${MINE_LABELED} $1"
 }
+# この起動の起票の番号が分かった（起票の応答か作成者の一覧）。番号が分からない間にラベルの一覧でラベルが付いていた番号なら、
+# ラベルを見たものとする。照合は番号だけで、その番号が起票かどうかは作成者の一覧の厳密な規則（meta）で決めたもの
+created_is() { # 番号
+  CREATE="done" CREATED=$1
+  if has "${LISTED_UNKNOWN}" "$1"; then saw_mine_label "$1" || return 1; fi
+  LISTED_UNKNOWN=""
+}
 # ラベルの一覧の 1 ページの応答から、この起動の起票にラベルが付いているのを見た事実を記録する（初回と読み直しのページ）。
 # 読めなければ 1
 page_sightings() { # ページの応答
-  local length created numbers number kind marks
+  local length created listed numbers number
   local -a sightings=()
-  IFS=$'\t' read -r length created numbers <<< "${1%%$'\n'*}"
+  IFS=$'\t' read -r length created listed numbers <<< "${1%%$'\n'*}"
   # 「-」は該当する行が無いことを表す番兵で、番号ではないので記録しない
   if [ "${created}" != - ]; then
     [ -n "${created}" ] || return 1
     IFS=, read -ra sightings <<< "${created}"
     for number in "${sightings[@]}"; do saw_mine_label "${number}" || return 1; done
   fi
-  while IFS=$'\t' read -r number kind marks; do
-    [ -n "${number}" ] && [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]] || continue
-    if has " ${marks//,/ }" "${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT}"; then saw_mine_label "${number}" || return 1; fi
-  done <<< "$(sed 1d <<< "$1")"
+  [ -n "${listed}" ] || return 1
+  if [ -z "${CREATED}" ] && [ "${listed}" != - ]; then
+    IFS=, read -ra sightings <<< "${listed}"
+    for number in "${sightings[@]}"; do
+      if ! is_number "${number}"; then
+        echo "main-red-issue: ラベルを見た Issue の番号を読めない"
+        return 1
+      fi
+      has "${LISTED_UNKNOWN}" "${number}" || LISTED_UNKNOWN="${LISTED_UNKNOWN} ${number}"
+    done
+  fi
 }
 
 # この起動の起票を作成者の一覧から探す。新しい順にページを追い、見つかるか、LOOKUP_SINCE より前に作られた Issue か一覧の
@@ -394,7 +413,7 @@ lookup_created() {
         echo "main-red-issue: 作成者の一覧の番号を読めない"
         return 1
       fi
-      CREATE="done" CREATED=${number}
+      created_is "${number}" || return 1
       echo "main-red-issue: 作成者の一覧で、この起動の起票を見つけた"
       if [ "${found#*/}" = labeled ]; then saw_label "${number}"; saw_mine_label "${number}"; fi
       return 0
@@ -477,7 +496,7 @@ read_list() {
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=open -f "labels=${LABEL}" -f "creator=github-actions[bot]" \
       -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
     got[page]=${OUT}
-    IFS=$'\t' read -r length sighted numbers <<< "${OUT%%$'\n'*}"
+    IFS=$'\t' read -r length sighted _ numbers <<< "${OUT%%$'\n'*}"
     if ! page_sightings "${OUT}" || ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] ||
       ! [[ "${numbers}" =~ ^([1-9][0-9]*(,[1-9][0-9]*)*)?$ ]]; then
       echo "main-red-issue: Issue の一覧を読めない"
@@ -795,7 +814,7 @@ create_issue() {
   CREATE=unknown
   IFS=$'\t' read -r number labels <<< "${OUT}"
   if is_number "${number}"; then
-    CREATE="done" CREATED=${number}
+    created_is "${number}"
     if [ "${labels}" = labeled ]; then saw_label "${number}"; saw_mine_label "${number}"; fi
   fi
 }

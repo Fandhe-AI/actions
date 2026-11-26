@@ -82,34 +82,41 @@ done
 new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 3 edit 'map(.body |= gsub("\n"; "\r\n"))'
 check "対照: 改行が \\r\\n でも、先頭のメタデータに起動の目印があれば close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
 
-# ラベルの一覧（page_sightings）: 起票の応答を失い番号が分からない間は、一覧の管理対象の行の先頭のメタデータにこの起動の
-# 目印があることで、ラベルを見たと記録する（cases-lag.inc の lost_seen_then_unlabeled。一覧を捨てた後に人がラベルを外し、
-# 作成者の一覧で見つかっても close しない）。一覧に現れた間だけ起動の目印が先頭のメタデータの外にあれば記録せず、
-# 目印が先頭に戻ってから作成者の一覧でラベルの無い起票として見つかったときに close する
+# ラベルの一覧（page_sightings）: 起票の応答を失い番号が分からない間は、ラベルの一覧（捨てた一覧を含む）でラベルが付いていた
+# 行の番号を、管理対象かどうか・本文の目印によらず持ち、後で作成者の一覧（厳密な規則 meta）で起票の番号が分かったときに、
+# その番号があればラベルを見たものとする（#275 の PR #304 の指摘）。cases-lag.inc の lost_seen_then_unlabeled を元に、
+# 確かめる観測（run の一覧 3）のラベルの一覧に 1100 が本文をその形にして現れ（その一覧は捨てる）、待った後の観測（4）の前に
+# 人がラベルを外して本文を戻し、作成者の一覧で 1100 を見つける。どの形でも close しない（緑・赤）
 sight_edits=(
-  "対照（先頭のメタデータ）:."
-  "途中の行:sub(\"$BY\\n\"; \"\") + \"\\n$BY\""
-  "引用:sub(\"$BY\\n\"; \"\") + \"\\n> $BY\""
-  "コードブロック:sub(\"$BY\\n\"; \"\") + \"\\n$FENCE\\n$BY\\n$FENCE\""
+  "先頭のメタデータのまま:."
+  "起動の目印が途中の行:sub(\"$BY\\n\"; \"\") + \"\\n$BY\""
+  "起動の目印が引用:sub(\"$BY\\n\"; \"\") + \"\\n> $BY\""
+  "起動の目印がコードブロック:sub(\"$BY\\n\"; \"\") + \"\\n$FENCE\\n$BY\\n$FENCE\""
+  "起動の目印が無い:sub(\"$BY\\n\"; \"\")"
+  "管理の目印が無い（管理対象でない行）:sub(\"$M\\n\"; \"\")"
 )
 for s in "${sight_edits[@]}"; do
   name=${s%%:*} e=${s#*:}
   for c in failure success; do
-    # 確かめる観測（run の一覧 3）のラベルの一覧に、起動の目印をその形にした 1100 が現れ、待った後の観測（4）の前に戻す
     if [ "$c" = failure ]; then lost_seen_then_unlabeled; else lost_seen_then_unlabeled success; fi
     hook run-list 3 edit "map(if .number == 1100 then .orig = .body | .body |= ($e) else . end)"
     hook run-list 4 edit 'map(if .number == 1100 then .body = .orig | del(.orig) else . end)'
-    case "$name/$c" in
-      対照*/failure) want="1 /issue-create/open" ;;
-      対照*/success) want="0 result=nothing-to-close/issue-create/open" ;;
-      */failure) want="1 /issue-create issue-close/closed" ;;
-      */success) want="0 result=nothing-to-close/issue-create issue-close/closed" ;;
-    esac
-    CASE="ラベルの一覧の起動の目印（${c}）: $name"; run_sut
-    eq "ラベルを見たと記録するのは先頭のメタデータの目印だけ" "$RC $(cat "$STUB/out")/$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "$want"
+    if [ "$c" = failure ]; then want="1 /issue-create/open"; else want="0 result=nothing-to-close/issue-create/open"; fi
+    CASE="番号が分からない間にラベルの一覧で見た起票（${c}）: $name"; run_sut
+    eq "後で番号が分かってもラベルを見たものとし、close しない" "$RC $(cat "$STUB/out")/$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "$want"
     eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
     eq "一覧を捨てた" "$(changed_msg)" 1
+    eq "作成者の一覧で見つけた" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 1
   done
+done
+# 対照: 番号が分からない間に見たのがほかの番号だけなら、後で番号が分かった起票にラベルが無ければ close する（持った番号は
+# close を止める方向にしか働かず、ほかの番号を守るために起票の close を止めない）
+for c in failure success; do
+  new completed "$c"; labeled; fill_page; : > "$STUB/drop-label"; echo lost > "$STUB/fail/issue-create"
+  [ "$c" = failure ] || { list_run 1001; run_json 1001 5 1 completed failure; hook run-list 3 run completed success; }
+  CASE="対照: 番号が分からない間に、ほかの番号だけを見た（${c}）"; run_sut
+  eq "ラベルの付かなかった起票は close する" "$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "issue-create issue-close/closed"
+  eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
 done
 
 # --- 種別の目印は先頭のメタデータの中だけを読む（失敗の目印が引用や途中の行にあっても、失敗とみなさない）
@@ -150,3 +157,8 @@ eq "本文を読むのは meta だけ" "$(grep -c '\.body' "$SUT")" 1
 eq "管理の目印と起動の目印を照合するのは meta と by_this_run だけ" "$(grep -cE 'env\.(RUN_)?MARKER' "$SUT")" 2
 eq "部分一致で探さない" "$(grep -cE '(^|[^A-Za-z_])(contains|scan|match|test)\(|index\(env\.(RUN_)?MARKER' "$SUT")" 0
 eq "経路ごとに meta から作った条件を使う" "$(grep -cE 'select\(\.state == \\"open\\" and mine and labeled\)|\(mine \| not\)|elif by_this_run|select\(mine and by_this_run\)' "$SUT")" 4
+# 番号が分からない間にラベルの一覧で見た番号は、宣言・記録（page_sightings）・合流（created_is）の 3 か所だけで使い、
+# 単体取得の対象（SEEN）・予算の見積もり（reserve）・管理対象の判定には入れない
+eq "番号が分からない間に見た番号を使うのは記録と合流だけ" "$(grep -n 'LISTED_UNKNOWN' "$SUT" | grep -vE '^[0-9]+: *#' | grep -c .)" 4
+eq "合流は saw_mine_label を通す" "$(grep -c 'has "${LISTED_UNKNOWN}" "$1"; then saw_mine_label "$1"' "$SUT")" 1
+eq "番号が分かるのは created_is だけ" "$(grep -cE 'CREATED=' "$SUT")" 2
