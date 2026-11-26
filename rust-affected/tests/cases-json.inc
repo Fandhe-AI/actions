@@ -610,6 +610,7 @@ symlink_ref_case() { # 名前 期待 linker の値 準備のコマンド 変更�
   value=${value//@N@/$n}
   value=${value//@B@/${R##*/}}
   value=${value//@RU@/$(printf '%s' "$R" | tr '[:lower:]' '[:upper:]')}
+  value=${value//@RS@/${R/s/$'\xc5\xbf'}}
   mkdir -p .cargo && printf '[target.x86_64-unknown-linux-gnu]\nlinker = "%s"\n' "$value" > .cargo/config.toml && git add -A > /dev/null 2>&1 || exit 2
   changed "$5"
   case "$2" in -p*) scoped "設定の参照先: $1" "$2" ;; *) full "設定の参照先: $1" "$2" ;; esac
@@ -624,6 +625,8 @@ symlink_ref_case "外の symlink が外を指す" "-p a -p b" "@ROOT@/away-@N@/l
 symlink_ref_case "外の最後の要素の symlink" unreadable-config "@ROOT@/wl-@N@" 'echo x > a/ld.sh && ln -s "$R/a/ld.sh" "$ROOT/wl-@N@"' a/ld.sh
 symlink_ref_case "大文字小文字の違うルート" config-reference-changed "@RU@/a/ld.sh" ':' a/ld.sh
 symlink_ref_case "ルートそのもの" unreadable-config "@R@" ':' a/x
+# 大文字小文字を区別しない FS では ASCII 以外の文字が ASCII に畳み込まれる（U+017F は s）。ルートの別の綴りになりうる
+symlink_ref_case "ASCII 以外の文字でルートを綴る" unreadable-config "@RS@/a/ld.sh" ':' a/ld.sh
 # 依存の取得元・認証のプログラム・証明書
 ref_case "[source] の directory" config-reference-changed .cargo/config.toml $'[source.v]\ndirectory = "a/vendor"' a/vendor/x/lib.rs
 ref_case "[source] の directory（裸の名前）" config-reference-changed a/.cargo/config.toml $'[source.v]\ndirectory = "vendor"' a/vendor/x/lib.rs
