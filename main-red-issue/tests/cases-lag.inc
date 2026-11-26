@@ -27,6 +27,12 @@ check "他の起動の Issue が一覧に遅れて現れたら、重複を close
 # 見つからない間は終わらずに失敗する（後から現れうるので。README の「応答を受け取れなかった起票」）
 new completed failure; labeled; echo '@502 gh: x' > "$STUB/fail/issue-create"; hook issue-create 1 other 7 failure
 check "起票が 502 のまま見つからなければ、他の起動の Issue があっても失敗" 1 ""; one_create; eq "残す" "$(open_numbers)" 7
+# 応答を失ったラベルなしの起票が、作成者の一覧の遅れで最後まで見つからなければ、緑になっても失敗する（自分の起票を後始末
+# できていないため）。見つからなかった探索ごとに、そのことをログに出す
+new completed failure; labeled; : > "$STUB/drop-label"; echo lost > "$STUB/fail/issue-create"
+hook issue-create 1 sh 'cat issues.json > creator.json'; hook run-list 3 run completed success
+check "応答を失ったラベルなしの起票が、作成者の一覧の遅れで見つからないまま" 1 ""; one_create
+eq "見つからなかった探索ごとにログを出す" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票がまだ無い$')" "$(op_count lookup)"
 new completed failure; labeled; echo 'gh: x (HTTP 408)' > "$STUB/fail/issue-create"
 check "起票が 408（成否が分からない）" 1 ""; one_create
 # 応答の状態は状態行からだけ取る。本文・標準エラー・ヘッダに書かれた別の状態（偽の HTTP 403・201 など）では分類が変わらない

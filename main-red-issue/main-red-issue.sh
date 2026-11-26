@@ -338,7 +338,10 @@ lookup_created() {
       if [ "${found#*/}" = labeled ]; then saw_label "${number}"; fi
       return 0
     fi
-    if [ "${length}" -lt 100 ] || [ "${oldest}" -lt "${LOOKUP_SINCE}" ]; then return 0; fi
+    if [ "${length}" -lt 100 ] || [ "${oldest}" -lt "${LOOKUP_SINCE}" ]; then
+      echo "main-red-issue: 作成者の一覧に、この起動の起票がまだ無い"
+      return 0
+    fi
   done
   echo "main-red-issue: 作成者の一覧を ${LOOKUP_PAGES} ページ読んでも、この起動の前に作られた Issue に届かない"
   return 1

@@ -349,9 +349,9 @@ case "${method} ${path}" in
         [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
       need_include 0
       before lookup
-      # 並行のテストで、作成者の一覧が遅れている間に読んだ起動は、「目標を見たのに失敗」の検査から除く（遅れで自分の起票を
-      # 見つけられないまま終わりうる。検査の時点では遅れが終わっていても、その起動が読んだときは遅れていた）
-      if [ -n "${INST:-}" ] && [ -e "${STUB}/creator.json" ]; then echo lookup-lagged >> "${STUB}/fails.${INST}"; fi
+      # 並行のテストで、作成者の一覧が遅れている間に読んだ回数を起動ごとに数える（1 ページ目の読みが 1 回の探索）。遅れの
+      # 最中の作成者の一覧は最初の起票の前の写しなので、そこでは自分の起票は見つからない
+      if [ -n "${INST:-}" ] && [ "${page}" = 1 ] && [ -e "${STUB}/creator.json" ]; then echo x >> "${STUB}/lookup-lagged.${INST}"; fi
       # 作成時刻の無い Issue は古いものとする。新しい順（同じ時刻なら番号の大きい順）の page ページ目
       jq -r --argjson p "${page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
         | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
