@@ -620,7 +620,7 @@ link_inode() {
   out=$(cd / && ls -diL -- "$1" 2> /dev/null) || return 0
   out=${out#"${out%%[! ]*}"}
   out=${out%% *}
-  [[ "${out}" =~ ^[0-9]+$ ]] && inode=${out}
+  if [[ "${out}" =~ ^[0-9]+$ ]]; then inode=${out}; fi
 }
 exec 6> "${work_dir}/link-targets" || finish internal-error
 by_inode=0

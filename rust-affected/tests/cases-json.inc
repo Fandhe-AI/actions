@@ -431,8 +431,14 @@ changed b/src/lib.rs; scoped "ASCII の外の名前のディレクトリを指�
 if [ -e "$R/b/dk/x" ]; then
   # 畳むと同じ ASCII の綴りのパス（b/dk/x）の変更は、そのディレクトリの中の変更
   changed b/dk/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下の変更）" unowned-link
+  changed b/dk/s/y; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの 2 階層下の変更）" unowned-link
   ln -s ../../z b/dk/inner && git update-index --add --cacheinfo "120000,$(printf ../../z | git hash-object -w --stdin),b/dk/inner" || exit 2
   changed z/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下に別のリンク）" unowned-link
+  # 自分を含む（畳むと同じ綴りの位置にある）ASCII の外の名前のディレクトリを指すリンクは、自分を配下のリンクに数えない
+  json_repo b:b: z:z: y:y:
+  mkdir -p "fixtures/d${KELVIN}" && ln -s . "fixtures/d${KELVIN}/up" &&
+    git update-index --add --cacheinfo "120000,$(printf . | git hash-object -w --stdin),fixtures/dk/up" || exit 2
+  changed z/x; scoped "自分を含む ASCII の外の名前のディレクトリを指すリンク（配下に別のリンクが無い）" "-p z" 1/3
 else
   echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
 fi
@@ -459,6 +465,16 @@ broken_path() { # 失敗させる道具
 broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
 broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
 broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
+# 行き先の inode を 1 件ずつ求める ls（絶対パスで呼ぶ）だけが失敗するか、想定外の出力なら、解けないとして c
+odd_ls() { # 絶対パスで呼ばれたときの sh の本文
+  local d=$ROOT/oddls-$n
+  mkdir -p "$d" && printf '#!/bin/sh\ncase "$3" in /*) %s ;; esac\nexec "%s" "$@"\n' "$1" "$(PATH=$REAL_PATH command -v ls)" > "$d/ls" &&
+    chmod +x "$d/ls" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+odd_ls 'exit 2'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls が失敗）" unowned-link
+odd_ls 'echo "x y"; exit 0'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls の想定外の出力）" unowned-link
+TEST_PATH=$FAKE:$REAL_PATH
 TEST_PATH=$FAKE:$REAL_PATH
 min_path() { # 除く道具（無ければ空）
   local d=$ROOT/min-$n-${1:-none} t
@@ -472,6 +488,10 @@ min_path() { # 除く道具（無ければ空）
 # 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
 min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
 TEST_PATH=$FAKE:$REAL_PATH
+# member の中のリンクは、同じファイルが skip された変更にだけあっても書く（持ち主を再テストする）
+json_repo a:a: b:b: z:z:
+mkdir -p a/src b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
+changed z/x; SKIPPED=b/a.json; scoped "member の中の、ハードリンクのファイルを指すリンク（別の名前が skip だけ）" "-p a -p z" 2/3; SKIPPED=""
 # git の checkout はハードリンクを作らない（同じ中身の 2 つのファイルも別のファイルになる）
 json_repo b:b: z:z:
 { echo same > b/one.json && echo same > b/two.json && git add -A && git commit -qm two && git clone -q . "$R.clone"; } > /dev/null 2>&1 ||
