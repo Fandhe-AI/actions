@@ -11,16 +11,35 @@
 # shellcheck disable=SC2016 # 展開させない差し替え用の script
 set -uo pipefail
 SUT_BASH=$1
-SUT=$(cd "$(dirname -- "$2")" && pwd)/$(basename -- "$2")
+SUT_DIR=$(cd "$(dirname -- "$2")" && pwd) || exit 2
+SUT=$SUT_DIR/$(basename -- "$2") || exit 2
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mlt-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
-n=0 pass=0 fail=0
+n=0 pass=0 fail=0 EXPECT_MAX=100
 TIP=$(printf 'a%.0s' $(seq 40)) OLD=$(printf 'b%.0s' $(seq 40)) OTHER=$(printf 'c%.0s' $(seq 40))
+# 40 桁でなければ（seq・printf の失敗を含む）テスト全体を止める
+for v in "$TIP" "$OLD" "$OTHER"; do [[ $v =~ ^[0-9a-f]{40}$ ]] || { echo "テスト用の SHA を作れない" >&2; exit 2; }; done
 
 # 呼び出し 1 件の記録形式。stub（$ROOT/fmt.sh として読み込む）と期待の生成が共有する唯一の関数。
 # 引数の個数と各引数を NUL で終えるので、引数の境界は内容（改行・空文字を含む）に左右されない。
 cat > "$ROOT/fmt.sh" << 'FMT' || exit 2
 fmt_call() { printf '%s\0' "$#" "$@"; }
+# count_lines <file>: 行数を COUNT へ入れる。wc の失敗・数字でない出力は失敗（return 1）にする。
+# 計数・読み取りは必ずこの関数（または下の lines_is）を通す。コマンド置換の結果を [ ] の条件へ
+# 直接使うと、wc / tr などの終了ステータスが失われる。
+count_lines() {
+  local c
+  c=$(wc -l < "$1") || return 1
+  [[ $c =~ ^[[:space:]]*[0-9]+$ ]] || return 1
+  COUNT=$((c))
+}
+# stub（gh・sleep）の共通の記録の補助。どの stub も同じ経路で記録し、失敗を check へ届ける。
+# fail_rec: 記録に失敗したら、応答せずに失敗し、印を 2 か所（S と MARK2）に残す。
+# stub_tick: 呼び出しのたびに TICKS（記録とは別の場所・別の経路）へ 1 行足す。
+# stub_append <file> <text>: 記録（追記）。失敗は fail_rec。stub の種類が増えても使う。
+fail_rec() { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }
+stub_tick() { echo x >> "$TICKS" || fail_rec; }
+stub_append() { printf '%s\n' "$2" >> "$1" || fail_rec; }
 FMT
 # shellcheck source=/dev/null
 . "$ROOT/fmt.sh" || exit 2
@@ -31,6 +50,13 @@ c_status() { fmt_call api -i repos/o/r/git/ref/tags/latest; }
 c_get() { fmt_call api repos/o/r/git/ref/tags/latest --jq .object.sha; }
 c_patch() { fmt_call api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha; }
 c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha; }
+
+# stub_header <ticks のファイル>: stub の先頭（共通）。ROOT のパスを埋め込むので %q で引用する
+# （空白や ; を含んでも壊れない）。fmt.sh を読み込めないときも印を残して失敗する
+stub_header() {
+  printf '#!/bin/bash\nS=${STUB:?}\nTICKS=%q\nMARK2=%q\n' "$1" "$ROOT/rec_fail.$n"
+  printf '. "$S/fmt.sh" || { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }\n'
+}
 
 # new <存在判定の HTTP status> <タグの GET の応答を 1 行ずつ>
 # GET の応答: 40 桁の値 / FAILTIP（失敗しつつ先端の SHA を stdout に出す）/ ERR（gh の失敗）/ EMPTY（成功だが空）/ HTML（16 進でない本文）。尽きたら最後の行を繰り返す。
@@ -45,12 +71,17 @@ new() {
   : > "$S/sleeps" || exit 2
   : > "$S/gets" || exit 2
   : > "$S/calls" || exit 2
+  : > "$ROOT/ticks.$n" || exit 2 # stub が呼ばれるたびに 1 行足す。記録（calls）とは別の場所・別の経路
+  exp_n=
   cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
-  cat > "$S/bin/gh" << 'GH' || exit 2
-#!/bin/bash
-S=${STUB:?}
-. "$S/fmt.sh"
-fmt_call "$@" >> "$S/calls"
+  # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す。
+  # 生成する script へ埋め込むパスは、空白や ; を含んでも壊れないよう %q で引用する
+  stub_header "$ROOT/ticks.$n" > "$S/bin/gh" || exit 2
+  cat >> "$S/bin/gh" << 'GH' || exit 2
+# check は、印・呼び出し回数（ticks）・記録（calls）を突き合わせるので、検査対象の終了コードや
+# 応答の使い方に頼らない
+stub_tick
+fmt_call "$@" >> "$S/calls" || fail_rec
 # 応答のためだけに、メソッド（--method の次の引数。無ければ GET）と最初の宛先を拾う。
 # 正しさはここでは見ない（引数の完全一致は check が記録で見る）
 method=GET dest= incl= prev=
@@ -66,11 +97,14 @@ case "$method $dest" in
   "GET repos/o/r/git/ref/heads/main") echo "$TIP"; [ ! -f "$S/headfail" ] || exit 1 ;;
   "GET repos/o/r/git/ref/tags/latest")
     if [ -n "$incl" ]; then
-      echo "HTTP/2.0 $(cat "$S/code") x"; [ "$(cat "$S/code")" = 200 ] || exit 1
+      code=$(cat "$S/code") || fail_rec
+      echo "HTTP/2.0 $code x"; [ "$code" = 200 ] || exit 1
     else
-      echo x >> "$S/gets"
-      k=$(wc -l < "$S/gets"); k=$((k))
-      line=$(sed -n "${k}p" "$S/seq"); [ -n "$line" ] || line=$(tail -n 1 "$S/seq")
+      echo x >> "$S/gets" || fail_rec
+      count_lines "$S/gets" || fail_rec
+      k=$COUNT
+      line=$(sed -n "${k}p" "$S/seq") || fail_rec
+      [ -n "$line" ] || line=$(tail -n 1 "$S/seq") || fail_rec
       case $line in
         FAILTIP) echo "$TIP"; exit 1 ;; # 失敗しつつ stdout に先端の SHA を出す
         ERR) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
@@ -83,15 +117,18 @@ case "$method $dest" in
   *) echo '{"message":"not in the allow table"}'; exit 1 ;;
 esac
 GH
-  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n' "$S" > "$S/bin/sleep" || exit 2
+  : > "$ROOT/sticks.$n" || exit 2
+  { stub_header "$ROOT/sticks.$n"; printf 'stub_tick\nstub_append "$S/sleeps" "$1"\n'; } > "$S/bin/sleep" || exit 2
   chmod +x "$S/bin/gh" "$S/bin/sleep" || exit 2
 }
 # expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし。
-# 呼び出し名は head・status・get・patch・post のどれか、回数は正の整数（省略は 1）。
+# 呼び出し名は head・status・get・patch・post のどれか、回数は 1〜EXPECT_MAX の整数（省略は 1）。
+# EXPECT_MAX は本体の READBACK_MAX_READS の上限（100）と同じ値。本体が 100 回を受理すること
+# は下の get:100 のケース、101 回を拒否することは設定値の「範囲外 MAX=101 INTERVAL=0」のケースで確かめる。
 # 不正な宣言（誤記・0・負・数値でない回数）や期待値の生成の失敗は、declared を作らず
 # expect_error に理由を残す（check がそのケースを失敗させて理由を表示する）。
 expect() {
-  local t c k err=
+  local t c k err='' total=0
   rm -f "$S/declared" "$S/expect_error"
   : > "$S/expected" || { echo "expected を作れない" >&2; exit 2; }
   for t in "$@"; do
@@ -99,13 +136,15 @@ expect() {
     k=1
     [ "$t" = "$c" ] || k=${t#*:}
     case $c in head | status | get | patch | post) ;; *) err="$err 呼び出し名が不正:$t"; continue ;; esac
-    [[ $k =~ ^[1-9][0-9]*$ ]] || { err="$err 回数が正の整数でない:$t"; continue; }
+    # 数値比較の前に桁数（3 桁まで）で検証する（整数の範囲を超える値で比較が壊れない）
+    [[ $k =~ ^[1-9][0-9]{0,2}$ ]] && [ "$k" -le "$EXPECT_MAX" ] || { err="$err 回数が 1〜${EXPECT_MAX} の整数でない:$t"; continue; }
     while [ "$k" -gt 0 ]; do
       "c_$c" >> "$S/expected" || { err="$err 期待値の生成に失敗:$t"; break; }
       k=$((k - 1))
+      total=$((total + 1))
     done
   done
-  if [ -n "$err" ]; then echo "$err" > "$S/expect_error"; else : > "$S/declared"; fi
+  if [ -n "$err" ]; then echo "$err" > "$S/expect_error"; else exp_n=$total; : > "$S/declared"; fi
 }
 run() { # 環境変数を足して実行。出力は $S/out、終了コードは $rc
   env -i PATH="$S/bin:$PATH" HOME="$HOME" STUB="$S" TIP="$TIP" REPO=o/r BRANCH=main "$@" \
@@ -115,18 +154,36 @@ run() { # 環境変数を足して実行。出力は $S/out、終了コードは
 # check <名前> <条件の終了コード>: 条件に加えて、記録した呼び出しが期待した並びと完全に一致すること、
 # どの呼び出しの引数にも compare の宛先が無いことを、全ケースで確かめる
 check() {
-  local why=
+  local why='' st=''
   if [ -f "$S/expect_error" ]; then why="expect が不正:$(cat "$S/expect_error")"
   elif [ ! -f "$S/declared" ]; then why="expect が宣言されていない"; fi
+  # stub の記録の失敗（印）と、呼び出し回数（ticks）と期待した回数の不一致は、検査対象の
+  # 終了コードや応答の使い方によらず失敗にする
+  [ -z "$why" ] && { [ -e "$S/rec_fail" ] || [ -e "$ROOT/rec_fail.$n" ]; } && why="stub の記録に失敗した"
+  if [ -z "$why" ]; then
+    if ! count_lines "$ROOT/ticks.$n"; then why="stub の呼び出し回数を数えられない"
+    elif [ "$COUNT" -ne "$exp_n" ]; then why="stub の呼び出し回数が期待（${exp_n}）と違う"; fi
+  fi
+  if [ -z "$why" ]; then
+    # sleep の stub も同じ経路: 呼び出し回数（sticks）と記録（sleeps）の行数が一致すること
+    if ! count_lines "$ROOT/sticks.$n"; then why="sleep の呼び出し回数を数えられない"
+    else
+      st=$COUNT
+      if ! count_lines "$S/sleeps"; then why="sleeps を数えられない"
+      elif [ "$COUNT" -ne "$st" ]; then why="sleep の呼び出し回数（${st}）と記録（${COUNT}）が違う"; fi
+    fi
+  fi
   [ -z "$why" ] && ! cmp -s "$S/expected" "$S/calls" && why="呼び出しが期待と違う"
   [ -z "$why" ] && grep -aq '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
   if [ "$2" -eq 0 ] && [ -z "$why" ]; then pass=$((pass + 1)); echo "ok   $1"; else
     fail=$((fail + 1)); echo "FAIL $1 ${why:+($why)}"; sed 's/^/     | /' "$S/out"
-    echo "     rc=$rc sleeps=$(wc -l < "$S/sleeps")"
+    count_lines "$S/sleeps" || COUNT='?'
+    echo "     rc=$rc sleeps=$COUNT"
     [ -z "$why" ] || diff <(od -An -c "$S/expected") <(od -An -c "$S/calls") | sed 's/^/     ~ /' | head -20
   fi
 }
-lines() { wc -l < "$1" | tr -d ' '; }
+lines_is() { count_lines "$1" || return 1; [ "$COUNT" -eq "$2" ]; } # <file> <行数>
+first_line_is() { local l; l=$(head -n1 "$1") || return 1; [ "$l" = "$2" ]; } # <file> <値>
 ok_rc() { [ "$rc" -eq 0 ]; }
 ng_rc() { [ "$rc" -eq 1 ]; }
 
@@ -134,32 +191,32 @@ ng_rc() { [ "$rc" -eq 1 ]; }
 new 200 "$OLD" "$TIP"
 expect head status patch get:2
 run READBACK_INTERVAL=6
-ok_rc && [ "$(lines "$S/sleeps")" = 1 ] && [ "$(head -n1 "$S/sleeps")" = 6 ] && grep -q "latest -> $TIP" "$S/out"
+ok_rc && lines_is "$S/sleeps" 1 && first_line_is "$S/sleeps" 6 && grep -q "latest -> $TIP" "$S/out"
 check "1 回目は古く 2 回目で一致 -> 成功（1 回待つ・間隔は 6 秒）" $?
 
 new 200 "$OLD"
 expect head status patch get:4
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out" && grep -q "期待値 $TIP" "$S/out"
+ng_rc && lines_is "$S/sleeps" 3 && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out" && grep -q "期待値 $TIP" "$S/out"
 check "上限まで古い -> 上限（4 回）で失敗・待ちは 3 回・期待値と最後の値を出す" $?
 
 new 200 "$OTHER" "$OTHER" "$TIP"
 expect head status patch get:3
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 2 ]
+ok_rc && lines_is "$S/sleeps" 2
 check "先端と違う SHA が続いた後、上限より前に一致 -> 成功（履歴書き換え後の旧 SHA など。即失敗しない）" $?
 
 # 上限の直後（5 回目）に先端 SHA を置く。上限で止まり、そこへ到達しないことを GET の回数（記録）で見る
 new 200 "$OTHER" "$OTHER" "$OTHER" "$OTHER" "$TIP"
 expect head status patch get:4
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/sleeps")" = 3 ] && ! grep -q "latest -> " "$S/out"
+ng_rc && lines_is "$S/sleeps" 3 && ! grep -q "latest -> " "$S/out"
 check "先端と違う SHA が上限まで続く -> 上限（4 回）で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 
 new 200 "$OTHER" "$OLD" "$OTHER" "$OLD" "$TIP"
 expect head status patch get:4
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/sleeps")" = 3 ]
+ng_rc && lines_is "$S/sleeps" 3
 check "先端と違う 2 種類の SHA が交互 -> 上限で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 
 new 200 "$OTHER" "$OLD" "$OTHER" "$TIP"
@@ -185,7 +242,7 @@ check "最後に読んだ別の値を出して失敗（成功にならない）"
 new 200 FAILTIP "$TIP"
 expect head status patch get:2
 run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 1 ]
+ok_rc && lines_is "$S/sleeps" 1
 check "タグの GET が失敗しつつ先端の SHA を出す -> 成功にせず再読み" $?
 
 new 200 FAILTIP
@@ -205,7 +262,7 @@ check "ブランチ先端の解決が失敗しつつ SHA を出す -> 付け替�
 new 200 "$TIP"
 expect head status patch get
 run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 0 ]
+ok_rc && lines_is "$S/sleeps" 0
 check "1 回目で一致 -> 待たずに成功（PATCH の引数の完全一致。compare しない）" $?
 
 new 404 "$TIP"
@@ -217,7 +274,7 @@ check "タグ無し -> POST で作成して成功（POST の引数の完全一�
 new 404 ERR "$TIP"
 expect head status post get:2
 run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 1 ]
+ok_rc && lines_is "$S/sleeps" 1
 check "作成直後の GET が 404 -> 読めなかった回として再読みして成功" $?
 
 new 404 "$OTHER" "$TIP"
@@ -243,7 +300,7 @@ for bad in ERR EMPTY HTML; do
   new 200 "$bad" "$TIP"
   expect head status patch get:2
   run READBACK_INTERVAL=0
-  ok_rc && [ "$(lines "$S/sleeps")" = 1 ]
+  ok_rc && lines_is "$S/sleeps" 1
   check "読み直しが $bad -> 別の値と取り違えず再読みして成功" $?
 
   new 200 "$bad"
@@ -256,7 +313,7 @@ done
 new 200 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 expect head status patch get:3
 run READBACK_MAX_READS=3 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/sleeps")" = 2 ] && grep -q '読めず' "$S/out"
+ng_rc && lines_is "$S/sleeps" 2 && grep -q '読めず' "$S/out"
 check "大文字の 16 進は SHA と見なさない（読めなかった扱い）" $?
 
 # --- 設定値（範囲外は付け替え前に exit 2。gh を一度も呼ばない）---
@@ -293,14 +350,27 @@ done
 new 200 "$OLD" "$TIP"
 expect head status patch get:2
 run
-ok_rc && [ "$(head -n1 "$S/sleeps")" = 3 ]
+ok_rc && first_line_is "$S/sleeps" 3
 check "既定の間隔は 3 秒" $?
 
 new 200 "$OLD"
 expect head status patch get:20
 run
-ng_rc && [ "$(lines "$S/sleeps")" = 19 ]
+ng_rc && lines_is "$S/sleeps" 19 && grep -q '20 回' "$S/out" && grep -q "期待値 $TIP" "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out"
 check "既定の上限は 20 回（待ち 19 回 x 3 秒 = 57 秒）" $?
+
+# --- expect の回数の上限は本体の READBACK_MAX_READS の上限（100）と同じ値（本体の 101 回の拒否は設定値のケース）---
+new 200 "$OLD"
+expect head status patch get:100
+run READBACK_MAX_READS=100 READBACK_INTERVAL=0
+ng_rc && lines_is "$S/sleeps" 99 && grep -q '100 回' "$S/out" && grep -q "期待値 $TIP" "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out"
+check "100 回まで読み直せる（expect の get:100 が受理される）" $?
+
+new 200 "$TIP"
+expect head status patch get:101
+# expect が不正な宣言を拒否したこと自体の確認（check は不正な宣言をケースの失敗にするので使わない）
+if [ ! -f "$S/declared" ] && [ -f "$S/expect_error" ]; then pass=$((pass + 1)); echo "ok   expect は get:101 を不正として宣言させない（上限 100 と同じ）"
+else fail=$((fail + 1)); echo "FAIL expect が get:101 を受理した"; fi
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
