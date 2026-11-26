@@ -164,6 +164,15 @@ def url_form:
     elif ($l | test("\\A[a-z][a-z0-9.+-]*:")) then {external: true}
     else {plain: true} end;
 
+# URL を受け取るキーの値が指すファイル。file の URL はそのパス、他の scheme は無し、URL でないもので / を含むものは
+# パスとして見る
+def url_refs:
+  (.str | url_form) as $u
+  | if $u.file then $u.file | resolve($base)
+    elif $u.external then empty
+    elif (.str | test("/")) then .str | resolve($base)
+    else empty end;
+
 def flag_like: test("/|@|\\\\") or startswith("-L") or test("link-arg|linker=");
 
 # 設定の 1 件が指すファイル（絶対パス）を返す。指す先を読む表はこの分岐だけで決め、どの分岐にも当たらない表は
@@ -207,21 +216,20 @@ def table_refs($recs):
         elif (.str | test("/|\\\\")) then fail
         else empty end
     # 依存の取得元と認証のプログラム、TLS の証明書。テストのビルドが読む依存の中身や、取得の手順を変えうる
+    # URL を受け取るキー（[source] の registry・git、[registries]・[registry] の index）だけを URL として読む。
+    # replace-with（ソース名）・branch・tag・rev・token・protocol・default などは名前か値で、ファイルを指さない
+    # （replace-with が指すソースの directory などは、そのソースの表を読むときに見る。表はすべて読む）
     elif $p[0] == "source" then
       if .str == null then empty
       elif ($p[-1] | IN("directory", "local-registry")) then .str | resolve($base)
-      else (.str | url_form) as $u
-        | if $u.file then $u.file | resolve($base)
-          elif $u.external then empty
-          elif (.str | test("/")) then .str | resolve($base)
-          else empty end
-      end
+      elif ($p[-1] | IN("registry", "git")) then url_refs
+      else empty end
     elif $p[0] == "registries" or $p[0] == "registry" then
       if .str == null then empty
       elif $p[-1] == "credential-provider" then program_refs
       elif $p[-1] == "global-credential-providers" then program_refs(true)
-      else (.str | url_form) as $u | if $u.file then $u.file | resolve($base) else empty end
-      end
+      elif $p[-1] == "index" then url_refs
+      else empty end
     elif $p[0] == "credential-alias" then
       program_refs
     elif $p[0] == "http" then

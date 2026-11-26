@@ -307,18 +307,20 @@ changed z/x; scoped "member の dir と同じ submodule" "-p z" 1/4
 changed a; full "member の dir と同じ submodule の更新" special-file
 json_repo root:.: a:a: z:z:
 mkdir .claude tests; : > tests/t.rs; ln -s ../a .claude/l; git add -A
-changed z/x; scoped "ルートのパッケージの target の外の symlink" "-p root -p z" 2/3
+changed z/x; scoped "ルートのパッケージの target の外の symlink（先が変わらない）" "-p z" 1/3
 edit_json '.packages[0].targets += [{src_path: ($root + "/tests/t.rs")}]'
 ln -s ../a tests/data; git add -A; scoped "ルートのパッケージの target の中の symlink" "-p root -p z" 2/3
-# ルートの package の target の外の symlink（例: build.rs が読む fixtures/shared）も、ルートの package を再テストする
+# ルートの package の target の外の symlink（例: build.rs が読む fixtures/shared）は共有の場所にあり、どの crate も
+# 読みうるので、指す先の一覧のパスが変われば全体実行
 json_repo root:.: 'a:a:n>root' b:b: z:z:
 edit_json '.packages[0].targets += [{src_path: ($root + "/build.rs")}]'
 mkdir -p fixtures b/data && echo x > b/data/x.json && : > build.rs && ln -s ../b/data fixtures/shared && git add -A || exit 2
-changed b/data/x.json; scoped "ルートの package の target の外の symlink の先の変更" "-p a -p b -p root" 3/4
-changed z/x; scoped "ルートの package の target の外の symlink（ディレクトリは常に）" "-p a -p root -p z" 3/4
+changed b/data/x.json; full "ルートの package の target の外の symlink の先の変更" unowned-link
+changed z/x; scoped "ルートの package の target の外の symlink（先が変わらない）" "-p z" 1/4
+changed z/x; SKIPPED=b/data/x.json; scoped "ルートの package の target の外の symlink（skip された変更だけ）" "-p z" 1/4; SKIPPED=""
 json_repo root:.: b:b: z:z:
 mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json fixtures/one.json && git add -A || exit 2
-changed b/data/x.json; scoped "ルートの package の target の外のファイルの symlink の先の変更" "-p b -p root" 2/3
+changed b/data/x.json; full "ルートの package の target の外のファイルの symlink の先の変更" unowned-link
 changed z/x; scoped "ルートの package の target の外のファイルの symlink（先が変わらない）" "-p z" 1/3
 # どの member にも属さない symlink（ルートの package が無い）。指す先の一覧のパスの変更は、読む crate が分からないので全体実行
 json_repo b:b: z:z: y:y:
@@ -334,6 +336,19 @@ changed z/x; SKIPPED=b/data/x.json; scoped "どの member にも属さない sym
 json_repo b:b: z:z: y:y:
 mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json fixtures/one.json && git add -A || exit 2
 changed b/data/x.json; full "どの member にも属さないファイルの symlink の先の変更" unowned-link
+# 通常ファイルを指す symlink の実体は、経路のディレクトリの symlink と、symlink を指す symlink をたどって決める
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data z/alias && ln -s ../z/alias/x.json fixtures/one.json &&
+  git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（経路のディレクトリの symlink）" unowned-link
+changed z/x; scoped "どの member にも属さないファイルの symlink（経路のディレクトリの symlink・先が変わらない）" "-p z" 1/3
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/x.json z/link.json && ln -s ../z/link.json fixtures/two.json &&
+  git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（symlink を指す symlink）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b/data && echo x > b/data/x.json && ln -s ../b/data/X.JSON fixtures/one.json && git add -A || exit 2
+changed b/data/x.json; full "どの member にも属さないファイルの symlink（大文字小文字だけ違う綴り）" unowned-link
 changed z/x; SKIPPED=b/data/x.json; scoped "どの member にも属さないファイルの symlink（skip された変更だけ）" "-p z" 1/3; SKIPPED=""
 json_repo b:b: z:z: y:y:
 mkdir -p fixtures b/data/sub y/d && ln -s ../../y/d b/data/sub/link && ln -s ../b/data fixtures/shared && git add -A || exit 2
@@ -760,6 +775,16 @@ ref_case "file の URL のパスの形: 末尾の /" config-reference-changed .c
 # 設定のパスも、存在しない要素（またはファイル）の後の .. は字句的に打ち消さない
 ref_case "パスの無いディレクトリの後の .." unreadable-config .cargo/config.toml $'[env]\nX = { value = "a/tmp/../d.json", relative = true }' a/tmp/x
 ref_case "パスのファイルの後の .." unreadable-config .cargo/config.toml $'[build]\nrustc-wrapper = "a/Cargo.toml/../w.sh"' z/x
+# URL を受け取るキーだけを URL として読む。ソース名・トークンなどの値は検査しない（ソースの表はすべて読む）
+ref_case "replace-with のソース名の空白" "-p z" .cargo/config.toml $'[source.crates-io]\nreplace-with = "local mirror"' z/x
+ref_case "replace-with の先のソースの directory" config-reference-changed .cargo/config.toml \
+  $'[source.crates-io]\nreplace-with = "local mirror"\n[source."local mirror"]\ndirectory = "a/vendor"' a/vendor/x
+ref_case "[registries] の token の空白" "-p z" .cargo/config.toml $'[registries.my]\ntoken = "a b/c"' z/x
+ref_case "[registry] の default の空白" "-p z" .cargo/config.toml $'[registry]\ndefault = "my reg"' z/x
+ref_case "[source] の branch の /" "-p z" .cargo/config.toml $'[source.g]\ngit = "https://e.invalid/r"\nbranch = "a/x"' z/x
+ref_case "[registries] の index の URL でないパス" config-reference-changed .cargo/config.toml $'[registries.my]\nindex = "a/idx"' a/idx/f
+ref_case "[source] の git の file の URL" config-reference-changed .cargo/config.toml $'[source.g]\ngit = "file://@R@/a/repo"' a/repo/x
+ref_case "[source] の git の file の URL の %" unreadable-config .cargo/config.toml $'[source.g]\ngit = "file://@R@/a/re%70o"' a/repo/x
 ref_case "file の URL: 大文字の scheme" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "FILE://@R@/a/idx"' a/idx/f
 ref_case "file の URL: sparse+file" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "sparse+file://@R@/a/idx"' a/idx/f
 ref_case "file の URL: registries の index の %" unreadable-config .cargo/config.toml $'[registries.my]\nindex = "file://@R@/a/i%64x"' a/idx/f

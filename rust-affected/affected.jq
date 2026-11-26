@@ -169,9 +169,10 @@ def graph:
     ] as $edges
 
   # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
-  # package の dir の外（別の member の中を含む）にある target と、member の dir の中（ルートの package では target の
-  # 外も含む）にある symlink と submodule（$links）の先は、dir の対応づけでは変更が分からない。これらを持つ member は
-  # 常に再テストする。どの member にも属さない symlink は読む crate が分からないので、印が c なら全体実行にする
+  # package の dir の外（別の member の中を含む）にある target と、member が持つパス（owner。ルートの package では
+  # 自分の target のファイルとディレクトリの中だけ）にある symlink と submodule（$links）の先は、dir の対応づけでは
+  # 変更が分からない。これらを持つ member は常に再テストする。持ち主の無い symlink（どの member にも属さないものと、
+  # ルートの package の dir の中の共有の場所にあるもの）はどの crate も読みうるので、印が c なら全体実行にする
   | [$edges[] | select(.outside and .kind == "hard") | .from] as $opaque
   | [$edges[] | select(.outside and .kind == "dev") | .from] as $opaque_dev
   | [
@@ -182,11 +183,12 @@ def graph:
   | [$links | split("\n")[] | select(. != "")
       | (split("\t")[1:] | join("\t")) as $path
       | need(test("\\A[cs] (120000|160000) "))
-      | {flag: .[:1], member: ($path | nearest_member($by_dir)), folded: ($path | ascii_downcase | nearest_member($by_dir_folded))}
+      | {flag: .[:1], member: ($path | owner($by_dir; $shared)), nearest: ($path | nearest_member($by_dir)),
+         folded: ($path | ascii_downcase | nearest_member($by_dir_folded))}
     ] as $link_recs
-  # 大文字小文字を区別しない FS では、member の dir と綴りだけ違う位置も同じ member の中になる。区別して選んだ持ち主と
-  # 違う member に当たるなら、読む crate が分からない
-  | if any($link_recs[]; (.member == null and .flag == "c") or (.folded != null and .folded.dir != .member.dir))
+  # 大文字小文字を区別しない FS では、member の dir と綴りだけ違う位置も同じ member の中になる。区別して選んだ最も近い
+  # member と違う member に当たるなら、読む crate が分からない
+  | if any($link_recs[]; (.member == null and .flag == "c") or (.folded != null and .folded.dir != .nearest.dir))
     then stop("unowned-link") else . end
   | [$link_recs[] | .member // empty | .name] as $linked
 

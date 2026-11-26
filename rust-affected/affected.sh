@@ -509,14 +509,6 @@ while IFS= read -r -d '' entry <&4; do
     case "/${name}" in
       */[Cc][Aa][Rr][Gg][Oo].[Tt][Oo][Mm][Ll]) finish symlinked-path ;;
     esac
-    if physical_dir "${root}/${name}/"; then
-      case "${physical}/" in
-        "${root}"/*) ;;
-        *) finish symlinked-path ;;
-      esac
-    elif [ -d "${root}/${name}" ]; then
-      finish symlinked-path
-    fi
     # 後段（jq）には 1 行 1 件で渡すので、改行や制御文字、ASCII 以外を含む名前は表せない
     [[ "${name}" =~ ${PRINTABLE_RE} ]] || finish unsafe-path
     # 指す先の変更は、すべての symlink の名前を集めてから下で判定する
@@ -526,8 +518,14 @@ while IFS= read -r -d '' entry <&4; do
       link_kinds[${#link_kinds[@]}]="file"
       link_targets[${#link_targets[@]}]=""
     elif physical_dir "${root}/${name}/"; then
+      case "${physical}/" in
+        "${root}"/*) ;;
+        *) finish symlinked-path ;;
+      esac
       link_kinds[${#link_kinds[@]}]="dir"
       link_targets[${#link_targets[@]}]=${physical#"${root}"}
+    elif [ -d "${root}/${name}" ]; then
+      finish symlinked-path
     else
       # 指す先の無いもの（削除を含む）。リンクの中身（指す先の文字列）を字句的に解き、リポジトリの中なら記録する
       link_kinds[${#link_kinds[@]}]="none"
@@ -554,90 +552,105 @@ done
 exec 4<&- || finish internal-error
 [ "${ended}" = 1 ] || finish internal-error
 
-# 一覧のパス（skip-globs で除外されなかった変更）
-code_paths=()
-while IFS= read -r path; do
-  code_paths[${#code_paths[@]}]=${path}
-done < "${work_dir}/code.sorted"
-# パスか、その配下のどれかが $2 以降に（大文字小文字を区別せずに）あるか
-has_under() {
-  local dir=$1 path
-  shift
-  shopt -s nocasematch
-  for path in "$@"; do
-    case "/${path}" in
-      "${dir}" | "${dir}"/*)
-        shopt -u nocasematch
-        return 0
-        ;;
+# 通常ファイルを指す symlink の実体のパスを fpath に入れる（ルートからの相対、先頭に /。外なら空）。たどれなければ 1
+resolve_file() {
+  local p=$1 n=0 t
+  while [ -L "${p}" ]; do
+    n=$((n + 1))
+    [ "${n}" -le 40 ] || return 1
+    { t=$(readlink -- "${p}" 2> /dev/null && printf x); } 2> /dev/null || return 1
+    t=${t%$'\n'x}
+    [ -n "${t}" ] && [[ "${t}" != *[[:cntrl:]]* ]] || return 1
+    case "${t}" in
+      /*) p=${t} ;;
+      *) p=${p%/*}/${t} ;;
     esac
   done
-  shopt -u nocasematch
-  return 1
-}
-# パスが、$2 以降の名前のどれか（ルートからの相対）と同じか、その配下か（大文字小文字を区別しない）
-is_under_any() {
-  local target=$1 name
-  shift
+  physical_dir "${p%/*}/" || return 1
+  fpath=""
   shopt -s nocasematch
-  for name in "$@"; do
-    case "${target}/" in
-      "/${name}"/*)
-        shopt -u nocasematch
-        return 0
-        ;;
-    esac
-  done
+  case "${physical}/" in
+    "${root}"/*) fpath=${physical:${#root}}/${p##*/} ;;
+  esac
   shopt -u nocasematch
-  return 1
 }
-# symlink を 1 行ずつ「印 エントリ」で書く。印は、skip-globs で除外されなかった変更が指す先にある（または分からない）
-# とき c、それ以外は s。指す先が通常ファイルなら、全差分に同じファイルがあるときだけ書く（skip-globs で除外された
-# 変更も含めて比べ、除外されたファイルを指すリンクも見落とさない）。ディレクトリと指す先の無いもの（削除を含む）は
-# 常に書く。ディレクトリの印は、その配下の一覧のパスか、配下にある別の symlink（さらに先が変わりうる）で決める
+# symlink ごとに「種類<TAB>指す先」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、ルートは空。
+# file でたどれないものは ?）
+exec 6> "${work_dir}/link-targets" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
-  name=${link_names[i]}
-  case "${link_kinds[i]}" in
-    file)
-      hit=0 code=0
-      for path in ${all_paths[@]+"${all_paths[@]}"}; do
-        [ "${root}/${name}" -ef "${root}/${path}" ] || continue
-        hit=1
-        if has_under "/${path}" ${code_paths[@]+"${code_paths[@]}"}; then code=1; fi
-      done
-      ;;
-    dir)
-      hit=1 code=0
-      target=${link_targets[i]}
-      if has_under "${target}" ${code_paths[@]+"${code_paths[@]}"} ||
-        has_under "${target}" ${link_names[@]+"${link_names[@]}"}; then
-        code=1
-      fi
-      ;;
-    *)
-      # 指す先の無いもの。指す先（経路の symlink は実体へ進めた行き先）かその配下が一覧にあるか、行き先か経路に別の
-      # symlink があれば c。外を指すものは s
-      hit=1 code=0
-      target=${link_targets[i]}
-      if [ "${target}" = "?" ]; then
-        code=1
-      elif [ "${target}" != "-" ]; then
-        if has_under "${target}" ${code_paths[@]+"${code_paths[@]}"}; then
-          code=1
-        fi
-        # 行き先か、その経路に、たどれなかった symlink（指す先の無いもの）があれば、その先が分からない（行き先は
-        # 作業ツリーに無いので、その配下に symlink は無い）
-        if is_under_any "${target}" ${link_names[@]+"${link_names[@]}"}; then code=1; fi
-      fi
-      ;;
-  esac
-  if [ "${hit}" = 1 ]; then
-    if [ "${code}" = 1 ]; then flag=c; else flag=s; fi
-    printf '%s %s\n' "${flag}" "${link_entries[i]}" >&5 || finish internal-error
+  target=${link_targets[i]}
+  if [ "${link_kinds[i]}" = file ]; then
+    if resolve_file "${root}/${link_names[i]}"; then target=${fpath:--}; else target="?"; fi
   fi
+  printf '%s\t%s\n' "${link_kinds[i]}" "${target}" >&6 || finish internal-error
   i=$((i + 1))
 done
+exec 6>&- || finish internal-error
+: > "${work_dir}/link-names" || finish internal-error
+if [ "${#link_names[@]}" -gt 0 ]; then
+  printf '%s\n' "${link_names[@]}" > "${work_dir}/link-names" || finish internal-error
+fi
+# symlink の印を awk で 1 回で求める（symlink の数だけ一覧を走査しない）。パスは大文字小文字を畳んで比べる。印は、
+# skip-globs で除外されなかった変更が指す先にある（または分からない）とき c、それ以外は s、書かないものは -。
+# - 通常ファイルを指すもの: 全差分に同じファイル（実体のパス）があるときだけ書く（skip-globs で除外された変更も含めて
+#   比べ、除外されたファイルを指すリンクも見落とさない）。一覧にあれば c
+# - ディレクトリを指すもの: 常に書く。配下（自身を含む）に一覧のパスか別の symlink（さらに先が変わりうる）があれば c
+# - 指す先の無いもの（削除を含む）: 常に書く。行き先（経路の symlink は実体へ進めたもの）か配下が一覧にあるか、
+#   行き先かその経路に別の symlink（たどれなかったもの）があれば c。解けないもの（?）は c、外を指すもの（-）は s
+awk -F '\t' '
+  function prefixes(set, p,   n, k, parts, acc) {
+    n = split(tolower(p), parts, "/")
+    acc = ""
+    for (k = 1; k <= n; k++) {
+      acc = acc "/" parts[k]
+      set[acc] = 1
+    }
+  }
+  function has_ancestor(set, t,   n, k, parts, acc) {
+    n = split(substr(tolower(t), 2), parts, "/")
+    acc = ""
+    for (k = 1; k <= n; k++) {
+      acc = acc "/" parts[k]
+      if (acc in set) return 1
+    }
+    return 0
+  }
+  FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; ncode++; next }
+  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; next }
+  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)] = 1; nlink++; next }
+  {
+    kind = $1; t = $2; lt = tolower(t)
+    if (kind == "file") {
+      if (t == "?") flag = "c"
+      else if (t == "-" || !(lt in all)) flag = "-"
+      else flag = (lt in code) ? "c" : "s"
+    } else if (kind == "dir") {
+      if (t == "") flag = (ncode > 0 || nlink > 0) ? "c" : "s"
+      else flag = ((lt in code_under) || (lt in link_under)) ? "c" : "s"
+    } else {
+      if (t == "?") flag = "c"
+      else if (t == "-") flag = "s"
+      else if (t == "") flag = (ncode > 0) ? "c" : "s"
+      else flag = ((lt in code_under) || has_ancestor(link, t)) ? "c" : "s"
+    }
+    print flag
+  }
+' "${work_dir}/code.sorted" "${work_dir}/all.sorted" "${work_dir}/link-names" "${work_dir}/link-targets" \
+  > "${work_dir}/link-flags" 2> /dev/null || finish internal-error
+exec 6< "${work_dir}/link-flags" || finish internal-error
+i=0
+while [ "${i}" -lt "${#link_entries[@]}" ]; do
+  IFS= read -r flag <&6 || finish internal-error
+  case "${flag}" in
+    c | s) printf '%s %s\n' "${flag}" "${link_entries[i]}" >&5 || finish internal-error ;;
+    -) ;;
+    *) finish internal-error ;;
+  esac
+  i=$((i + 1))
+done
+IFS= read -r flag <&6 && finish internal-error
+exec 6<&- || finish internal-error
 exec 5>&- || finish internal-error
 
 # --no-deps を外さない。外すと依存の解決のために rustc が起動し、.cargo/config.toml の rustc-wrapper などで PR の
