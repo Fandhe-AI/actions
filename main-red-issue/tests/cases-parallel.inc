@@ -185,9 +185,7 @@ par_goal_seen() { # 通知。最後に読んだ run と Issue の一覧（snap�
   local run now
   [ -e "$STUB/snap.$1.run" ] && [ -e "$STUB/snap.$1.list" ] || return 1
   run=$(jq -r '"\(.status) \(.conclusion)"' "$STUB/snap.$1.run")
-  now=$(jq -r --arg wid "$WID" '[.[] | select(.state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
-    and ((.body // "") | contains("<!-- main-red-issue:" + $wid + " -->")) and any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i")))
-    | "\(.number):" + (if .body | contains("main-red-kind:failure") then "failure" elif .body | contains("main-red-kind:unverified") then "unverified" else "none" end)] | join(" ")' "$STUB/snap.$1.list")
+  now=$(managed_of "$STUB/snap.$1.list")
   case "$run" in
     "completed success") [ -z "$now" ] ;;
     "completed failure") [[ "$now" =~ ^[0-9]+:failure$ ]] ;;

@@ -270,14 +270,30 @@ resolve_latest() {
   SNAPSHOT="${RUN_ID} ${attempt} ${RUN_STATUS} ${RUN_CONCLUSION}"
 }
 
-# 管理対象の Issue（この action が作ったもの）の条件。一覧と単体取得で同じ式を使う
-COMMON_JQ='def mine: .pull_request == null and .user.login == "github-actions[bot]" and .user.type == "Bot"
+# 管理対象の Issue（この action が作ったもの）の条件。一覧と単体取得と作成者の一覧で同じ式を使う。
+# 本文の目印は、先頭のメタデータ（meta）だけから読む。meta は目印を照合する唯一の規則で、compose が本文の先頭に書く行と
+# 同じ形だけを受け付ける: 1 行目が MARKER と完全に一致し、2 行目から、種別の目印か起票元の目印（main-red-by:<数字>-<数字>）と
+# 完全に一致する行が途切れるまで。行は \n で分け、行末の \r を 1 つ除く（ブラウザで編集すると改行が \r\n になる）。
+# 1 行目が違えば null。引用（>）・コードブロック・途中の行・前後に文字のある目印は一致しない（同じ bot の別の workflow が
+# 作った Issue に、目印が引用やコード例として入っても管理対象にしない）。行に分けてから文字列の等しさで比べ、本文全体への
+# ^ や $ は使わない（gh の --jq と jq で正規表現の行頭・行末の扱いが違いうる）
+# shellcheck disable=SC2016 # jq の変数（$l など）を展開させない
+COMMON_JQ='def meta: ((.body // "") | split("\n") | map(rtrimstr("\r"))) as $l
+    | if $l[0] != env.MARKER then null
+      else reduce $l[1:][] as $x ({open: true, lines: []};
+          if .open and ($x == "<!-- main-red-kind:failure -->" or $x == "<!-- main-red-kind:unverified -->"
+              or ($x != "" and ($x | sub("<!-- main-red-by:[0-9]{1,15}-[0-9]{1,15} -->"; "")) == ""))
+          then .lines += [$x] else .open = false end)
+        | .lines end;
+  def mine: .pull_request == null and .user.login == "github-actions[bot]" and .user.type == "Bot"
     and (.repository_url | ascii_downcase) == ("https://api.github.com/repos/" + env.GH_REPO | ascii_downcase)
-    and ((.body // "") | contains(env.MARKER));
+    and meta != null;
   def labeled: (.labels | map(.name | ascii_downcase) | index(env.LABEL)) != null;
-  def kind: if .body | contains("<!-- main-red-kind:failure -->") then "failure"
-    elif .body | contains("<!-- main-red-kind:unverified -->") then "unverified" else "none" end;
-  def marks: [(.body // "") | scan("<!-- main-red-by:([0-9]{1,15}-[0-9]{1,15}) -->") | .[0]] | unique | join(",");
+  def kind: (meta // []) as $m | if any($m[]; . == "<!-- main-red-kind:failure -->") then "failure"
+    elif any($m[]; . == "<!-- main-red-kind:unverified -->") then "unverified" else "none" end;
+  def marks: [(meta // [])[] | select(startswith("<!-- main-red-by:")) | ltrimstr("<!-- main-red-by:") | rtrimstr(" -->")]
+    | unique | join(",");
+  def by_this_run: any((meta // [])[]; . == env.RUN_MARKER);
   def created_labeled: (env.CREATED // "") != "" and (.number | tostring) == env.CREATED and labeled;'
 # ラベルの一覧の 1 ページ: 1 行目に件数・この起動の起票（CREATED）がラベル付きで現れたらその番号（管理対象の条件によらない。
 # 無ければ -。タブが続くと read が詰めるので空にしない）・全件の番号、続けて管理対象の open な Issue を
@@ -286,16 +302,16 @@ LIST_OWN_JQ="${COMMON_JQ} ([(length | tostring),
   ([.[] | select(created_labeled) | .number | tostring] | if . == [] then \"-\" else join(\",\") end),
   (map(.number | tostring) | join(\",\"))] | join(\"\t\")),
   (.[] | select(.state == \"open\" and mine and labeled) | [.number, kind, marks] | @tsv)"
-# 種別と、本文にある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
+# 種別と、本文の先頭のメタデータにある起票元の目印（数字と - だけ。更新で本文を置き換えるときに残す）
 # 2 つ目は、この起動の起票（CREATED）がラベル付きなら created-labeled、そうでなければ -（管理対象の条件によらない。
 # タブが続くと read が詰めるので空にしない）
 INSPECT_JQ="${COMMON_JQ} [(if (.number | tostring) != env.ISSUE or .state != \"open\" or (mine | not) then \"other\"
   elif labeled then kind
-  elif .body | contains(env.RUN_MARKER) then \"unlabeled\" else \"other\" end),
+  elif by_this_run then \"unlabeled\" else \"other\" end),
   (if (.number | tostring) == env.ISSUE and created_labeled then \"created-labeled\" else \"-\" end), marks] | @tsv"
 # 作成者の一覧の 1 ページから、件数・最も古い作成時刻・この起動の起票（番号/ラベルの有無）を読む
 LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0),
-  ([.[] | select(mine and (.body | contains(env.RUN_MARKER)))] | min_by(.number)
+  ([.[] | select(mine and by_this_run)] | min_by(.number)
     | if . == null then \"\" else \"\\(.number)/\" + (if labeled then \"labeled\" else \"unlabeled\" end) end)] | @tsv"
 
 # この起動で覚えること。読むのは observe（SEEN・MINE_LABELED・CREATE・CREATED）・judge・act だけ
@@ -303,8 +319,8 @@ CREATE=none     # この起動の起票: none（していない）/ refused（�
 export CREATED="" # その番号（jq の created_labeled が読む）
 SEEN=""         # 管理対象のラベルが付いているところを見た番号（起票の応答・作成者の一覧・読み直して確かめたラベルの一覧・
                 # 単体取得のどれか）。単体取得の対象と予算の見積もり F に入る
-MINE_LABELED="" # この起動の起票と分かる行（番号が CREATED にあるか、本文にこの起動の目印がある）にラベルが付いているのを
-                # 見た番号。読み直しで捨てたラベルの一覧からも残す。ラベルが付かなかった起票（ORPHAN）と判定しない根拠にだけ使い、
+MINE_LABELED="" # この起動の起票と分かる行（番号が CREATED にあるか、本文の先頭のメタデータにこの起動の目印がある）に
+                # ラベルが付いているのを見た番号。読み直しで捨てたラベルの一覧からも残す。ラベルが付かなかった起票（ORPHAN）と判定しない根拠にだけ使い、
                 # 単体取得の対象や予算の見積もりには入れない（目印は人が本文に書けるので、目印だけで単体取得の対象や管理対象の
                 # 判断を増やさない。誤って入っても、その番号を close しない側にしか働かない）
 CLOSED=""       # close の応答を受け取った番号
@@ -331,8 +347,8 @@ saw_label() { # 番号
 # この起動の起票にラベルが付いているのを見た事実を MINE_LABELED に記録する、ただ 1 つの場所。どの読み取りの応答でも
 # （起票の応答・作成者の一覧・ラベルの一覧の初回と読み直しのページ・単体取得）、管理対象の条件や一覧の一致の判定より前に
 # 呼ぶ。番号が CREATED にあればそれで分かり（応答の jq の created_labeled）、番号が分からない間は、ラベルの一覧の管理対象の
-# 行の本文にこの起動の目印があることで補う。SEEN には入れない（単体取得の対象と予算を増やさない）。MINE_LABELED には
-# 観測した Issue の番号だけを入れる。番号でない値は記録せずに 1
+# 行の本文の先頭のメタデータにこの起動の目印があることで補う。SEEN には入れない（単体取得の対象と予算を増やさない）。
+# MINE_LABELED には観測した Issue の番号だけを入れる。番号でない値は記録せずに 1
 saw_mine_label() { # 番号
   if ! is_number "$1"; then
     echo "main-red-issue: ラベルを見た Issue の番号を読めない"
@@ -525,8 +541,8 @@ known_kind() {
 }
 
 # Issue を 1 件取り直し、種別を FOUND に、起票元の目印を FOUND_BY（「<run の ID>-<試行>」をカンマで並べたもの）に入れる。
-# 種別は failure / unverified / none（管理対象。none は種別の目印が無い）、unlabeled（open で、この起動の目印はあるが
-# ラベルが無い）、other（それ以外）、空（読めない）。取得した番号は FRESH に入れる
+# 種別は failure / unverified / none（管理対象。none は種別の目印が無い）、unlabeled（open で、先頭のメタデータに
+# この起動の目印はあるがラベルが無い）、other（それ以外）、空（読めない）。取得した番号は FRESH に入れる
 fetch_kind() { # 番号
   local sighted=""
   export ISSUE=$1

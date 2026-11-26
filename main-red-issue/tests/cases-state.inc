@@ -59,7 +59,7 @@ new completed failure; labeled; issue 1; issue 2; hook run-list 3 edit 'map(if .
 check "close した重複を人が開き直す" 1 ""; stuck
 
 # --- 応答を受け取った更新・ラベル作成・起票も同じ
-new completed failure; labeled; issue 1 "$unv"; hook run-list 3 edit 'map(.body |= sub("<!-- main-red-kind:failure -->"; ""))'
+new completed failure; labeled; issue 1 "$unv"; hook run-list 3 edit 'map(.body |= sub("<!-- main-red-kind:failure -->\n"; ""))'
 check "更新した後に人が種別の目印を外す" 1 ""; eq "再送しない" "$(op_count issue-update)" 1
 new completed failure; labeled; issue 1 "$unv"; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; hook run-list 3 run completed cancelled
 check "更新が反映されないまま未検証になる" 1 ""; eq "再送しない" "$(op_count issue-update)" 1

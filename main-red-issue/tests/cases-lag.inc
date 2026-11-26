@@ -303,8 +303,8 @@ eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "
 # ラベルを見た事実は残す。その後に人がラベルを外して目印を戻しても close しない（緑・赤。PR #286 の 2 回目の指摘）
 seen_unmarked_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
   seen_then_unlabeled "${1:-}"
-  hook run-list 3 edit 'map(if .number == 1100 then .body |= sub("<!-- main-red-by:9001-1 -->"; "") else . end)'
-  hook run-list 4 edit 'map(if .number == 1100 then .body += "\n<!-- main-red-by:9001-1 -->" else . end)'
+  hook run-list 3 edit 'map(if .number == 1100 then .orig = .body | .body |= sub("<!-- main-red-by:9001-1 -->\n"; "") else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .body = .orig | del(.orig) else . end)'
 }
 seen_unmarked_then_unlabeled
 check "赤: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
@@ -328,9 +328,9 @@ created_label_on_reread() { # [新しい run の結果]
 }
 created_label_unmanaged() { # [新しい run の結果]
   new completed failure; labeled; fill_page; : > "$STUB/drop-label"
-  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
+  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .orig = .body | .body |= sub("<!-- main-red-issue:123 -->\n"; "") else . end)'
   hook issues-page 10 edit 'map(if .number == 1050 then .state = "closed" else . end)'
-  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] | .body = .orig | del(.orig) else . end)'
   [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
 }
 # - 初回のページだけで見えたラベル: 確かめる観測の 1 ページ目（9）に 1100 がラベル付きで現れ、2 ページ目（10）の取得に
@@ -358,8 +358,8 @@ done
 # 1100 を単体取得 1 でラベルなしと見て close を決める）、直前の確認（4、ページ 13〜16、単体取得 2）
 orphan_seen_at_final_check() { # [直前の確認の後の観測で、run をこの結果にする]
   new completed failure; labeled; fill_page; : > "$STUB/drop-label"
-  hook issues-page 13 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
-  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  hook issues-page 13 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .orig = .body | .body |= sub("<!-- main-red-issue:123 -->\n"; "") else . end)'
+  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [] | .body = .orig | del(.orig) else . end)'
   [ -z "${1:-}" ] || hook run-list 5 run completed "$1"
 }
 orphan_seen_at_final_check
@@ -373,8 +373,8 @@ eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "
 # 外れても、単体取得で見たラベルを覚えていて close しない（直前の確認は種別の違いで中止する。PR #299）
 orphan_seen_by_fetch() { # [次の観測で、run をこの結果にする]
   new completed failure; labeled; fill_page; : > "$STUB/drop-label"
-  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
-  hook run-list 5 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .orig = .body | .body |= sub("<!-- main-red-issue:123 -->\n"; "") else . end)'
+  hook run-list 5 edit 'map(if .number == 1100 then .labels = [] | .body = .orig | del(.orig) else . end)'
   [ -z "${1:-}" ] || hook run-list 5 run completed "$1"
 }
 orphan_seen_by_fetch

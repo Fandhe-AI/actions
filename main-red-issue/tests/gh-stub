@@ -65,10 +65,15 @@ for variable in $(compgen -e); do
 done
 [ "${https_proxy:-}" = http://proxy.invalid ] || unexpected "proxy の設定が渡らない"
 
-# 本当の状態（反映の遅れを除いたもの）での、管理対象の条件。検査対象の式とは別に書く
+# 本当の状態（反映の遅れを除いたもの）での、管理対象の条件。検査対象の式とは別に書く。目印は本文の先頭のメタデータ
+# （hdr: 1 行目が目印と完全に一致し、続けて種別の目印か起票元の目印だけの行が並ぶ部分。改行は \n か \r\n）だけから読む
 TRUTH='def has_label: any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i"));
+  def hdr: [(.body // "") | match("\\A<!-- main-red-issue:" + $wid + " -->\r?(?:\n|\\z)((?:<!-- main-red-(?:kind:(?:failure|unverified)|by:[0-9]{1,15}-[0-9]{1,15}) -->\r?(?:\n|\\z))*)")]
+    | if . == [] then null else .[0].captures[0].string // "" end;
+  def by_me: (hdr // "") | contains($by);
+  def failure_kind: (hdr // "") | contains("main-red-kind:failure");
   def managed: .state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
-    and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index("<!-- main-red-issue:" + $wid + " -->")) != null and has_label;'
+    and hdr != null and has_label;'
 truth() { # jq の式。$runs / $n が使える
   jq -r --arg wid "${WORKFLOW_ID}" --argjson n "${n:-0}" --arg by "${RUN_MARKER}" \
     "${TRUTH} $1" "${STUB}/issues.json"
@@ -97,7 +102,7 @@ allowed_par() { # 操作名
       # 残す Issue（最小の番号）かどうかは、その起動が読んだもので決める: 最後に読んだ一覧と、単体取得した小さい番号。
       # 単体取得の snap はその時点の全件なので、一覧を読んだ後にできた Issue（並行した起票）を含みうる（README の残る競合）
       [ "${run}" = "completed failure" ] &&
-        [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n and (.body | contains("main-red-kind:failure") | not))')" = true ] &&
+        [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n and (failure_kind | not))')" = true ] &&
         [ "$(seen list 'any(.[]; managed and .number < $n)')" = false ] || return 1
       for f in "${STUB}/snap.${INST}.issue."*; do
         m=${f##*.}
@@ -115,7 +120,7 @@ allowed_par() { # 操作名
         done
         return 1
       else
-        [ "$(seen "issue.${n}" 'any(.[]; .number == $n and .state == "open" and (has_label | not) and (.body | contains($by)))')" = true ]
+        [ "$(seen "issue.${n}" 'any(.[]; .number == $n and .state == "open" and (has_label | not) and by_me)')" = true ]
       fi
       ;;
   esac
@@ -139,7 +144,7 @@ allowed() { # 操作名
       ;;
     issue-update)
       [ "${run}" = "completed failure" ] &&
-        [ "$(truth 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:failure") | not)')" = true ]
+        [ "$(truth 'map(select(managed)) | min_by(.number) | .number == $n and (failure_kind | not)')" = true ]
       ;;
     issue-close)
       if [ "${reason}" = completed ]; then
@@ -147,7 +152,7 @@ allowed() { # 操作名
       elif [ "$(truth 'any(.[]; managed and .number == $n)')" = true ]; then
         [ "${red}" = yes ] && [ "$(truth 'any(.[]; managed and .number < $n)')" = true ]
       else # ラベルの付かなかった、この起動の起票
-        [ "$(truth 'any(.[]; .number == $n and .state == "open" and (has_label | not) and (.body | contains($by)))')" = true ]
+        [ "$(truth 'any(.[]; .number == $n and .state == "open" and (has_label | not) and by_me)')" = true ]
       fi
       ;;
   esac
