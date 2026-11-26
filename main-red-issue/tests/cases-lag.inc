@@ -252,6 +252,28 @@ check "赤: 1 ページ目の 1 件が消えてから戻る" 0 already-open; eq 
 # で終わって 1 を残す
 new completed success; issue 1; fill_page; hook issues-page 2 edit "$shrink"; hook issues-page 3 edit 'map(if .number == 1050 then .state = "open" else . end)'
 check "緑: 2 ページ目の唯一の管理対象を、消えてから戻る変化で見落とさない" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+# 捨てた一覧でも、この起動の起票にラベルが付いているのを見た事実は残す（#282）。起票の応答ではラベルを確かめられず
+# （起票した 1100 は応答ではラベルなし）、次の観測の 1 ページ目にラベル付きで現れ、2 ページ目の変動で一覧を捨てる。その後に
+# 人がラベルを外しても、人が外したものとして扱い、close しない（緑・赤）
+seen_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
+  # 観測（run の一覧 1・ラベルの一覧 1〜4）、起票の直前の確認（2・5〜8）、起票、確かめる観測（3・9〜11。9 で 1100 が
+  # ラベル付きで現れ、10 の前に 1 ページ目の 1050 が閉じて一覧を捨てる）、待った後の観測（4。その前にラベルを外す）
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook run-list 3 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] else . end)'
+  hook issues-page 10 edit 'map(if .number == 1050 then .state = "closed" else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .labels = [] else . end)'
+  [ -z "${1:-}" ] || hook run-list 4 run completed "$1"
+}
+seen_then_unlabeled
+check "赤: 捨てた一覧で見た起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "一覧を捨てた" "$(changed_msg)" 1
+seen_then_unlabeled success
+check "緑: 捨てた一覧で見た起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
+new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
 # 変わり続けて確かめられなければ、書かずに失敗する
 new completed success; issue 1; fill_page
 for k in 2 5 8 11 14; do # 1 件 close して 1 件足す（2 ページのまま）
