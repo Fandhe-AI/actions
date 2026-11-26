@@ -30,12 +30,12 @@ S=${STUB:?}
 args=" $* "
 case $args in
   *" --method "*)
-    # 書き込みの宛先と内容を「METHOD 宛先 key=value ...」の 1 行で記録する
+    # 書き込みの宛先と内容を「METHOD 宛先 -f:key=value -F:key=value ...」の 1 行で記録する
     rec= method= path=
     while [ $# -gt 0 ]; do
       case $1 in
         --method) method=$2; shift ;;
-        -f | -F) rec="$rec $2"; shift ;;
+        -f | -F) rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
         repos/*) path=$1 ;;
       esac
       shift
@@ -82,38 +82,31 @@ run READBACK_INTERVAL=6
 ok_rc && [ "$(lines "$S/sleeps")" = 1 ] && [ "$(head -n1 "$S/sleeps")" = 6 ] && grep -q "latest -> $TIP" "$S/out" && [ "$(lines "$S/compares")" = 0 ]
 check "1 回目は古く 2 回目で一致 -> 成功（1 回待つ・間隔は 6 秒・compare は使わない）" $?
 
-new 200 "$OLD" "$TIP"
-run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ok_rc
-check "古い値の後、上限より前に一致 -> 成功" $?
-
 new 200 "$OLD"
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
 ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out" && grep -q "期待値 $TIP" "$S/out"
 check "上限まで古い -> 上限（4 回）で失敗・待ちは 3 回・期待値と最後の値を出す" $?
 
-for st in behind diverged; do
-  new 200 "$OTHER" "$OTHER" "$TIP"
-  run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-  ok_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/sleeps")" = 2 ]
-  check "祖先でない値 ($st) の後、上限より前に一致 -> 成功（履歴書き換え後の旧 SHA。即失敗しない）" $?
+new 200 "$OTHER" "$OTHER" "$TIP"
+run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+ok_rc && [ "$(lines "$S/gets")" = 3 ] && [ "$(lines "$S/sleeps")" = 2 ]
+check "先端と違う SHA が続いた後、上限より前に一致 -> 成功（履歴書き換え後の旧 SHA など。即失敗しない）" $?
 
-  # 上限の直後（5 回目）に先端 SHA を置く。上限で止まり、そこへ到達しないことを GET の回数で見る
-  new 200 "$OTHER" "$OTHER" "$OTHER" "$OTHER" "$TIP"
-  run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-  ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && ! grep -q "latest -> " "$S/out"
-  check "祖先でない値 ($st) が上限まで続く -> 上限（4 回）で止まり失敗（5 回目の先端 SHA に到達しない）" $?
-done
+# 上限の直後（5 回目）に先端 SHA を置く。上限で止まり、そこへ到達しないことを GET の回数で見る
+new 200 "$OTHER" "$OTHER" "$OTHER" "$OTHER" "$TIP"
+run READBACK_MAX_READS=4 READBACK_INTERVAL=0
+ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && ! grep -q "latest -> " "$S/out"
+check "先端と違う SHA が上限まで続く -> 上限（4 回）で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 
 new 200 "$OTHER" "$OLD" "$OTHER" "$OLD" "$TIP"
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
 ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ]
-check "祖先でない値と祖先の値が交互 -> 上限で止まり失敗（5 回目の先端 SHA に到達しない）" $?
+check "先端と違う 2 種類の SHA が交互 -> 上限で止まり失敗（5 回目の先端 SHA に到達しない）" $?
 
 new 200 "$OTHER" "$OLD" "$OTHER" "$TIP"
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
 ok_rc && [ "$(lines "$S/gets")" = 4 ]
-check "交互の後、上限の回で一致 -> 成功" $?
+check "先端と違う 2 種類の SHA が交互の後、上限の回で一致 -> 成功" $?
 
 # --- 失敗のメッセージは期待値と最後に読んだ値だけ（関係は出さない・compare は呼ばない）---
 new 200 ERR
@@ -146,12 +139,12 @@ check "ブランチ先端の解決が失敗しつつ SHA を出す -> 付け替�
 # --- 既存の挙動 ---
 new 200 "$TIP"
 run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 0 ] && [ "$(lines "$S/compares")" = 0 ] && [ "$(cat "$S/ops")" = "PATCH repos/o/r/git/refs/tags/latest sha=$TIP force=true" ]
+ok_rc && [ "$(lines "$S/sleeps")" = 0 ] && [ "$(lines "$S/compares")" = 0 ] && [ "$(cat "$S/ops")" = "PATCH repos/o/r/git/refs/tags/latest -f:sha=$TIP -F:force=true" ]
 check "1 回目で一致 -> 待たずに成功（PATCH の宛先・sha・force を固定。compare しない）" $?
 
 new 404 "$TIP"
 run READBACK_INTERVAL=0
-ok_rc && [ "$(cat "$S/ops")" = "POST repos/o/r/git/refs ref=refs/tags/latest sha=$TIP" ]
+ok_rc && [ "$(cat "$S/ops")" = "POST repos/o/r/git/refs -f:ref=refs/tags/latest -f:sha=$TIP" ]
 check "タグ無し -> POST で作成して成功（POST の宛先・ref・sha を固定）" $?
 
 new 404 ERR "$TIP"
