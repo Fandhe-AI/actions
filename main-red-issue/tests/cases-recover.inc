@@ -51,8 +51,69 @@ check "10 ページで届かなければ失敗" 1 ""; one_create
 eq "1 回の観測で 10 ページ（起票の後の 3 回と最後の観測）" "$(pages | tr ' ' '\n' | grep -c 'page=10$')" 4
 eq "11 ページ目は読まない" "$(pages | tr ' ' '\n' | grep -c 'page=11$')" 0
 eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '10 ページ読んでも')" 4
+eq "1 回の観測で、1 ページの件数を 100 から 1 件ずつ減らして読む（前の回と重ねる）" \
+  "$(grep -F 'state=all' "$STUB/calls" | head -n 10 | grep -oE -- '-F per_page=[0-9]+ -F page=[0-9]+' | sed 's/-F per_page=//; s/ -F page=/@/' | tr '\n' ' ')" \
+  "100@1 99@2 98@3 97@4 96@5 95@6 94@7 93@8 92@9 91@10 "
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh 'jq "map(.created_at = \"yesterday\")" issues.json > creator.json'
 check "作成時刻を読めない" 1 ""; one_create; eq "close しない" "$(op_count issue-close)" 0
+
+# --- 作成者の一覧が読んでいる間に縮む・増える。縮むのは Issue の削除・転送のときだけで、先頭には同じ bot の別の workflow の
+# Issue が増えることが多い。起票は断られたように見えて行われ（lost403）、ラベルの一覧は遅れて起票を返さない（作成者の一覧で
+# 見つけられなければ、もう一度起票する）。作成者の一覧の先頭には、起票より新しい同じ bot の Issue（5000 から）が並ぶ
+young() { # 番号の始め 件数 [起票からの秒数（既定 3600）]。作成者の一覧で起票より前（新しい側）に並ぶ、同じ bot の閉じた Issue
+  echo ". + [range($1; $1 + $2) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+    labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now + ${3:-3600} | todate)}]"
+}
+drop() { echo "map(select(.number < $1 or .number > $2))"; } # 番号の範囲を消す（削除・転送）
+lookup_setup() { # 起票より新しい Issue の件数（起票はその位置。0 から数える）
+  new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"
+  hook issue-create 1 sh "echo '[]' > list.json; jq '$(young 5000 "$1")' issues.json > x; cat x > issues.json"
+}
+on_page() { # ページ jq の式。作成者の一覧のそのページを初めて読む直前に 1 度だけ、Issue を変える（hook/lookup は毎回動く）
+  printf 'if [ ! -e on-page.%s ] && tail -n 1 calls | grep -qF -- " -F page=%s --jq "; then : > on-page.%s; bash %q edit %q; fi\n' \
+    "$1" "$1" "$1" "$ROOT/state.sh" "$2" >> "$STUB/hook/lookup"
+}
+shrunk() { printf '%s\n' "$LOG" | grep -c '作成者の一覧が読んでいる間に縮んだ'; }
+lookup_ok() { # ページの並び 縮みを捕まえた回数 待ち
+  one_create; eq "ページ" "$(pages)" "$1"; eq "縮みを捕まえた回数" "$(shrunk)" "$2"; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "$3"
+}
+# 縮む: 起票（100 件目）が、1 回目の範囲（1〜100 件目）へ移る。2 回目は 1 回目の最後（100 件目）から読むので、2 件減ると
+# 1 回目の最後が 2 回目に無い。観測し直して見つける（直さないと、見落として起票し直す）
+lookup_setup 100; on_page 2 "$(drop 5050 5051)"
+check "作成者の一覧が縮み、起票が 1 回目の範囲へ移る" 0 opened; lookup_ok "page=1 page=2 page=1 " 1 "5 10 "
+# 縮む: 2 回目と 3 回目の間に、重なり（2 件）を超えて 5 件減る（起票は 201 件目から 196 件目へ）
+lookup_setup 200; on_page 3 "$(drop 5100 5104)"
+check "作成者の一覧が縮み、起票が 2 回目の範囲へ移る" 0 opened; lookup_ok "page=1 page=2 page=3 page=1 page=2 " 1 "5 10 "
+# 縮む: 重なりの中で減っただけなら（2 回目と 3 回目の間に 1 件）、前の回の最後は次の回にあり、起票も次の回にある
+lookup_setup 200; on_page 3 "$(drop 5100 5100)"
+check "作成者の一覧が重なりの中で縮む" 0 opened; lookup_ok "page=1 page=2 page=3 " 0 "5 "
+# 増える: 先頭に 50 件増えても、前の回の最後は次の回の中で後ろへずれるだけ。読み直しも観測のやり直しもしない
+lookup_setup 250; on_page 2 "$(young 6000 50 7200)"
+check "作成者の一覧の先頭に増える" 0 opened; lookup_ok "page=1 page=2 page=3 page=4 " 0 "5 "
+lookup_setup 300; on_page 3 "$(young 6000 3 7200)"
+check "作成者の一覧の先頭に、2 回目と 3 回目の間に増える" 0 opened; lookup_ok "page=1 page=2 page=3 page=4 " 0 "5 "
+# 縮みと増えが同時: 3 件減って 1 件増える（差し引き 2 件減り、起票は 1 回目の範囲へ移る）
+lookup_setup 100; on_page 2 "$(drop 5050 5052) | $(young 6000 1 7200)"
+check "作成者の一覧が縮みと増えで差し引き縮む" 0 opened; lookup_ok "page=1 page=2 page=1 " 1 "5 10 "
+# 縮みと増えが同時: 1 回目の範囲で 2 件減って 2 件増える（差し引き 0）、2 件減って 5 件増える（差し引き 3 件増える）
+lookup_setup 250; on_page 2 "$(drop 5240 5241) | $(young 6000 2 7200)"
+check "作成者の一覧が縮みと増えで差し引き 0" 0 opened; lookup_ok "page=1 page=2 page=3 " 0 "5 "
+lookup_setup 250; on_page 2 "$(drop 5240 5241) | $(young 6000 5 7200)"
+check "作成者の一覧が縮みと増えで差し引き増える" 0 opened; lookup_ok "page=1 page=2 page=3 " 0 "5 "
+# 縮んだのを捕まえ続けたら、起票し直さずに失敗する（起票は 601 件目。観測のたびに、2 回目の前に 1 回目の範囲で 2 件減る。
+# 断られた後の観測・待った後の 2 回・待ちを使い切った後の観測の 4 回）
+lookup_setup 600
+for k in 1 2 3 4; do
+  printf 'if [ ! -e on-call.%s ] && [ "$(grep -cxF lookup ops)" = %s ]; then : > on-call.%s; bash %q edit %q; fi\n' \
+    "$k" "$((2 * k))" "$k" "$ROOT/state.sh" "$(drop $((5500 + 2 * k)) $((5501 + 2 * k)))" >> "$STUB/hook/lookup"
+done
+check "作成者の一覧が縮み続ければ、起票し直さずに失敗" 1 ""; one_create; eq "縮みを捕まえた回数" "$(shrunk)" 4
+eq "観測ごとに 2 回だけ読む" "$(pages)" "page=1 page=2 page=1 page=2 page=1 page=2 page=1 page=2 "
+# 1 回の観測で読むのは先頭から 910 件まで（10 回目は 1 ページ 91 件の 10 ページ目で、820〜910 件目）
+lookup_setup 909
+check "作成者の一覧の 910 件目の起票を見つける" 0 opened; one_create; eq "10 回目で見つける" "$(pages | tr ' ' '\n' | grep -c .)" 10
+lookup_setup 910
+check "作成者の一覧の 911 件目の起票には届かない" 1 ""; one_create; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '10 ページ読んでも')" 4
 
 # --- gh api の呼び出しの表: 一覧を読むものは、ページを指定して読み切るまで追うものだけ（--paginate は使わない。回数を数えるため）
 CASE="gh api の呼び出し"; LOG=""; RC=-

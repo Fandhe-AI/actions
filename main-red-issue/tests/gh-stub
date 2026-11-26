@@ -351,8 +351,9 @@ case "${method} ${path}" in
     ;;
   "GET repos/o/r/issues")
     if [ -n "${creator}" ] && [ -z "${labels}" ]; then
-      [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] &&
-        [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
+      # 1 ページの件数は 1〜100（実物と同じく、page ページ目は先頭から (page - 1) × per_page 件の後ろ）
+      [ "${creator}/${state}/${sort}/${direction}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/0/" ] &&
+        [[ "${page}" =~ ^[1-9][0-9]*$ ]] && [[ "${per_page}" =~ ^([1-9][0-9]?|100)$ ]] || unexpected "creator の一覧"
       need_include 0
       before lookup
       # 並行のテストで、起動ごとに、探索（1 ページ目の読み）のたびに作成者の一覧が遅れていたかを順に残す。遅れの最中の
@@ -361,8 +362,8 @@ case "${method} ${path}" in
         if [ -e "${STUB}/creator.json" ]; then echo lagged; else echo live; fi >> "${STUB}/lookup-seq.${INST}"
       fi
       # 作成時刻の無い Issue は古いものとする。新しい順（同じ時刻なら番号の大きい順）の page ページ目
-      jq -r --argjson p "${page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
-        | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
+      jq -r --argjson p "${page}" --argjson n "${per_page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
+        | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * \$n:\$p * \$n] | ${jq_expr}" "$(source_of creator.json)"
       exit
     fi
     [ "${state}/${labels}/${creator}/${per_page}/${paginate}" = "open/main-red:${WORKFLOW_ID}/github-actions[bot]/100/0" ] &&

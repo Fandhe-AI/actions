@@ -95,6 +95,8 @@ LABEL_PATH="repos/${GH_REPO}/labels/main-red%3A${WORKFLOW_ID}"
 LOOKUP_SINCE=$(($(date -u +%s) - 600))
 is_number "${LOOKUP_SINCE}" || die "時刻を読めない"
 export LOOKUP_SINCE
+# 作成者の一覧を 1 回の観測で読む回数。k 回目は 1 ページ (101 - k) 件の k ページ目を読み、前の回と k 件ずつ重ねる
+# （lookup_created。10 回で先頭から 910 件まで）
 LOOKUP_PAGES=10
 # 1 回の起動で使う REST API の呼び出しの予算（GITHUB_TOKEN の上限は repo あたり毎時 1,000 回で、並行した通知と分け合う）。
 # 呼び出しの前に数え、超えるなら呼ばずに失敗する。書き込みは、それを確かめる分まで残っているときだけ行う
@@ -310,8 +312,10 @@ INSPECT_JQ="${COMMON_JQ} [(if (.number | tostring) != env.ISSUE or .state != \"o
   elif labeled then kind
   elif by_this_run then \"unlabeled\" else \"other\" end),
   (if (.number | tostring) == env.ISSUE and created_labeled then \"created-labeled\" else \"-\" end), marks] | @tsv"
-# 作成者の一覧の 1 ページから、件数・最も古い作成時刻・この起動の起票（番号/ラベルの有無）を読む
+# 作成者の一覧の 1 ページから、件数・最も古い作成時刻・全件の番号（一覧の順にカンマで並べる。無ければ -。タブが続くと
+# read が詰めるので空にしない）・この起動の起票（番号/ラベルの有無）を読む
 LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0),
+  (map(.number | tostring) | if . == [] then \"-\" else join(\",\") end),
   ([.[] | select(mine and by_this_run)] | min_by(.number)
     | if . == null then \"\" else \"\\(.number)/\" + (if labeled then \"labeled\" else \"unlabeled\" end) end)] | @tsv"
 
@@ -393,17 +397,28 @@ page_sightings() { # ページの応答
   fi
 }
 
-# この起動の起票を作成者の一覧から探す。新しい順にページを追い、見つかるか、LOOKUP_SINCE より前に作られた Issue か一覧の
-# 終わりに届くまで読む（LOOKUP_PAGES ページまで。読み切れなければ確かめられないので 1）。見つからないことは、起票されて
-# いない証拠にはしない（まだ現れていないだけかもしれない）
+# この起動の起票を作成者の一覧から探す。新しい順に読み、見つかるか、LOOKUP_SINCE より前に作られた Issue か一覧の終わりに
+# 届くまで読む（LOOKUP_PAGES 回・910 件まで。読み切れなければ確かめられないので 1）。見つからないことは、起票されて
+# いない証拠にはしない（まだ現れていないだけかもしれない）。
+# 一覧はページ番号で読むので、読んでいる間に前の Issue が削除・転送で減ると、この起動の起票が読み終えた範囲へ移って
+# 見落とす。一覧には同じ bot の別の workflow の Issue も入り、先頭に増えることが多いので、読み直して比べると増えるたびに
+# 確かめられなくなる。そこで、k 回目は 1 ページ (101 - k) 件の k ページ目（先頭から (k - 1)(101 - k) 件目の後ろ）を
+# 読み、k 回目と k + 1 回目を k 件重ねる。前の回の最後の Issue が次の回にあれば、その間に一覧がどう変わっても、起票は
+# その Issue より後ろ（次の回か、まだ読んでいない側）にある。先頭に増えると、その Issue は重なりの中で後ろへずれるだけ
+# なので、読み直さずに続ける。次の回に無ければ（前へずれた＝縮んだか、その Issue が消えた。重なりを超えて増えた場合を
+# 含む）確かめられないので 1（観測し直す）。見つけたときは確かな証拠なので、つながりを確かめずに使う。終わりの条件
+# （件数が 1 ページに満たない・古い Issue に届いた）は、つながりを確かめた後にだけ使う（縮んで短くなったページで
+# 「まだ無い」としない）
 lookup_created() {
-  local page length oldest found number
+  local page per_page length oldest numbers found number last=""
   for ((page = 1; page <= LOOKUP_PAGES; page++)); do
+    per_page=$((101 - page))
     spend 1
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
-      -F per_page=100 -F "page=${page}" --jq "${LOOKUP_JQ}" || return 1
-    IFS=$'\t' read -r length oldest found <<< "${OUT}"
-    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${oldest}" =~ ^(0|[1-9][0-9]{0,14})$ ]]; then
+      -F "per_page=${per_page}" -F "page=${page}" --jq "${LOOKUP_JQ}" || return 1
+    IFS=$'\t' read -r length oldest numbers found <<< "${OUT}"
+    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${oldest}" =~ ^(0|[1-9][0-9]{0,14})$ ]] ||
+      ! [[ "${numbers}" =~ ^(-|[1-9][0-9]{0,14}(,[1-9][0-9]{0,14})*)$ ]]; then
       echo "main-red-issue: 作成者の一覧を読めない"
       return 1
     fi
@@ -418,10 +433,17 @@ lookup_created() {
       if [ "${found#*/}" = labeled ]; then saw_label "${number}"; saw_mine_label "${number}"; fi
       return 0
     fi
-    if [ "${length}" -lt 100 ] || [ "${oldest}" -lt "${LOOKUP_SINCE}" ]; then
+    numbers=" ${numbers//,/ }"
+    [ "${numbers}" != " -" ] || numbers=""
+    if [ -n "${last}" ] && ! has "${numbers}" "${last}"; then
+      echo "main-red-issue: 作成者の一覧が読んでいる間に縮んだ（続きを確かめられないので観測し直す）"
+      return 1
+    fi
+    if [ "${length}" -lt "${per_page}" ] || [ "${oldest}" -lt "${LOOKUP_SINCE}" ]; then
       echo "main-red-issue: 作成者の一覧に、この起動の起票がまだ無い"
       return 0
     fi
+    last=${numbers##* }
   done
   echo "main-red-issue: 作成者の一覧を ${LOOKUP_PAGES} ページ読んでも、この起動の前に作られた Issue に届かない"
   return 1

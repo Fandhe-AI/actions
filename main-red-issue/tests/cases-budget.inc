@@ -97,8 +97,8 @@ fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、�
 }
 setup_label() { new completed failure; }
 setup_create() { new completed failure; labeled; }
-setup_create_lost() { # 応答を失った起票が、作成者の一覧の 10 ページ目にある
-  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh "$(fillers 950 5000)"
+setup_create_lost() { # 応答を失った起票が、作成者の一覧の 10 回目（1 ページ 91 件の 10 ページ目。820〜910 件目）にある
+  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh "$(fillers 850 5000)"
 }
 setup_update() { new completed failure; labeled; issue 1 "$unv"; }
 setup_close() { new completed success; issue 1; }
