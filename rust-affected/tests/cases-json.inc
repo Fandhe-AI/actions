@@ -518,6 +518,9 @@ for line in 'dispatch2 = { version = "1" }' '# patch the crate' 'description = "
   '[workspace.metadata]' $'x = {\n  patch = 1,\n}' $'[target."cfg(a = \\"b\\")".dependencies]\nx = 1' $'x = 1979-05-27T07:32:00Z\ny = -1.5e3\nz = true'; do
   override_case "Cargo.toml: 差し替えでない $(printf %q "$line")" scoped Cargo.toml "$line"
 done
+# 複数行の文字列の閉じる引用符の直前に、中身の引用符が続く
+override_case "Cargo.toml: 差し替えでない 複数行の文字列の末尾の引用符（基本）" scoped Cargo.toml $'x = """a"""""\n[patch2]'
+override_case "Cargo.toml: 差し替えでない 複数行の文字列の末尾の引用符（リテラル）" scoped Cargo.toml $'x = \'\'\'a\'\'\'\'\'\n[workspace]'
 for f in .cargo/config.toml .cargo/config a/.cargo/config.toml .CARGO/Config.toml docs/y/.Cargo/CONFIG docs/x/.cargo/config.toml; do
   override_case "設定 $f" dependency-override "$f" 'paths = ["../x"]'
 done
@@ -591,6 +594,10 @@ json_repo a:a: 'b:b:n>a' z:z:
 mkdir -p "$CARGO_HOME" && printf '[build]\nrustc-wrapper = "%s/a/w.sh"\n' "$R" > "$CARGO_HOME/config.toml"
 changed a/w.sh; full "設定の参照先: CARGO_HOME の設定がリポジトリの中を指す" config-reference-changed
 mv "$CARGO_HOME/config.toml" "$CARGO_HOME/config.toml.ref"; scoped "設定の参照先: CARGO_HOME の設定を外した対照" "-p a -p b" 2/3
+# CARGO_HOME の設定の相対パスは CARGO_HOME の親が基準
+printf '[build]\nrustc-wrapper = "%s/a/w.sh"\n' "${R##*/}" > "$CARGO_HOME/config.toml"
+full "設定の参照先: CARGO_HOME の設定の相対パス" config-reference-changed
+mv "$CARGO_HOME/config.toml" "$CARGO_HOME/config.toml.rel"
 
 # --- 想定外の JSON
 bad_json() { # 名前 jq の式
