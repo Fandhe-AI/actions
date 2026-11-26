@@ -402,10 +402,15 @@ changed z/x; full "どの member にも属さない symlink の中身が長す�
 # ASCII の外の大文字小文字の畳み込み（ケルビン記号 U+212A は k と同じ名前になる FS がある）。変更パスは ASCII に
 # 限る（それ以外は unsafe-path）ので、ASCII の外の綴りが現れるのは symlink の中身だけ
 KELVIN=$(printf '\342\204\252')
+: > "$ROOT/fold-probe-k" || exit 2
+FOLDS_KELVIN=0
+[ ! -e "$ROOT/fold-probe-${KELVIN}" ] || FOLDS_KELVIN=1
 json_repo a:a: b:b: z:z:
 mkdir -p a/src b && echo x > b/k.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
 BLOB=$(printf 'x2\n' | git hash-object -w --stdin) && git update-index --add --cacheinfo "100644,$BLOB,b/${KELVIN}.json" || exit 2
-changed "b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス" unsafe-path
+changed "b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス（一覧）" unsafe-path
+# skip-globs で除外された変更（全差分にだけあるもの）も ASCII に限る。一覧は ASCII
+changed b/src/lib.rs; SKIPPED="b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス（全差分にだけある）" unsafe-path; SKIPPED=""
 if [ -e "$R/b/${KELVIN}.json" ]; then
   # 大文字小文字を ASCII の外まで畳む FS（APFS など）でだけ、ケルビン記号の綴りのリンクから ASCII のファイルを開ける
   json_repo a:a: b:b: z:z:
@@ -430,6 +435,43 @@ if [ -e "$R/b/dk/x" ]; then
   changed z/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下に別のリンク）" unowned-link
 else
   echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
+fi
+# ASCII の外の名前のファイルを指すリンクは、全差分のうち同じファイル（-ef）のどれかが一覧にあれば c。git の checkout は
+# ハードリンクを作らないが、作業ツリーで後から作られたもの（追跡していない別名を含む）も同じファイルとして扱う
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b && echo x > b/k.json && ln b/k.json b/a.json && ln b/k.json "b/d${KELVIN}x.json" &&
+  ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json b/a.json fixtures || exit 2
+changed b/k.json; SKIPPED=b/a.json; full "ASCII の外の名前のファイルを指すリンク（同じファイルの片方だけ一覧）" unowned-link; SKIPPED=""
+changed z/x; SKIPPED=b/a.json; scoped "ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" "-p z" 1/3; SKIPPED=""
+# ASCII の名前のファイルを指すリンクでも、指す先がハードリンクなら、同じファイルの別の名前の変更を見る
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
+changed b/a.json; full "ハードリンクのファイルを指すリンク（別の名前の変更）" unowned-link
+changed b/a.json; SKIPPED=b/k.json; full "ハードリンクのファイルを指すリンク（指す名前は skip・別の名前は一覧）" unowned-link; SKIPPED=""
+changed z/x; SKIPPED=b/a.json; scoped "ハードリンクのファイルを指すリンク（別の名前が skip だけ）" "-p z" 1/3; SKIPPED=""
+changed z/x; scoped "ハードリンクのファイルを指すリンク（変わらない）" "-p z" 1/3
+# git の checkout はハードリンクを作らない（同じ中身の 2 つのファイルも別のファイルになる）
+json_repo b:b: z:z:
+{ echo same > b/one.json && echo same > b/two.json && git add -A && git commit -qm two && git clone -q . "$R.clone"; } > /dev/null 2>&1 ||
+  exit 2
+if [ -f "$R.clone/b/one.json" ] && [ ! "$R.clone/b/one.json" -ef "$R.clone/b/two.json" ]; then ok; else ng "checkout が同じ中身のファイルをハードリンクにした"; fi
+# 大文字小文字を区別する FS では、畳むと同じ名前の別のリンクが経路にあれば、自分自身として除かない
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s nowhere fixtures/link && git add -A || exit 2
+if [ ! -e fixtures/Link ] && [ ! -L fixtures/Link ]; then
+  ln -s link/x fixtures/Link && git add -A || exit 2
+  changed z/x; full "経路に、畳むと自分と同じ名前の別の指す先の無いリンク" unowned-link
+else
+  echo "飛ばす（大文字小文字を区別しない FS）: 経路に、畳むと自分と同じ名前の別の指す先の無いリンク" >&2
+fi
+# パスの空白（dir_contains の引数）
+if [ "${FOLDS_KELVIN}" = 1 ]; then
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures "b/d${KELVIN} x" && echo x > "b/d${KELVIN} x/f" && ln -s "../b/d${KELVIN} x" fixtures/dir && git add -A || exit 2
+  changed "b/dk x/y z"; full "ASCII の外の名前のディレクトリを指すリンク（空白を含む畳むと同じ綴りの配下の変更）" unowned-link
+  changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（空白を含む・配下が変わらない）" "-p z" 1/3
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: 空白を含む ASCII の外の名前のディレクトリ" >&2
 fi
 # 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
 json_repo a:a: b:b: z:z:

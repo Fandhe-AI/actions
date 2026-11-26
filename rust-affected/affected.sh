@@ -591,23 +591,51 @@ dir_contains() {
 # 開ける）。変更パスは ASCII に限る（それ以外は unsafe-path）ので、そうした行き先が現れるのは symlink の中身だけ。
 # ファイルを指すものは全差分とファイルの同一性（-ef）で引き直す。ディレクトリを指すものは、一覧のパスと判定中の
 # リンク以外の symlink の祖先のディレクトリを同一性で比べ、配下にあれば ?（c）、無ければ -（s）にする。指す先の
-# 無いものは解けないとする
+# 無いものは解けないとする。
+# git の checkout はハードリンクを作らないが、作業ツリーで後から作られると、別の名前（綴りが畳んでも違う）の追跡して
+# いるファイルが同じファイルになる。ファイルを指すもののうち、リンク数が 2 以上のもの（find -links +1 を 1 回で
+# まとめて調べる）も同一性で引き直す
+# 全差分のうち、ファイル $1 と同じファイルを fpath に入れる。一覧にあるものを優先し、無ければ全差分だけのもの、
+# どれも無ければ -
+same_file_in_diff() {
+  local path
+  fpath="-"
+  for path in ${all_paths[@]+"${all_paths[@]}"}; do
+    [ "$1" -ef "${root}/${path}" ] || continue
+    fpath=/${path}
+    ! grep -qxF -- "${path}" "${work_dir}/code.sorted" || return 0
+  done
+}
+: > "${work_dir}/file-targets" || finish internal-error
+i=0
+while [ "${i}" -lt "${#link_entries[@]}" ]; do
+  if [ "${link_kinds[i]}" = file ]; then
+    if resolve_file "${root}/${link_names[i]}"; then link_targets[i]=${fpath:--}; else link_targets[i]="?"; fi
+    case "${link_targets[i]}" in
+      /*) printf '%s\0' "${root}${link_targets[i]}" >> "${work_dir}/file-targets" || finish internal-error ;;
+    esac
+  fi
+  i=$((i + 1))
+done
+: > "${work_dir}/multi-links" || finish internal-error
+if [ -s "${work_dir}/file-targets" ]; then
+  xargs -0 sh -c 'exec find "$@" -prune -links +1 -print' sh < "${work_dir}/file-targets" \
+    > "${work_dir}/multi-links" 2> /dev/null || finish internal-error
+fi
 exec 6> "${work_dir}/link-targets" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
   target=${link_targets[i]}
   if [ "${link_kinds[i]}" = file ]; then
-    if resolve_file "${root}/${link_names[i]}"; then target=${fpath:--}; else target="?"; fi
-    if [[ "${target}" == *[^\ -~]* ]]; then
-      file=${root}${target}
-      target="-"
-      for path in ${all_paths[@]+"${all_paths[@]}"}; do
-        [ "${file}" -ef "${root}/${path}" ] || continue
-        # 全差分は ASCII なので、同じファイルの別の綴りが 2 つあっても awk で畳むと同じになる
-        target=/${path}
-        break
-      done
-    fi
+    case "${target}" in
+      /*)
+        if [[ "${target}" == *[^\ -~]* ]] ||
+          { [ -s "${work_dir}/multi-links" ] && grep -qxF -- "${root}${target}" "${work_dir}/multi-links"; }; then
+          same_file_in_diff "${root}${target}"
+          target=${fpath}
+        fi
+        ;;
+    esac
   elif [[ "${target}" == *[^\ -~]* ]] && [ "${link_kinds[i]}" = dir ]; then
     dir=${root}${target}
     target="-"
@@ -656,13 +684,14 @@ awk -F '\t' '
     acc = ""
     for (k = 1; k <= n; k++) {
       acc = acc "/" parts[k]
-      if ((acc in set) && acc != own) return 1
+      # 畳んだ名前が自分と同じでも、同じ名前のリンクがほかにもあれば（大文字小文字を区別する FS の別のリンク）数える
+      if ((acc in set) && (acc != own || set[acc] > 1)) return 1
     }
     return 0
   }
   FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; ncode++; next }
   FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; next }
-  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)] = 1; nlink++; next }
+  FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)]++; nlink++; next }
   {
     kind = $1; t = $2; lt = tolower(t); own = "/" tolower($3)
     if (kind == "file") {
