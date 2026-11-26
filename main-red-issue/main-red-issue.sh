@@ -350,7 +350,7 @@ lookup_created() {
 # 無いもの（ただし単体取得で管理対象でないと確かめ、一覧にも無いままの番号は取得しない）
 observe() {
   local number kind marks entry
-  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE="" FRESH="" FETCHES=0 LIST_PAGES=0
+  OWN="" KINDS="" MARKS="" KEEP="" KEEP_KIND="" KEEP_BY="" ORPHAN="" LABEL_STATE="" FRESH="" LIST_PAGES=0
   resolve_latest || return 1
   # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
   if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then return 0; fi
@@ -447,7 +447,6 @@ known_kind() {
 fetch_kind() { # 番号
   export ISSUE=$1
   spend 1
-  FETCHES=$((FETCHES + 1))
   if gh_status "repos/${GH_REPO}/issues/$1" --jq "${INSPECT_JQ}"; then
     IFS=$'\t' read -r FOUND FOUND_BY <<< "${OUT}"
   elif [ "${STATUS}" = "HTTP 410" ]; then
@@ -730,24 +729,30 @@ act() {
 }
 
 # 書き込みの前に確保する API の呼び出しの数を NEED に入れる。書いた後に、予算の都合で確かめられなくなることが無いように、
-# その書き込みの後に要りうる最大の回数を取る。直前の観測の回数（一覧のページ P・単体取得 F）と、残りの待ちの数 R から、
+# その書き込みの後に要りうる最大の回数を取る。直前の観測の一覧のページ P と、単体取得しうる番号の数 F と、残りの待ちの
+# 数 R から、
 #   直前の確認 K = run 3 + タグ 1 + 一覧 (P + 1) + ラベルか Issue 2
-#   観測 1 回 O = run 3 + タグ 1 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 (F + 1。書き込みの対象)
-#     + ラベル 1 + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
+#   観測 1 回 O = run 3 + タグ 1 + 一覧 P（起票は、起票した 1 件でページが増えうるので P + 1）+ 単体取得 F + ラベル 1
+#     + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
+#   F = この起動で見た・起票した番号（SEEN ∪ CREATED）のうち DONE でないものの数（起票は起票する 1 件を足す）。observe は
+#     これらを、一覧から消えていれば（人が close したものなど）すべて単体取得する。書き込みの対象もこの中にある
 #   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
-# として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（一覧が 1 ページ・
-# 単体取得が 1 件増え、作成者の一覧は読まない）で (K + 1) + 1 + N × (O - 作成者の一覧 + 1) だけ足す
+# として K + 1 + N × O。起票はさらに、ラベルが付かなかったときの close とその確認を、起票の後の値（一覧が 1 ページ増え、
+# 起票した番号は F に入っていて、作成者の一覧は読まない）で (K + 1) + 1 + N × (O - 作成者の一覧) だけ足す
 reserve() {
-  local check observe lookup=0 grow=0 rounds=2 delay
+  local check observe lookup=0 grow=0 rounds=2 delay number known=0
   for delay in ${waits}; do rounds=$((rounds + 1)); done
+  for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
+    has "${DONE}" "${number}" || known=$((known + 1))
+  done
   case "${ACTION}/${CREATE}" in
     create/* | */refused) lookup=${LOOKUP_PAGES} ;;
   esac
   [ "${ACTION}" != create ] || grow=1
   check=$((3 + 1 + LIST_PAGES + 1 + 2))
-  observe=$((3 + 1 + LIST_PAGES + grow + FETCHES + 1 + 1))
+  observe=$((3 + 1 + LIST_PAGES + grow + known + grow + 1))
   NEED=$((check + 1 + rounds * (observe + lookup)))
-  if [ "${ACTION}" = create ]; then NEED=$((NEED + check + 1 + 1 + rounds * (observe + 1))); fi
+  if [ "${ACTION}" = create ]; then NEED=$((NEED + check + 1 + 1 + rounds * observe)); fi
 }
 
 # 終わるのは、観測した状態が目標を満たしたとき（done）と、失敗したときだけ。書き込みは MAX_WRITES 回まで、

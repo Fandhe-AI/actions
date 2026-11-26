@@ -79,15 +79,15 @@ check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-u
 # --- 予算の境界: 書き込みの種類ごとに、書き込みの直前のログ（使った回数 U と確保する回数 m）の m が README の式どおりで、
 # 予算 U + m ちょうどなら書き込み、その後は反映が遅れて待ちを使い切っても予算で止まらず（確かめる観測を最後まで行う）、
 # U + m - 1 なら書き込む前に失敗する
-# 式（直前の観測の一覧 P ページ・単体取得 F 件、残りの待ち R = 3）: K = 3 + 1 + (P + 1) + 2、O = 3 + 1 + P + (F + 1) + 1
-# （起票は P + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に作成者の一覧 10 を足し、後始末の
-# (K + 1) + 1 + N × (O + 1) を足す
+# 式（直前の観測の一覧 P ページ、単体取得しうる番号〔見た・起票した番号のうち DONE でないもの〕F 件、残りの待ち R = 3）:
+# K = 3 + 1 + (P + 1) + 2、O = 3 + 1 + P + F + 1（起票は P + 1 と F + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、
+# 起票は O に作成者の一覧 10 を足し、後始末の (K + 1) + 1 + N × O を足す
 mkdir -p "$ROOT/boundary" || exit 2
 FULL=$SUT
 need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]
-  local k=$((3 + 1 + $1 + 1 + 2)) o=$((3 + 1 + $1 + $3 + $2 + 1 + 1)) l=0 n=${5:-5}
+  local k=$((3 + 1 + $1 + 1 + 2)) o=$((3 + 1 + $1 + $3 + $2 + $3 + 1)) l=0 n=${5:-5}
   [ "$3$4" = 00 ] || l=10
-  if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k + 1 + 1 + n * (o + 1))); else echo $((k + 1 + n * (o + l))); fi
+  if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k + 1 + 1 + n * o)); else echo $((k + 1 + n * (o + l))); fi
 }
 fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、同じ bot の閉じた Issue（作成者の一覧のページを増やす）
   echo "jq '. + [range($2; $2 + $1) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now + 3600 | todate)}]' issues.json > x; cat x > issues.json"
@@ -147,7 +147,7 @@ boundary "起票" setup_create lag_create "issue-create" "$(need_of 1 0 1 0)"
 boundary "応答を失った起票（作成者の一覧 10 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1 0)" 10
 boundary "更新" setup_update lag_update "issue-update" "$(need_of 1 1 0 0)"
 boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0 0)"
-boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 1 0 0)"
+boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 2 0 0)"
 # 起票の確保量には、応答が失われたときの作成者の一覧と、ラベルが付かなかったときの close とその確認が入っている
 # （起票の確保量ちょうどで、作成者の一覧を 10 ページ読み、後始末の close を確かめるまで行う）
 cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数
@@ -177,3 +177,21 @@ SUT=$FULL; refused_then_update; run_sut
 eq "書き込み" "$(writes)" "issue-create issue-update"
 read -r u m <<< "$(reserve_line 2)"
 eq "確保量が式どおり（作成者の一覧を観測ごとに足す。断られた後に待ちを 1 回使い、N = 4）" "$m" "$(need_of 1 1 0 1 4)"
+
+# 書いた後に人が多数の Issue を close すると、次の観測は一覧から消えた番号をすべて単体取得する。確保量はこの起動で見た
+# 番号（DONE でないもの）をすべて数えるので、確保量ちょうどの予算で止まらず、1 足りなければ書き込まない
+human_closes_rest() { # 緑で 40 件。最初の close の直前に、人が残りの 39 件を close する
+  new completed success; managed_issues 1 40
+  hook issue-close 1 sh 'jq "map(if .number != 1 then .state = \"closed\" else . end)" issues.json > x; cat x > issues.json'
+}
+CASE="予算の境界: 書いた後に人が多数を close"
+SUT=$FULL; human_closes_rest; run_sut
+read -r u m <<< "$(reserve_line 1)"
+eq "確保量が式どおり（見た 40 件を数える）" "$m" "$(need_of 1 40 0 0)"
+b=$((u + m))
+at_budget "$b" human_closes_rest
+eq "予算 $b（ちょうど）で書き込み、消えた番号を取り直して終わる" "$RC/$(writes)/$(open_numbers)" "0/issue-close/"
+eq "予算 $b で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
+eq "消えた番号を単体取得した" "$([ "$(op_count issue-get)" -ge 40 ] && echo yes)" yes
+at_budget $((b - 1)) human_closes_rest
+eq "予算 $((b - 1)) では書き込まない" "$(writes)" ""
