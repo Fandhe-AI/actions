@@ -465,19 +465,38 @@ broken_path() { # 失敗させる道具
 broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
 broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
 broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
-# リンク数を調べる find の出力が、渡したパスのどれとも完全に一致しない行を含むなら（終了コードが 0 でも）internal-error
-odd_find() { # 出力に通す sed の式（' を含まない）
-  local d=$ROOT/oddfind-$n real
-  real=$(PATH=$REAL_PATH command -v find) || exit 2
-  mkdir -p "$d" && printf '#!/bin/sh\n"%s" "$@" | sed '\''%s'\''\n' "$real" "$1" > "$d/find" && chmod +x "$d/find" || exit 2
-  TEST_PATH=$d:$FAKE:$REAL_PATH
+# 実物の道具の出力を sed で変える偽の道具を WRAP_DIR に作る。実物の出力を一時ファイルに受けてから変えるので、実物と sed の
+# どちらかが失敗すると印 $RA_WRAP_MARK.fail を残して非ゼロで終わり、出力が変わったときだけ印 $RA_WRAP_MARK.ok を残す
+WRAP_N=0
+wrap_tool() { # 道具 sed の式 [実物をそのまま呼ぶ条件の sh の式]
+  WRAP_N=$((WRAP_N + 1)) WRAP_DIR=$ROOT/wrap-$WRAP_N
+  mkdir -p "$WRAP_DIR" && printf '%s\n' "$2" > "$WRAP_DIR/expr.sed" && {
+    printf '#!/bin/sh\nreal='\''%s'\''\nexpr='\''%s'\''\nif %s; then exec "$real" "$@"; fi\n' \
+      "$(PATH=$REAL_PATH command -v "$1")" "$WRAP_DIR/expr.sed" "${3:-false}"
+    cat << 'EOF'
+m=${RA_WRAP_MARK:?} out=$RA_WRAP_MARK.out.$$
+"$real" "$@" > "$out" && sed -f "$expr" "$out" > "$out.new" || { : > "$m.fail"; exit 97; }
+cmp -s "$out" "$out.new" || : > "$m.ok"
+cat "$out.new"
+EOF
+  } > "$WRAP_DIR/$1" && chmod +x "$WRAP_DIR/$1" || exit 2
 }
-odd_find 's/x/x/'; changed z/x; scoped "ハードリンクのファイルを指すリンク（find を通しただけ）" "-p z" 1/3
-odd_find 'p'; changed z/x; scoped "ハードリンクのファイルを指すリンク（find が同じ行を重ねて出す）" "-p z" 1/3
-odd_find 's/.*/"&"/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が名前を引用する）" internal-error
-odd_find 'y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が名前を大文字にする）" internal-error
+# 偽の道具を通す検査。検査ごとに印の場所を決めて走らせ、検査対象の結果とは別に、変換が行われ（ok の印がある）、実物と
+# sed のどちらも失敗していない（fail の印が無い）ことを 1 件として確かめる
+wrapped() { # 検査の関数 名前 その他の引数…
+  WRAP_N=$((WRAP_N + 1))
+  export RA_WRAP_MARK=$ROOT/wrap-mark-$WRAP_N
+  "$@"
+  if [ -e "$RA_WRAP_MARK.ok" ] && [ ! -e "$RA_WRAP_MARK.fail" ]; then ok; else ng "$2: 偽の道具の変換が行われていないか、実物か sed が失敗した"; fi
+  unset RA_WRAP_MARK
+}
+# リンク数を調べる find の出力が、渡したパスのどれとも完全に一致しない行を含むなら（終了コードが 0 でも）internal-error
+odd_find() { wrap_tool find "$1" && TEST_PATH=$WRAP_DIR:$FAKE:$REAL_PATH; } # 出力に通す sed の式
+odd_find 'p'; changed z/x; wrapped scoped "ハードリンクのファイルを指すリンク（find が同じ行を重ねて出す）" "-p z" 1/3
+odd_find 's/.*/"&"/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が名前を引用する）" internal-error
+odd_find 'y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が名前を大文字にする）" internal-error
 odd_find '$s/$/\
-\/nowhere\/extra/'; changed z/x; full "ハードリンクのファイルを指すリンク（find が渡していないパスを出す）" internal-error
+\/nowhere\/extra/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が渡していないパスを出す）" internal-error
 TEST_PATH=$FAKE:$REAL_PATH
 # 行き先の inode を 1 件ずつ求める ls（絶対パスで呼ぶ）だけが失敗するか、想定外の出力なら、解けないとして c
 odd_ls() { # 絶対パスで呼ばれたときの sh の本文
@@ -490,20 +509,14 @@ odd_ls 'exit 2'; changed z/x; full "ハードリンクのファイルを指す�
 odd_ls 'echo "x y"; exit 0'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls の想定外の出力）" unowned-link
 # まとめて求める ls（相対パスで呼ぶ）の出力が、渡したパスと対応しない（件数が違う・番号と名前の形でない）なら、
 # 終了コードが 0 でも照合を省かず internal-error
-odd_bulk_ls() { # 出力に通す sed の式
-  local d=$ROOT/oddbulk-$n real
-  real=$(PATH=$REAL_PATH command -v ls) || exit 2
-  mkdir -p "$d" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\n"%s" "$@" | sed '\''%s'\''\n' "$real" "$real" "$1" > "$d/ls" &&
-    chmod +x "$d/ls" || exit 2
-  TEST_PATH=$d:$FAKE:$REAL_PATH
-}
-odd_bulk_ls 's/x/x/'; changed z/x; scoped "ハードリンクのファイルを指すリンク（まとめて求める ls を通しただけ）" "-p z" 1/3
-odd_bulk_ls '$d'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が足りない）" internal-error
-odd_bulk_ls '$p'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が多い）" internal-error
-odd_bulk_ls '1s/^ *[0-9]*/?/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号が無い）" internal-error
-odd_bulk_ls '1s/^\( *[0-9]*\)/\1x/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の後が空白でない）" internal-error
-odd_bulk_ls '1s/^\( *[0-9]*\) .*/\1/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が無い）" internal-error
-odd_bulk_ls '1s/^\( *[0-9]* \)/\1x/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が渡したパスと違う）" internal-error
+odd_bulk_ls() { wrap_tool ls "$1" 'case "$3" in /*) true ;; *) false ;; esac' && TEST_PATH=$WRAP_DIR:$FAKE:$REAL_PATH; } # sed の式
+odd_bulk_ls 's/^/  /'; changed z/x; wrapped scoped "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の前の空白が多い）" "-p z" 1/3
+odd_bulk_ls '$d'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が足りない）" internal-error
+odd_bulk_ls '$p'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が多い）" internal-error
+odd_bulk_ls '1s/^ *[0-9]*/?/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号が無い）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\)/\1x/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の後が空白でない）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\) .*/\1/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が無い）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]* \)/\1x/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が渡したパスと違う）" internal-error
 # -f を無視して名前の順（C の順）に並べ替える ls でも、渡す前に揃えてあるので対応は崩れない
 SLS=$ROOT/sortls-$n
 mkdir -p "$SLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1L -- "$@"\n' \
@@ -534,13 +547,16 @@ TEST_PATH=$FAKE:$REAL_PATH
 # 呼び出し元が GNU ls の QUOTING_STYLE で名前を引用させていても、literal で上書きするので判定は変わらない。
 # 上書きしても引用する ls なら、名前が渡したパスと一致しないので internal-error（全体実行）に倒す。
 # 引用されて形の変わる名前（空白を含む）の別名と、追跡していない symlink を通した配下の変更で確かめる
+# Q_WRAP が空でなければ偽の道具（wrap_tool）を通す検査として、変換が行われたことも確かめる
+Q_WRAP=""
 q_expect() { # 名前 期待（scoped か理由） [scope 件数]。Q_FORCE が空でなければ、期待によらず Q_FORCE の理由で全体実行
+  local w=${Q_WRAP:+wrapped}
   if [ -n "$Q_FORCE" ]; then
-    full "$1" "$Q_FORCE"
+    ${w:+"$w"} full "$1" "$Q_FORCE"
   elif [ "$2" = scoped ]; then
-    scoped "$1" "$3" "$4"
+    ${w:+"$w"} scoped "$1" "$3" "$4"
   else
-    full "$1" "$2"
+    ${w:+"$w"} full "$1" "$2"
   fi
 }
 quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない） [Q_FORCE [QCOLOR]]
@@ -566,22 +582,16 @@ quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら
 }
 # 偽の ls: 先頭の番号の後の名前を、GNU ls の QUOTING_STYLE=shell-always と同じく ' で囲む。1 つは常に囲み、
 # もう 1 つは GNU ls と同じく QUOTING_STYLE=literal のときだけそのまま出す（gls の無い macOS でも上書きの有無を見る）
-fake_quoting_ls() { # 置き場所 そのまま出す条件の sh の式
-  mkdir -p "$1" && {
-    printf '#!/bin/sh\nreal='\''%s'\''\nif %s; then exec "$real" "$@"; fi\n' "$(PATH=$REAL_PATH command -v ls)" "$2"
-    cat << 'EOF'
-out=$("$real" "$@") || exit
-printf '%s\n' "$out" | sed "s/^\( *[0-9][0-9]*\) \(.*\)\$/\1 '\2'/"
-EOF
-  } > "$1/ls" && chmod +x "$1/ls" || exit 2
-}
-fake_quoting_ls "$ROOT/quoting-ls" false
+Q_SED="s/^\( *[0-9][0-9]*\) \(.*\)\$/\1 '\2'/"
 # ls に色を付けさせる設定（macOS の /bin/ls は CLICOLOR と CLICOLOR_FORCE があると、端末でなくても名前に色を付ける）が
 # あっても、外して呼ぶので判定は変わらない
 quoting_cases "ls に色を付けさせる設定" "" "" "" 1
-quoting_cases "常に名前を引用して出す偽の ls" "$ROOT/quoting-ls" "" internal-error
-fake_quoting_ls "$ROOT/quoting-ls-env" '[ "${QUOTING_STYLE-}" = literal ]'
-quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$ROOT/quoting-ls-env" shell-always
+Q_WRAP=1
+wrap_tool ls "$Q_SED"
+quoting_cases "常に名前を引用して出す偽の ls" "$WRAP_DIR" "" internal-error
+wrap_tool ls "$Q_SED" '[ "${QUOTING_STYLE-}" = literal ]'
+quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$WRAP_DIR" shell-always
+Q_WRAP=""
 # 実際の ls（GNU と uutils。どちらも QUOTING_STYLE を読む）に、呼び出し元が QUOTING_STYLE の各値を渡しても判定は
 # 変わらない。PATH の ls が GNU でも uutils でもなければ gls（macOS の coreutils）を ls として使う。Linux でどちらも
 # 検出できなければ、検査を黙って弱めないよう失敗にする（飛ばすのは macOS で gls が無いときだけ）

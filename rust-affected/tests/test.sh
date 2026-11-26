@@ -32,7 +32,7 @@ n=0 pass=0 fail=0 skipped=0 HIST_N=0 SKIP_LOG=""
 # 各検査ファイルで定義した検査の総数（環境によらない値。検査を足したら同じだけ足す）。各検査は、走る（ok か ng）か、
 # 理由をつけて skip で飛ばすかのどちらかで、その合計がこの数と一致しなければテスト全体を失敗にする。読み込みが途中で
 # 止まったときと、検査を理由なしに飛ばしたとき（環境で走らない分岐を skip で数えていないときを含む）に件数が合わなくなる
-TOTAL_JSON=954 TOTAL_LOCK=189 TOTAL_FEATURE=63 TOTAL_CARGO=138
+TOTAL_JSON=976 TOTAL_LOCK=189 TOTAL_FEATURE=63 TOTAL_CARGO=138
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 # 環境で走らない検査を、件数と理由をつけて飛ばす。理由は「飛ばした理由ごとの件数」の集計のキーになる
