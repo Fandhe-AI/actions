@@ -150,13 +150,17 @@ boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0 0)"
 boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 2 0 0)"
 # 起票の確保量には、応答が失われたときの作成者の一覧と、ラベルが付かなかったときの close とその確認が入っている
 # （起票の確保量ちょうどで、作成者の一覧を 10 ページ読み、後始末の close を確かめるまで行う）
-cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数
+cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数 後始末の close のときの N
   local u m b
   CASE="予算の境界: $1"
   SUT=$FULL; $2; run_sut
   read -r u m <<< "$(reserve_line 1)"
   eq "確保量が式どおり" "$m" "$(need_of 1 0 1 0)"
   b=$((u + m))
+  # 後始末の close の確保量は、起票した番号（ラベルが無いので SEEN には無い）も単体取得しうる番号に数える
+  local u2 m2
+  read -r u2 m2 <<< "$(reserve_line 2)"
+  eq "後始末の close の確保量が式どおり（起票した番号を数える）" "$m2" "$(need_of 1 1 0 0 "$4")"
   at_budget "$b" "$2"
   eq "起票の確保量ちょうど（$b）で、ラベルの付かなかった起票を close する" "$(writes)" "issue-create issue-close"
   eq "作成者の一覧" "$(grep -c '^lookup$' "$STUB/ops")" "$3"
@@ -164,8 +168,8 @@ cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一�
   eq "close を確かめてから終わる" "$(printf '%s\n' "$LOG" | grep -c '起票した Issue にラベルが付かなかった$')" 1
   eq "予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
 }
-cleanup_at_reserve "起票の後始末" setup_orphan 0
-cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 10 ページ）" setup_lost_orphan 10
+cleanup_at_reserve "起票の後始末" setup_orphan 0 5
+cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 10 ページ。応答を失った後に待ちを 1 回使う）" setup_lost_orphan 10 4
 # 起票を断られた後の書き込みは、観測ごとの作成者の一覧の分を確保する（断られた間に他の起動の Issue が未確認の種別で
 # 現れ、更新する）
 refused_then_update() {
