@@ -12,7 +12,8 @@ TIP=$(printf 'a%.0s' $(seq 40)) OLD=$(printf 'b%.0s' $(seq 40)) OTHER=$(printf '
 
 # new <存在判定の HTTP status> <タグの GET の応答を 1 行ずつ>
 # GET の応答: 40 桁の値 / FAILTIP（失敗しつつ先端の SHA を stdout に出す）/ ERR（gh の失敗）/ EMPTY（成功だが空）/ HTML（16 進でない本文）。尽きたら最後の行を繰り返す。
-# compare は成否にも失敗の診断にも使わない。呼ばれたら記録し、check が全ケースで 0 回を確かめる。
+# compare は成否にも失敗の診断にも使わない。メソッドによらず記録し、想定外の呼び出し（未知の宛先・メソッド）も
+# unexpected へ記録して失敗させる。check が全ケースで compares と unexpected が 0 件であることを確かめる。
 new() {
   n=$((n + 1))
   S=$ROOT/s$n
@@ -24,37 +25,47 @@ new() {
   : > "$S/sleeps"
   : > "$S/gets"
   : > "$S/compares"
+  : > "$S/unexpected"
   cat > "$S/bin/gh" << 'GH'
 #!/bin/bash
+# 引数を先に解釈してから、メソッド・宛先の組で振り分ける（--method の有無で分岐を取り違えない）。
+# 想定した呼び出し以外（未知の宛先・メソッド）は unexpected へ記録して失敗する。
 S=${STUB:?}
-args=" $* "
-case $args in
-  *" --method "*)
-    # 書き込みの宛先と内容を「METHOD 宛先 -f:key=value -F:key=value ...」の 1 行で記録する
-    rec= method= path=
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --method) method=$2; shift ;;
-        -f | -F) rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
-        repos/*) path=$1 ;;
+method= path= rec= include=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --method) method=$2; shift ;;
+    -f | -F) rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
+    -i) include=1 ;;
+    repos/*) path=$1 ;;
+  esac
+  shift
+done
+[ -n "$method" ] || { [ -n "$rec" ] && method=POST || method=GET; } # gh は -f/-F があると POST
+case "$method $path" in
+  "GET repos/o/r/compare/"* | "POST repos/o/r/compare/"* | "PATCH repos/o/r/compare/"*)
+    echo x >> "$S/compares" # compare は成否にも診断にも使わない。メソッドによらず記録する
+    echo "$method $path" >> "$S/unexpected"; exit 1 ;;
+  "GET repos/o/r/git/ref/heads/main") echo "$TIP"; [ ! -f "$S/headfail" ] || exit 1 ;;
+  "GET repos/o/r/git/ref/tags/latest")
+    if [ -n "$include" ]; then
+      echo "HTTP/2.0 $(cat "$S/code") x"; [ "$(cat "$S/code")" = 200 ] || exit 1
+    else
+      echo x >> "$S/gets"
+      k=$(wc -l < "$S/gets"); k=$((k))
+      line=$(sed -n "${k}p" "$S/seq"); [ -n "$line" ] || line=$(tail -n 1 "$S/seq")
+      case $line in
+        FAILTIP) echo "$TIP"; exit 1 ;; # 失敗しつつ stdout に先端の SHA を出す
+        ERR) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+        EMPTY) ;;
+        HTML) echo '<html>502</html>' ;;
+        *) echo "$line" ;;
       esac
-      shift
-    done
+    fi ;;
+  "PATCH repos/o/r/git/refs/tags/latest" | "POST repos/o/r/git/refs")
+    # 書き込みの宛先と内容を「METHOD 宛先 -f:key=value -F:key=value ...」の 1 行で記録する
     echo "$method $path$rec" >> "$S/ops"; echo "$TIP" ;;
-  *"git/ref/heads/"*) echo "$TIP"; [ ! -f "$S/headfail" ] || exit 1 ;;
-  *" -i "*) echo "HTTP/2.0 $(cat "$S/code") x"; [ "$(cat "$S/code")" = 200 ] || exit 1 ;;
-  *"/compare/"*) echo x >> "$S/compares"; echo ahead ;; # 呼ばれたことだけ記録する（呼ばないのが正）
-  *"git/ref/tags/latest"*)
-    echo x >> "$S/gets"
-    k=$(wc -l < "$S/gets"); k=$((k))
-    line=$(sed -n "${k}p" "$S/seq"); [ -n "$line" ] || line=$(tail -n 1 "$S/seq")
-    case $line in
-      FAILTIP) echo "$TIP"; exit 1 ;; # 失敗しつつ stdout に先端の SHA を出す
-      ERR) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
-      EMPTY) ;;
-      HTML) echo '<html>502</html>' ;;
-      *) echo "$line" ;;
-    esac ;;
+  *) echo "$method $path" >> "$S/unexpected"; echo '{"message":"unexpected call"}'; exit 1 ;;
 esac
 GH
   printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n' "$S" > "$S/bin/sleep"
@@ -65,9 +76,10 @@ run() { # 環境変数を足して実行。出力は $S/out、終了コードは
     "$SUT_BASH" "$SUT" > "$S/out" 2>&1
   rc=$?
 }
-check() { # 名前 条件の終了コード。どのケースでも compare を一度も呼ばないことも確かめる
+check() { # 名前 条件の終了コード。どのケースでも compare・想定外の呼び出しが 0 件であることも確かめる
   local rcmp=0
   [ "$(wc -l < "$S/compares" | tr -d ' ')" = 0 ] || rcmp=1
+  [ "$(wc -l < "$S/unexpected" | tr -d ' ')" = 0 ] || rcmp=1
   if [ "$2" -eq 0 ] && [ "$rcmp" -eq 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else
     fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     | /' "$S/out"; echo "     rc=$rc sleeps=$(wc -l < "$S/sleeps") gets=$(wc -l < "$S/gets")"
   fi
