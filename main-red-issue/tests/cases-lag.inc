@@ -369,6 +369,24 @@ eq "評価し直して中止する" "$(printf '%s\n' "$LOG" | grep -c '判定し
 orphan_seen_at_final_check success
 check "緑: close を決めた後、直前の確認でラベルを見たら close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
 eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 直前の確認の単体取得だけが、本文の管理の印が消えた起票にラベルが付いた応答を返し、次の観測までに印が戻ってラベルが
+# 外れても、単体取得で見たラベルを覚えていて close しない（直前の確認は種別の違いで中止する。PR #299）
+orphan_seen_by_fetch() { # [次の観測で、run をこの結果にする]
+  new completed failure; labeled; fill_page; : > "$STUB/drop-label"
+  hook issue-get 2 edit 'map(if .number == 1100 then .labels = [{name: "main-red:123"}] | .body |= sub("<!-- main-red-issue:123 -->"; "") else . end)'
+  hook run-list 5 edit 'map(if .number == 1100 then .labels = [] | .body = "<!-- main-red-issue:123 -->\n" + .body else . end)'
+  [ -z "${1:-}" ] || hook run-list 5 run completed "$1"
+}
+orphan_seen_by_fetch
+check "赤: 直前の確認の単体取得で初めて見たラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+orphan_seen_by_fetch success
+check "緑: 直前の確認の単体取得で初めて見たラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# ラベルの一覧の行の番号が読めなければ、この起動の起票のラベルとして記録せずに、その一覧を読めないものとする
+new completed failure; labeled; issue 0 "| .body = \"<!-- main-red-issue:123 -->\\n$K_F\\n<!-- main-red-by:9001-1 -->\""
+check "ラベルを見た行の番号が読めなければ記録しない" 1 ""; no_write
+eq "記録の手前で読めないとする" "$(printf '%s\n' "$LOG" | grep -c 'ラベルを見た Issue の番号を読めない' | sed 's/^[1-9][0-9]*$/yes/')" yes
 # 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
 new completed failure; labeled; fill_page; : > "$STUB/drop-label"
 check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"

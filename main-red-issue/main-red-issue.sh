@@ -331,20 +331,30 @@ saw_label() { # 番号
 # この起動の起票にラベルが付いているのを見た事実を MINE_LABELED に記録する、ただ 1 つの場所。どの読み取りの応答でも
 # （起票の応答・作成者の一覧・ラベルの一覧の初回と読み直しのページ・単体取得）、管理対象の条件や一覧の一致の判定より前に
 # 呼ぶ。番号が CREATED にあればそれで分かり（応答の jq の created_labeled）、番号が分からない間は、ラベルの一覧の管理対象の
-# 行の本文にこの起動の目印があることで補う。SEEN には入れない（単体取得の対象と予算を増やさない）
+# 行の本文にこの起動の目印があることで補う。SEEN には入れない（単体取得の対象と予算を増やさない）。MINE_LABELED には
+# 観測した Issue の番号だけを入れる。番号でない値は記録せずに 1
 saw_mine_label() { # 番号
+  if ! is_number "$1"; then
+    echo "main-red-issue: ラベルを見た Issue の番号を読めない"
+    return 1
+  fi
   has "${MINE_LABELED}" "$1" || MINE_LABELED="${MINE_LABELED} $1"
 }
 # ラベルの一覧の 1 ページの応答から、この起動の起票にラベルが付いているのを見た事実を記録する（初回と読み直しのページ）。
 # 読めなければ 1
 page_sightings() { # ページの応答
   local length created numbers number kind marks
+  local -a sightings=()
   IFS=$'\t' read -r length created numbers <<< "${1%%$'\n'*}"
-  [ "${created}" = - ] || [[ "${created}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 1
-  for number in ${created//,/ }; do saw_mine_label "${number}"; done
+  # 「-」は該当する行が無いことを表す番兵で、番号ではないので記録しない
+  if [ "${created}" != - ]; then
+    [ -n "${created}" ] || return 1
+    IFS=, read -ra sightings <<< "${created}"
+    for number in "${sightings[@]}"; do saw_mine_label "${number}" || return 1; done
+  fi
   while IFS=$'\t' read -r number kind marks; do
-    is_number "${number:-x}" && [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]] || continue
-    if has " ${marks//,/ }" "${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT}"; then saw_mine_label "${number}"; fi
+    [ -n "${number}" ] && [[ "${marks}" =~ ^([0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)?$ ]] || continue
+    if has " ${marks//,/ }" "${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT}"; then saw_mine_label "${number}" || return 1; fi
   done <<< "$(sed 1d <<< "$1")"
 }
 
@@ -452,8 +462,8 @@ read_list() {
       -F per_page=100 -F "page=${page}" --jq "${LIST_OWN_JQ}" || return 1
     got[page]=${OUT}
     IFS=$'\t' read -r length sighted numbers <<< "${OUT%%$'\n'*}"
-    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${numbers}" =~ ^([1-9][0-9]*(,[1-9][0-9]*)*)?$ ]] ||
-      ! page_sightings "${OUT}"; then
+    if ! page_sightings "${OUT}" || ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] ||
+      ! [[ "${numbers}" =~ ^([1-9][0-9]*(,[1-9][0-9]*)*)?$ ]]; then
       echo "main-red-issue: Issue の一覧を読めない"
       return 1
     fi
