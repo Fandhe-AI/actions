@@ -615,11 +615,11 @@ if [ -s "${work_dir}/file-targets" ]; then
     done < "${work_dir}/multi-index"
   fi
 fi
-# 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）
+# 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）。ls は色の設定を外して呼ぶ（下と同じ）
 link_inode() {
   local out
   inode="?"
-  out=$(cd / && ls -diL -- "$1" 2> /dev/null) || return 0
+  out=$(cd / && unset CLICOLOR CLICOLOR_FORCE LS_COLORS && ls -diL -- "$1" 2> /dev/null) || return 0
   out=${out#"${out%%[! ]*}"}
   out=${out%% *}
   if [[ "${out}" =~ ^[0-9]+$ ]]; then inode=${out}; fi
@@ -664,10 +664,13 @@ if [ "${by_inode}" = 1 ]; then
     # パスは ASCII の表示できる文字だけ（タブも改行も含まない）。各行の先頭の番号を、渡したパスに渡した順で対応づけ、
     # 番号の後の名前が渡したパスと完全に一致することを 1 行ずつ確かめる（ls の出力の名前をキーにしない）。GNU ls は
     # QUOTING_STYLE で名前を引用して出し、ロケールの順に並べ替えうるので、QUOTING_STYLE=literal と LC_ALL=C で上書きし、
-    # -f で並べ替えさせない（BSD ls は QUOTING_STYLE を読まない）。渡す前に C の順に揃えて重複を除くので、C の順に
-    # 並べ替える ls でも対応は崩れない。件数が合わないか、番号と名前の形でないか、名前が一致しない行があれば internal-error
+    # -f で並べ替えさせない（BSD ls は QUOTING_STYLE を読まない）。BSD ls は CLICOLOR と CLICOLOR_FORCE があると端末で
+    # なくても名前に色の制御文字を付けるので、サブシェルの中で色の設定（GNU の LS_COLORS も）を外して呼ぶ。渡す前に
+    # C の順に揃えて重複を除くので、C の順に並べ替える ls でも対応は崩れない。件数が合わないか、番号と名前の形で
+    # ないか、名前が一致しない行があれば internal-error
     LC_ALL=C sort -u < "${work_dir}/inode-paths" > "${work_dir}/inode-paths.sorted" || finish internal-error
-    (cd "${root}" && tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C QUOTING_STYLE=literal xargs -0 ls -dfi1L --) \
+    (cd "${root}" && unset CLICOLOR CLICOLOR_FORCE LS_COLORS &&
+      tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C QUOTING_STYLE=literal xargs -0 ls -dfi1L --) \
       > "${work_dir}/inode-numbers" 2> /dev/null || finish internal-error
     LC_ALL=C awk '
       FILENAME == ARGV[1] {

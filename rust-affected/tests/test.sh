@@ -11,7 +11,7 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ra-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 ROOT=$(cd "$ROOT" && pwd -P) || exit 2
 for name in $(compgen -e); do
-  case "$name" in GIT_* | CARGO | CARGO_* | RUSTC* | RUSTFLAGS | RUSTDOC* | RUSTUP_TOOLCHAIN | RUSTUP_AUTO_INSTALL | MAX_PERCENT | MANIFEST_PATH | QUOTING_STYLE) unset "$name" ;; esac
+  case "$name" in GIT_* | CARGO | CARGO_* | RUSTC* | RUSTFLAGS | RUSTDOC* | RUSTUP_TOOLCHAIN | RUSTUP_AUTO_INSTALL | MAX_PERCENT | MANIFEST_PATH | QUOTING_STYLE | CLICOLOR | CLICOLOR_FORCE | LS_COLORS) unset "$name" ;; esac
 done
 # 呼び出し元の cargo の設定と、~/.jq・~/.gitconfig が検査に効かないようにする（toolchain は RUSTUP_HOME のものを使う）
 # RUSTUP_HOME が無ければ rustup の既定の場所（HOME/.rustup）にあり、既定の toolchain が入っている前提。rustup でない cargo では使われない
@@ -31,7 +31,7 @@ export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://12
 n=0 pass=0 fail=0 HIST_N=0
 # 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）。環境（rustup の有無など）で件数が変わる
 # 検査があるので、macOS と Linux の少ないほうに合わせる
-MIN_JSON=917 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=137
+MIN_JSON=923 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=137
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
@@ -42,7 +42,7 @@ new_repo() {
   git init -q "$R" || exit 2
   cd "$R" || exit 2
   MANIFEST=Cargo.toml PERCENT=100 FEAT="" TEST_PATH=$REAL_PATH
-  EVENT=pull_request HIST=auto HIST_KEY="" SKIPPED="" DIFF_LINKS="" DIFF_GITLINKS="" DIFF_NEWLINKS="" EXP_FORCE="" PRH_FORCE="" QSTYLE=""
+  EVENT=pull_request HIST=auto HIST_KEY="" SKIPPED="" DIFF_LINKS="" DIFF_GITLINKS="" DIFF_NEWLINKS="" EXP_FORCE="" PRH_FORCE="" QSTYLE="" QCOLOR=""
   RT=$ROOT/rt$n
   mkdir -p "$RT" || exit 2
 }
@@ -94,11 +94,13 @@ ensure_hist() {
   export EXPECTED_SHA=${EXP_FORCE:-$EXP} PR_HEAD_SHA=${PRH_FORCE:-$PRH}
 }
 
-# QSTYLE が空でなければ、検査対象にだけ QUOTING_STYLE として渡す（GNU ls が名前を引用して出す設定）
+# QSTYLE が空でなければ、検査対象にだけ QUOTING_STYLE として渡す（GNU ls が名前を引用して出す設定）。QCOLOR が
+# 空でなければ、ls に色を付けさせる設定（BSD の CLICOLOR・CLICOLOR_FORCE、GNU の LS_COLORS）を渡す
 run_sut() {
   ERR=$ROOT/err
   ensure_hist
   OUT=$([ -z "$QSTYLE" ] || export QUOTING_STYLE=$QSTYLE
+    [ -z "$QCOLOR" ] || export CLICOLOR=1 CLICOLOR_FORCE=1 LS_COLORS='di=01;34:fi=01;32'
     PATH=$TEST_PATH CODE_FILES=$LIST MANIFEST_PATH=$MANIFEST MAX_PERCENT=$PERCENT FEATURE_ARGS=$FEAT RUNNER_TEMP=$RT \
     "$SUT_BASH" "$SUT" 2> "$ERR")
   RC=$?

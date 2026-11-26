@@ -529,23 +529,23 @@ q_expect() { # 名前 期待（scoped か理由） [scope 件数]。Q_FORCE が�
     full "$1" "$2"
   fi
 }
-quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない） [Q_FORCE]
+quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない） [Q_FORCE [QCOLOR]]
   Q_FORCE=${4:-}
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
-  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
   changed "b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前の変更）" unowned-link
   changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前が skip だけ）" scoped "-p z" 1/3; SKIPPED=""
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln b/k.json "b/d${KELVIN}x.json" &&
     ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json "b/a b.json" fixtures || exit 2
-  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
   changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" scoped "-p z" 1/3; SKIPPED=""
   changed "b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルの空白を含む名前の変更）" unowned-link
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && ln -s "d${KELVIN}" "b/al ias" &&
     git add -A -- fixtures "b/d${KELVIN}" || exit 2
-  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
   changed "b/al ias/x"; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（別名を通した配下の変更）" unowned-link
   changed z/x; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" scoped "-p z" 1/3
   TEST_PATH=$FAKE:$REAL_PATH QSTYLE="" Q_FORCE=""
@@ -562,6 +562,9 @@ EOF
   } > "$1/ls" && chmod +x "$1/ls" || exit 2
 }
 fake_quoting_ls "$ROOT/quoting-ls" false
+# ls に色を付けさせる設定（macOS の /bin/ls は CLICOLOR と CLICOLOR_FORCE があると、端末でなくても名前に色を付ける）が
+# あっても、外して呼ぶので判定は変わらない
+quoting_cases "ls に色を付けさせる設定" "" "" "" 1
 quoting_cases "常に名前を引用して出す偽の ls" "$ROOT/quoting-ls" "" internal-error
 fake_quoting_ls "$ROOT/quoting-ls-env" '[ "${QUOTING_STYLE-}" = literal ]'
 quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$ROOT/quoting-ls-env" shell-always
