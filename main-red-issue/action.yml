@@ -1,0 +1,51 @@
+name: Main Red Issue
+description: 監視する workflow の main（既定）の最新の push run が成功以外なら Issue を起票し、成功なら close する
+
+inputs:
+  workflow-id:
+    description: '監視する workflow の ID（数字のみ）。導入時に確かめた値を固定で渡す（`github.event.workflow_run.workflow_id` は同じ名前の別の workflow でも通るので渡さない）'
+    required: true
+  workflow-name:
+    description: '監視する workflow の名前。API の値と突き合わせるだけで、Issue には API の値を正規化して使う'
+    required: false
+    default: ''
+  branch:
+    description: '監視するブランチ（1 つの workflow につき 1 本）'
+    required: false
+    default: 'main'
+
+outputs:
+  result:
+    description: '`opened` / `already-open` / `updated` / `closed` / `nothing-to-close` / `pending`（固定の語彙）'
+    value: ${{ steps.notify.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Sync main red issue
+      id: notify
+      # 外側の shell も -p で起動し、GH_TOKEN が見える時点より前に BASH_ENV・環境変数の関数・SHELLOPTS・BASHOPTS を
+      # 取り込ませない（README の「runner の環境」）。残りは GitHub の shell: bash の既定と同じ
+      shell: bash --noprofile --norc -p -e -o pipefail {0}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        SERVER_URL: ${{ github.server_url }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
+        WORKFLOW_ID: ${{ inputs.workflow-id }}
+        WORKFLOW_NAME: ${{ inputs.workflow-name }}
+        BRANCH: ${{ inputs.branch }}
+        NOTIFY_RUN_ID: ${{ github.run_id }}
+        NOTIFY_RUN_ATTEMPT: ${{ github.run_attempt }}
+        TRIGGER_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+        TRIGGER_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+        TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+        TRIGGER_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        TRIGGER_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+      run: |
+        set -euo pipefail
+        bash -p "${GITHUB_ACTION_PATH}/main-red-issue.sh"

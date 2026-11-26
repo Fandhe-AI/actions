@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+# main-red-issue.sh のテスト用の gh。$STUB 配下の JSON を GitHub の状態とみなし、--jq は実物の jq に通す。
+# 知らない呼び出しと想定外の引数は失敗させる。書き込みは、その時点の本当の状態で許されるものかを毎回確かめ、
+# 許されなければ violations に残す（allow に操作名があれば確かめない）。
+#   runs.json        run の一覧の応答（workflowName を含む。gh run list の形）
+#   run-<id>.json    run の単体取得の応答
+#   issues.json      Issue と PR の全件（REST の形）
+#   labels           ラベル名を 1 行 1 件
+#   tags             タグ名を 1 行 1 件（無ければタグ無し）
+#   tag-dir-array    あれば、タグの単体取得がディレクトリのときに配列を返す
+#   tag-reply        あれば、タグの単体取得はその JSON を 200 で返す
+#   no-head / head-reply  監視するブランチの ref の取得を 404 にする / その JSON を 200 で返す（無ければ 200 で ref を返す）
+#   list.json / creator.json / get-<番号>.json
+#                    反映の遅れ。あれば、ラベルの一覧・作成者の一覧・単体取得が issues.json の代わりに使う
+#                    （空の get-<番号>.json は 404）
+#   fail/<操作>      1 行ずつ消費する。空でない行があればその文を標準エラーに出して失敗する。応答の状態は、行が @NNN で
+#                    始まればその NNN、そうでなければ 1 行目の末尾の (HTTP NNN)、どちらも無ければ状態行なし（接続の失敗）。
+#                    @NNN~ は本文なし（ヘッダの後の空行で終わる）、@NNN_ は空の本文（空行 1 行）。この 2 つは NNN が 2xx なら
+#                    成功（終了コード 0。書き込みは何も変えない）
+#                    --include のときは状態行を本文より前に出す（本文と標準エラーには行の文をそのまま出す）。pass は成功、
+#                    lost は書き込みだけ行って応答を失う（lost403 は断られたように見える）、garbled は起票して読めない応答を返す、
+#                    ignored は何も変えずに今の状態を返す）
+#   ignore-filter    あれば Issue の一覧が絞り込みを無視する
+#   drop-label       あれば起票でラベルを付けない
+#   hook/<操作>.<n>  あれば n 回目の操作の前に実行する。書き込みでは、上の確かめの後（確認と書き込みの間の競合）
+# INST があれば、並行して動く起動の 1 つ（cases-parallel.inc）。sched/ の合図を待ってから 1 回の呼び出しを行い、
+# 書き込みは「その起動が最後に読んだ状態」で許されるものかを確かめる（確認と書き込みの間の競合は README の残る競合）。
+# 起動ごとのファイル（by・create-tried・answered・snap）には .<INST> を付ける
+# shellcheck disable=SC2016 # jq の変数を展開させない
+set -euo pipefail
+export LC_ALL=C
+SFX=${INST:+.${INST}}
+if [ -n "${INST:-}" ]; then
+  : > "${STUB}/sched/req.${INST}"
+  while [ ! -e "${STUB}/sched/go.${INST}" ]; do /bin/sleep 0.005; done
+  rm -f "${STUB}/sched/go.${INST}" "${STUB}/sched/req.${INST}"
+  trap ': > "${STUB}/sched/done.${INST}"' EXIT
+fi
+args="$*"
+echo "${INST:-}${INST:+ }${args//$'\n'/ }" >> "${STUB}/calls"
+
+unexpected() {
+  echo "$*" >> "${STUB}/unexpected"
+  exit 9
+}
+
+# 検査対象が渡す環境変数を、固定した値と許可リストだけにしているか（STUB は test.sh の包みが渡す）。
+# 変数名にならない名前は bash では外せないので見ない
+[ "${GH_REPO:-}/${GH_HOST:-}/${GH_TOKEN:-}" = o/r/github.com/dummy ] || unexpected "env GH_REPO/GH_HOST/GH_TOKEN"
+[ "${GH_PROMPT_DISABLED:-}${GH_NO_UPDATE_NOTIFIER:-}${GH_TELEMETRY:-}${NO_COLOR:-}" = 11false1 ] || unexpected "env GH_*"
+case "${GH_CONFIG_DIR:-}" in "${STUB}/tmp/main-red-issue."*) ;; *) unexpected "env GH_CONFIG_DIR=${GH_CONFIG_DIR:-}" ;; esac
+[ -d "${GH_CONFIG_DIR}" ] && [ -z "$(compgen -G "${GH_CONFIG_DIR}/*" || true)" ] || unexpected "GH_CONFIG_DIR が空のディレクトリではない"
+[ "${LABEL:-}" = "main-red:${WORKFLOW_ID}" ] && [ "${MARKER:-}" = "<!-- main-red-issue:${WORKFLOW_ID} -->" ] || unexpected "env LABEL/MARKER"
+read -r by < "${STUB}/by${SFX}"
+[ "${RUN_MARKER:-}" = "<!-- main-red-by:${by} -->" ] || unexpected "env RUN_MARKER=${RUN_MARKER:-}"
+for variable in $(compgen -e); do
+  [[ "${variable}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+  case "${variable}" in
+    PATH | HOME | TMPDIR | https_proxy | LC_ALL | STUB | PWD | OLDPWD | SHLVL | _ | NO_COLOR | LABEL | MARKER | RUN_MARKER | ISSUE) ;;
+    GH_TOKEN | GH_REPO | GH_HOST | GH_CONFIG_DIR | GH_PROMPT_DISABLED | GH_NO_UPDATE_NOTIFIER | GH_TELEMETRY) ;;
+    WORKFLOW_ID | WORKFLOW_NAME | BRANCH | REPOSITORY_ID | LOOKUP_SINCE) ;;
+    *) unexpected "余分な環境変数: ${variable}" ;;
+  esac
+done
+[ "${https_proxy:-}" = http://proxy.invalid ] || unexpected "proxy の設定が渡らない"
+
+# 本当の状態（反映の遅れを除いたもの）での、管理対象の条件。検査対象の式とは別に書く
+TRUTH='def has_label: any(.labels[]; .name | test("^main-red:" + $wid + "$"; "i"));
+  def managed: .state == "open" and (has("pull_request") | not) and .user == {login: "github-actions[bot]", type: "Bot"}
+    and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index("<!-- main-red-issue:" + $wid + " -->")) != null and has_label;'
+truth() { # jq の式。$runs / $n が使える
+  jq -r --arg wid "${WORKFLOW_ID}" --argjson n "${n:-0}" --arg by "${RUN_MARKER}" \
+    "${TRUTH} $1" "${STUB}/issues.json"
+}
+run_truth() { # 最新の run の「状態 conclusion」
+  jq -r '"\(.status) \(.conclusion)"' "${STUB}/run-$(jq -r '.[0].databaseId' "${STUB}/runs.json").json"
+}
+
+# 並行して動く起動の書き込みが、その起動が最後に読んだ状態（snap.<INST>.*）で許されるか
+snap() { # ファイル 名前
+  [ -z "${INST:-}" ] || cp "$1" "${STUB}/snap.${INST}.$2"
+}
+seen() { # 名前 jq の式
+  [ -e "${STUB}/snap.${INST}.$1" ] || return 1
+  jq -r --arg wid "${WORKFLOW_ID}" --argjson n "${n:-0}" --arg by "${RUN_MARKER}" "${TRUTH} $2" "${STUB}/snap.${INST}.$1"
+}
+allowed_par() { # 操作名
+  local run red=no f m
+  run=$(jq -r '"\(.status) \(.conclusion)"' "${STUB}/snap.${INST}.run" 2> /dev/null) || return 1
+  case "${run}" in "completed success") ;; "completed "*) red=yes ;; esac
+  case "$1" in
+    label-create | issue-create)
+      [ "${red}" = yes ] && [ "$(seen list 'map(select(managed)) | length')" = 0 ] && [ ! -s "${STUB}/create-tried${SFX}" ]
+      ;;
+    issue-update)
+      # 残す Issue（最小の番号）かどうかは、その起動が読んだもので決める: 最後に読んだ一覧と、単体取得した小さい番号。
+      # 単体取得の snap はその時点の全件なので、一覧を読んだ後にできた Issue（並行した起票）を含みうる（README の残る競合）
+      [ "${run}" = "completed failure" ] &&
+        [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n and (.body | contains("main-red-kind:failure") | not))')" = true ] &&
+        [ "$(seen list 'any(.[]; managed and .number < $n)')" = false ] || return 1
+      for f in "${STUB}/snap.${INST}.issue."*; do
+        m=${f##*.}
+        if [ "${m}" -lt "${n}" ] && [ "$(n=${m} seen "issue.${m}" 'any(.[]; managed and .number == $n)')" = true ]; then return 1; fi
+      done
+      ;;
+    issue-close)
+      if [ "${reason}" = completed ]; then
+        [ "${run}" = "completed success" ] && [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n)')" = true ]
+      elif [ "$(seen "issue.${n}" 'any(.[]; managed and .number == $n)')" = true ]; then
+        [ "${red}" = yes ] || return 1
+        for f in "${STUB}/snap.${INST}.issue."*; do
+          m=${f##*.}
+          if [ "${m}" -lt "${n}" ] && [ "$(n=${m} seen "issue.${m}" 'any(.[]; managed and .number == $n)')" = true ]; then return 0; fi
+        done
+        return 1
+      else
+        [ "$(seen "issue.${n}" 'any(.[]; .number == $n and .state == "open" and (has_label | not) and (.body | contains($by)))')" = true ]
+      fi
+      ;;
+  esac
+}
+
+# 書き込みが、その時点の本当の状態で許されるか
+allowed() { # 操作名
+  local run red=no
+  if [ -n "${INST:-}" ]; then
+    allowed_par "$1"
+    return
+  fi
+  if grep -qxF "$1" "${STUB}/allow" 2> /dev/null; then return 0; fi
+  run=$(run_truth)
+  case "${run}" in "completed success") ;; "completed "*) red=yes ;; esac
+  case "$1" in
+    label-create) [ "${red}" = yes ] && [ "$(truth 'map(select(managed)) | length')" = 0 ] ;;
+    issue-create)
+      [ "${red}" = yes ] && [ "$(truth 'map(select(managed)) | length')" = 0 ] && grep -qixF "main-red:${WORKFLOW_ID}" "${STUB}/labels" &&
+        [ ! -s "${STUB}/create-tried${SFX}" ]
+      ;;
+    issue-update)
+      [ "${run}" = "completed failure" ] &&
+        [ "$(truth 'map(select(managed)) | min_by(.number) | .number == $n and (.body | contains("main-red-kind:failure") | not)')" = true ]
+      ;;
+    issue-close)
+      if [ "${reason}" = completed ]; then
+        [ "${run}" = "completed success" ] && [ "$(truth 'any(.[]; managed and .number == $n)')" = true ]
+      elif [ "$(truth 'any(.[]; managed and .number == $n)')" = true ]; then
+        [ "${red}" = yes ] && [ "$(truth 'any(.[]; managed and .number < $n)')" = true ]
+      else # ラベルの付かなかった、この起動の起票
+        [ "$(truth 'any(.[]; .number == $n and .state == "open" and (has_label | not) and (.body | contains($by)))')" = true ]
+      fi
+      ;;
+  esac
+}
+
+LOST=0 IGNORED=0 GARBLED=0 INCLUDE=0
+# 注入した失敗の行の、本当の応答の状態（無ければ空）と、表に出す文
+line_code() { # 行
+  local re='^@([0-9][0-9][0-9])([~_]?) (.*)$' first re2='\(HTTP ([0-9][0-9][0-9])\)$'
+  CODE="" TEXT=$1 BODY=json
+  if [[ "$1" =~ ${re} ]]; then
+    CODE=${BASH_REMATCH[1]} TEXT=${BASH_REMATCH[3]}
+    case "${BASH_REMATCH[2]}" in "~") BODY=none ;; _) BODY=empty ;; esac
+    return
+  fi
+  first=${1%%'\n'*}
+  if [[ "${first}" =~ ${re2} ]]; then CODE=${BASH_REMATCH[1]}; fi
+}
+refused_line() { # 断られた（状態が 4xx。408 を除く）か
+  line_code "${line}"
+  case "${CODE}" in 408) return 1 ;; 4[0-9][0-9]) return 0 ;; esac
+  return 1
+}
+# --include のときの状態行とヘッダ。ヘッダには状態に見える値を混ぜる（状態は 1 行目からだけ取ること）
+status_line() { # 状態
+  [ "${INCLUDE}" = 1 ] || return 0
+  printf 'HTTP/2.0 %s X\nContent-Type: application/json; charset=utf-8\r\nX-Decoy: HTTP/2.0 403 Forbidden\r\n\r\n' "$1"
+}
+# 失敗の応答: 状態があれば状態行と本文（実物の gh api は失敗時に本文を標準出力に出す）、標準エラーに文
+fail_out() { # 状態（空なら接続の失敗） 文
+  if [ -n "$1" ]; then
+    status_line "$1"
+    case "${BODY:-json}" in
+      none) ;;
+      empty) echo ;;
+      *) jq -nc --arg m "$2" '{message: $m}' ;;
+    esac
+  fi
+  # 本文の無い 2xx は成功（gh は 0 で終わる）
+  if [ "${BODY:-json}" != json ] && [[ "$1" == 2?? ]]; then exit 0; fi
+  printf '%b\n' "$2" >&2
+  exit 1
+}
+before() { # 操作名。記録し、競合と失敗を再現する
+  local line hook
+  case "$1" in
+    label-create | issue-create | issue-update | issue-close)
+      allowed "$1" || echo "$1 ${n:-}${INST:+ by }${INST:-}" >> "${STUB}/violations"
+      # 応答を受け取った書き込みは、同じ番号へ二度と送らない
+      if grep -qxF "$1 ${n:-}" "${STUB}/answered${SFX}" 2> /dev/null; then echo "再送 $1 ${n:-} ${INST:-}" >> "${STUB}/violations"; fi
+      ;;
+  esac
+  echo "$1" >> "${STUB}/ops"
+  hook=${STUB}/hook/$1
+  if compgen -G "${hook}.*" > /dev/null; then hook="${hook}.$(grep -cxF "$1" "${STUB}/ops")"; fi
+  if [ -e "${hook}" ]; then (cd "${STUB}" && bash "${hook}"); fi
+  if [ -s "${STUB}/fail/$1" ]; then
+    line=$(head -n 1 "${STUB}/fail/$1")
+    sed 1d "${STUB}/fail/$1" > "${STUB}/fail.tmp"
+    cat "${STUB}/fail.tmp" > "${STUB}/fail/$1"
+    if [ "${line}" = lost ]; then
+      LOST=502
+    elif [ "${line}" = lost403 ]; then
+      LOST=403
+    elif [ "${line}" = garbled ]; then
+      GARBLED=1
+    elif [ "${line}" = ignored ]; then
+      IGNORED=1
+    elif [ "${line}" != pass ]; then
+      [ -z "${INST:-}" ] || echo "$1" >> "${STUB}/fails.${INST}"
+      # 断られた起票（4xx）だけは、もう一度試してよい
+      # 成否の分からない起票の失敗（行われていない）は、並行のテストで「目標を見たのに失敗」から除くために印を残す
+      if [ "$1" = issue-create ] && ! refused_line; then
+        echo x > "${STUB}/create-tried${SFX}"
+        [ -z "${INST:-}" ] || echo create-unknown >> "${STUB}/fails.${INST}"
+      fi
+      line_code "${line}"
+      fail_out "${CODE}" "${TEXT}"
+    fi
+  fi
+}
+lose() { # 書き込みは行い、応答を失う（状態は 502 か 403）
+  [ "${LOST}" = 0 ] || fail_out "${LOST}" "gh: x (HTTP ${LOST})"
+}
+answered() { # 応答を返す書き込みを記録する
+  echo "$1 ${n:-}" >> "${STUB}/answered${SFX}"
+}
+missing() {
+  fail_out 404 "gh: Not Found (HTTP 404)"
+}
+# 状態の要る呼び出し（単体取得・ラベル・書き込み）は --include、それ以外は付けない
+need_include() { # 1 / 0
+  [ "${INCLUDE}" = "$1" ] || unexpected "--include=${INCLUDE} ${method} ${path}"
+}
+save_issues() { cat "${STUB}/issues.tmp" > "${STUB}/issues.json"; }
+source_of() { if [ -e "${STUB}/$1" ]; then echo "${STUB}/$1"; else echo "${STUB}/issues.json"; fi; }
+
+case "${1:-} ${2:-}" in
+  "run list")
+    shift 2
+    want="--workflow ${WORKFLOW_ID} --branch ${BRANCH} --event push --limit 1 --json databaseId,workflowName --jq"
+    [ "${*:1:$(($# - 1))}" = "${want}" ] || unexpected "run list $*"
+    before run-list
+    jq -r "${!#}" "${STUB}/runs.json"
+    exit
+    ;;
+esac
+[ "${1:-}" = api ] || unexpected "$@"
+shift
+method=GET path="" jq_expr="" paginate=0 state="" labels="" creator="" sort="" direction="" per_page=30 reason="" title="" body="" name="" color=""
+description="" label_arr="" page=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X) method=$2; shift 2 ;;
+    --paginate) paginate=1; shift ;;
+    --include) INCLUDE=1; shift ;;
+    --jq) jq_expr=$2; shift 2 ;;
+    -f | -F)
+      case "$2" in
+        state=*) state=${2#state=} ;;
+        "labels[]="*) label_arr=${2#*=} ;;
+        labels=*) labels=${2#labels=} ;;
+        creator=*) creator=${2#creator=} ;;
+        sort=*) sort=${2#sort=} ;;
+        direction=*) direction=${2#direction=} ;;
+        per_page=*) per_page=${2#per_page=} ;;
+        page=*) page=${2#page=} ;;
+        state_reason=*) reason=${2#state_reason=} ;;
+        title=*) title=${2#title=} ;;
+        body=*) body=${2#body=} ;;
+        name=*) name=${2#name=} ;;
+        color=*) color=${2#color=} ;;
+        description=*) description=${2#description=} ;;
+        *) unexpected "field $2" ;;
+      esac
+      shift 2
+      ;;
+    -*) unexpected "flag $1" ;;
+    *) [ -z "${path}" ] || unexpected "path $1"; path=$1; shift ;;
+  esac
+done
+
+case "${method} ${path}" in
+  "GET repos/o/r/actions/runs/"*)
+    need_include 0
+    before run-get
+    snap "${STUB}/run-${path##*/}.json" run
+    jq -r "${jq_expr}" "${STUB}/run-${path##*/}.json"
+    ;;
+  "GET repos/o/r/git/ref/heads/"*)
+    # 監視するブランチの ref。既定はあり（200）、no-head があれば 404、head-reply があればその JSON を 200 で返す
+    need_include 1
+    before head-get
+    name=${path#repos/o/r/git/ref/heads/}
+    if [ "${GARBLED}" = 1 ]; then
+      status_line 200
+      jq -nc '{ref: "refs/heads/x"}' | jq -r "${jq_expr}"
+    elif [ -e "${STUB}/head-reply" ]; then
+      status_line 200
+      jq -r "${jq_expr}" "${STUB}/head-reply"
+    elif [ -e "${STUB}/no-head" ]; then
+      missing
+    else
+      status_line 200
+      jq -nc --arg r "refs/heads/${name}" '{ref: $r, object: {sha: "x", type: "commit"}}' | jq -r "${jq_expr}"
+    fi
+    ;;
+  "GET repos/o/r/git/ref/tags/"*)
+    # 完全一致の取得。あれば 200 と 1 件、無ければ 404。ディレクトリ（その下のタグだけがある）は、tag-dir-array があれば
+    # その下の ref の配列（200）、無ければ 404（実物の今の挙動）
+    need_include 1
+    before tag-get
+    name=${path#repos/o/r/git/ref/tags/}
+    if [ "${GARBLED}" = 1 ]; then
+      status_line 200
+      jq -nc '{ref: "refs/heads/x"}' | jq -r "${jq_expr}"
+      exit 0
+    fi
+    if [ -e "${STUB}/tag-reply" ]; then
+      status_line 200
+      jq -r "${jq_expr}" "${STUB}/tag-reply"
+      exit 0
+    fi
+    tags=${STUB}/tags
+    [ -e "${tags}" ] || tags=/dev/null
+    if grep -qxF "${name}" "${tags}"; then
+      status_line 200
+      jq -nc --arg r "refs/tags/${name}" '{ref: $r, object: {sha: "x", type: "commit"}}' | jq -r "${jq_expr}"
+    elif [ -e "${STUB}/tag-dir-array" ] && grep -qF "${name}/" "${tags}"; then
+      status_line 200
+      jq -R -s --arg p "refs/tags/${name}/" '[split("\n")[] | select(. != "") | "refs/tags/" + . | select(startswith($p)) | {ref: ., object: {sha: "x"}}]' "${tags}" |
+        jq -r "${jq_expr}"
+    else
+      missing
+    fi
+    ;;
+  "GET repos/o/r/issues")
+    if [ -n "${creator}" ] && [ -z "${labels}" ]; then
+      [ "${creator}/${state}/${sort}/${direction}/${per_page}/${paginate}/${labels}" = "github-actions[bot]/all/created/desc/100/0/" ] &&
+        [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "creator の一覧"
+      need_include 0
+      before lookup
+      # 作成時刻の無い Issue は古いものとする。新しい順（同じ時刻なら番号の大きい順）の page ページ目
+      jq -r --argjson p "${page}" "[.[] | select(.user.login == \"github-actions[bot]\") | .created_at //= \"2020-01-01T00:00:00Z\"]
+        | sort_by([.created_at, .number]) | reverse | .[(\$p - 1) * 100:\$p * 100] | ${jq_expr}" "$(source_of creator.json)"
+      exit
+    fi
+    [ "${state}/${labels}/${creator}/${per_page}/${paginate}" = "open/main-red:${WORKFLOW_ID}/github-actions[bot]/100/0" ] &&
+      [[ "${page}" =~ ^[1-9][0-9]*$ ]] || unexpected "issues state=${state} labels=${labels} creator=${creator} page=${page}"
+    need_include 0
+    all=""
+    [ ! -e "${STUB}/ignore-filter" ] || all=yes
+    before issues-page
+    [ "${page}" != 1 ] || snap "$(source_of list.json)" list
+    jq --arg l "${labels}" --argjson p "$((page - 1))" --argjson n "${per_page}" \
+      --arg all "${all}" '[.[] | select($all != "" or .state == "open" and .user.login == "github-actions[bot]"
+        and (.labels | map(.name | ascii_downcase) | index($l | ascii_downcase)) != null)]
+       | sort_by(-(.number // 0)) | .[$p * $n:($p + 1) * $n]' "$(source_of list.json)" > "${STUB}/page.json"
+    jq -r "${jq_expr}" "${STUB}/page.json"
+    ;;
+  "GET repos/o/r/issues/"*)
+    n=${path##*/}
+    [ "${ISSUE:-}" = "${n}" ] || unexpected "ISSUE=${ISSUE:-}"
+    need_include 1
+    before issue-get
+    snap "${STUB}/issues.json" "issue.${n}"
+    if [ -e "${STUB}/get-${n}.json" ]; then
+      [ -s "${STUB}/get-${n}.json" ] || missing
+      found=$(jq -r "${jq_expr}" "${STUB}/get-${n}.json")
+    else
+      found=$(jq -r --argjson n "${n}" "[.[] | select(.number == \$n)][0] | if . == null then \"MISSING\" else (${jq_expr}) end" "${STUB}/issues.json")
+      [ "${found}" != MISSING ] || missing
+    fi
+    status_line 200
+    echo "${found}"
+    ;;
+  "GET repos/o/r/labels/main-red%3A"*)
+    need_include 1
+    before label-get
+    grep -qixF "main-red:${path##*%3A}" "${STUB}/labels" || missing
+    status_line 200
+    jq -nr --arg n "main-red:${path##*%3A}" "{name: \$n} | ${jq_expr}"
+    ;;
+  "POST repos/o/r/labels")
+    need_include 1
+    before label-create
+    [ "${#name}" -le 50 ] && [ "${color}" = B60205 ] && [ "${description}" = "CI の赤の通知（main-red-issue が管理）" ] ||
+      unexpected "label ${name} ${color} ${description}"
+    grep -qixF "${name}" "${STUB}/labels" && fail_out 422 "gh: Validation Failed (HTTP 422)"
+    echo "${name}" >> "${STUB}/labels"
+    lose
+    answered label-create
+    status_line 201
+    jq -nr --arg n "${name}" "{name: \$n} | ${jq_expr}"
+    ;;
+  "POST repos/o/r/issues")
+    need_include 1
+    before issue-create
+    echo x > "${STUB}/create-tried${SFX}"
+    # 実物と同じく、既にあるラベルの綴り（大文字小文字）で付ける。無いラベルは作る
+    if ! grep -qixF "${label_arr}" "${STUB}/labels"; then echo "${label_arr}" >> "${STUB}/labels"; fi
+    label_arr=$(grep -ixF "${label_arr}" "${STUB}/labels")
+    [ ! -e "${STUB}/drop-label" ] || label_arr=""
+    jq --arg t "${title}" --arg b "${body}" --arg l "${label_arr}" '. + [{number: ((map(.number) | max // 0) + 1), state: "open",
+      title: $t, body: $b, user: {login: "github-actions[bot]", type: "Bot"}, repository_url: "https://api.github.com/repos/o/r",
+      created_at: (now | todate),
+      labels: (if $l == "" then [] else [{name: $l}] end)}]' "${STUB}/issues.json" > "${STUB}/issues.tmp"
+    save_issues
+    lose
+    answered issue-create
+    status_line 201
+    if [ "${GARBLED}" = 1 ]; then echo "???"; exit; fi
+    jq -r "last | ${jq_expr}" "${STUB}/issues.json"
+    ;;
+  "PATCH repos/o/r/issues/"*)
+    n=${path##*/}
+    need_include 1
+    if [ -n "${title}${body}" ]; then
+      before issue-update
+      [ -n "${title}" ] && [ -n "${body}" ] && [ -z "${state}${reason}${label_arr}" ] || unexpected "update state=${state}"
+      edit='.title = $t | .body = $b'
+    else
+      before issue-close
+      [ "${state}" = closed ] || unexpected "patch state=${state}"
+      edit='.state = "closed" | .state_reason = $r'
+    fi
+    if [ "${IGNORED}" = 0 ]; then
+      jq --argjson n "${n}" --arg r "${reason}" --arg t "${title}" --arg b "${body}" "map(if .number == \$n then ${edit} else . end)" \
+        "${STUB}/issues.json" > "${STUB}/issues.tmp"
+      save_issues
+    fi
+    lose
+    if [ -n "${title}${body}" ]; then answered issue-update; else answered issue-close; fi
+    status_line 200
+    jq -r --argjson n "${n}" ".[] | select(.number == \$n) | ${jq_expr}" "${STUB}/issues.json"
+    ;;
+  *) unexpected "${method} ${path}" ;;
+esac
