@@ -199,7 +199,7 @@ excused_case() { # 見つからなかった回数 遅れの最中に読んだ回
   : > "$d/sched/log.1"; : > "$d/lookup-lagged.1"
   for ((k = 0; k < $1; k++)); do echo "main-red-issue: 作成者の一覧に、この起動の起票がまだ無い" >> "$d/sched/log.1"; done
   for ((k = 0; k < $2; k++)); do echo x >> "$d/lookup-lagged.1"; done
-  CASE="並行: 遅れが原因の失敗の判定（見つからない $1 回・遅れの最中 $2 回）"
+  CASE="並行: 遅れが原因の失敗の判定（見つからない $1 回・遅れの最中 $2 回）" LOG="" RC=- STUB=$d
   eq "除く" "$(par_lag_excused "$d" 1 && echo yes || echo no)" "$3"
 }
 excused_case 2 2 yes
