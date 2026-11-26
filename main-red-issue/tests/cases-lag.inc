@@ -299,6 +299,20 @@ eq "一覧を捨てた" "$(changed_msg)" 1
 lost_seen_then_unlabeled success
 check "緑: 応答を失った起票のラベルを捨てた一覧で見た後に人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
 eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+# 起票の番号が CREATED で分かっていれば、ラベルを見たときに本文の起動の目印が（人の編集で）一時的に消えていても、
+# ラベルを見た事実は残す。その後に人がラベルを外して目印を戻しても close しない（緑・赤。PR #286 の 2 回目の指摘）
+seen_unmarked_then_unlabeled() { # [ラベルを外すときに、新しい run をこの結果にする]
+  seen_then_unlabeled "${1:-}"
+  hook run-list 3 edit 'map(if .number == 1100 then .body |= sub("<!-- main-red-by:9001-1 -->"; "") else . end)'
+  hook run-list 4 edit 'map(if .number == 1100 then .body += "\n<!-- main-red-by:9001-1 -->" else . end)'
+}
+seen_unmarked_then_unlabeled
+check "赤: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 1 ""; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
+eq "一覧を捨てた" "$(changed_msg)" 1
+seen_unmarked_then_unlabeled success
+check "緑: 目印が一時的に消えた間に捨てた一覧で見た起票のラベルを人が外したら、close しない" 0 nothing-to-close; eq "書き込み" "$(writes)" "issue-create"
+eq "1100 は open のまま" "$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" open
 # 対照: ラベルを一度も見ていない起票（一覧にも現れない）は、ラベルが付かなかったものとして close する
 new completed failure; labeled; fill_page; : > "$STUB/drop-label"
 check "対照: ラベルを一度も見ていない起票は close する" 1 ""; eq "書き込み" "$(writes)" "issue-create issue-close"
