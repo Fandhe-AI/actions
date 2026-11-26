@@ -399,6 +399,48 @@ json_repo b:b: z:z: y:y:
 mkdir fixtures && BLOB=$(head -c 5000 /dev/zero | tr '\0' a | git hash-object -w --stdin) &&
   git update-index --add --cacheinfo "120000,$BLOB,fixtures/long" || exit 2
 changed z/x; full "どの member にも属さない symlink の中身が長すぎる" unowned-link
+# ASCII の外の大文字小文字の畳み込み（ケルビン記号 U+212A は k と同じ名前になる FS がある）。変更パスは ASCII に
+# 限る（それ以外は unsafe-path）ので、ASCII の外の綴りが現れるのは symlink の中身だけ
+KELVIN=$(printf '\342\204\252')
+json_repo a:a: b:b: z:z:
+mkdir -p a/src b && echo x > b/k.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
+BLOB=$(printf 'x2\n' | git hash-object -w --stdin) && git update-index --add --cacheinfo "100644,$BLOB,b/${KELVIN}.json" || exit 2
+changed "b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス" unsafe-path
+if [ -e "$R/b/${KELVIN}.json" ]; then
+  # 大文字小文字を ASCII の外まで畳む FS（APFS など）でだけ、ケルビン記号の綴りのリンクから ASCII のファイルを開ける
+  json_repo a:a: b:b: z:z:
+  mkdir -p a/src b && echo x > b/k.json && ln -s "../b/${KELVIN}.json" a/fixture && git add -A || exit 2
+  changed b/k.json; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更（member の中）" "-p a -p b" 2/3
+  json_repo a:a: b:b: z:z:
+  mkdir -p fixtures b && echo x > b/k.json && ln -s "../b/${KELVIN}.json" fixtures/one.json && git add -A || exit 2
+  changed b/k.json; full "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更" unowned-link
+  changed z/x; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイル（変わらない）" "-p z" 1/3
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の綴りのリンクが指す、畳むと同じファイル" >&2
+fi
+# 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
+json_repo a:a: b:b: z:z:
+mkdir -p fixtures b && ln -s "../b/${KELVIN}.json" fixtures/one.json && git add -A || exit 2
+changed b/k.json; full "指す先の無いリンクの行き先に ASCII の外の文字" unowned-link
+# ディレクトリを指す symlink の、配下のリンクとしての自分自身は数えない（#285）
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > fixtures/d.txt && ln -s . fixtures/loop && git add -A || exit 2
+changed z/x; scoped "自分を含むディレクトリを指す symlink（配下に別のリンクが無い）" "-p z" 1/3
+changed fixtures/d.txt; full "自分を含むディレクトリを指す symlink（配下の変更）" unowned-link
+ln -s ../b fixtures/other && git add -A || exit 2
+changed z/x; full "自分を含むディレクトリを指す symlink（配下に別のリンク）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures/sub && ln -s .. fixtures/sub/up && git add -A || exit 2
+changed z/x; scoped "祖先を指す symlink（配下に別のリンクが無い）" "-p z" 1/3
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures/d && ln -s ../.. fixtures/d/root && git add -A || exit 2
+changed z/x; full "リポジトリのルートを指す symlink（配下に一覧のパス）" unowned-link
+# 指す先の無い symlink の経路に自分自身（解けない循環。どの変更でも直らない）
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s loop/x fixtures/loop && git add -A || exit 2
+changed z/x; scoped "自分を経路に含む、指す先の無い symlink" "-p z" 1/3
+ln -s nowhere fixtures/gone && ln -s gone/x fixtures/via && git add -A || exit 2
+changed z/x; full "指す先の無い symlink の経路に別の指す先の無い symlink" unowned-link
 json_repo b:b: z:z: y:y:
 git update-index --add --cacheinfo "160000,0123456789012345678901234567890123456789,vendor/sub" || exit 2
 changed z/x; scoped "どの member にも属さない submodule（参照の更新なしに中身は変わらない）" "-p z" 1/3

@@ -574,16 +574,31 @@ resolve_file() {
   esac
   shopt -u nocasematch
 }
-# symlink ごとに「種類<TAB>指す先」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、ルートは空。
-# file でたどれないものは ?）
+# symlink ごとに「種類<TAB>指す先<TAB>名前」を書く（種類は file・dir・none。指す先はルートからの相対で先頭に /、
+# ルートは空。file でたどれないものは ?）。下の awk は ASCII の大文字小文字だけを畳むので、ASCII の外の文字を含む
+# 行き先は綴りで比べられない（大文字小文字を ASCII の外まで畳む FS では、ケルビン記号 U+212A の名前で k のファイルを
+# 開ける）。変更パスは ASCII に限る（それ以外は unsafe-path）ので、そうした行き先が現れるのは symlink の中身だけ。
+# ファイルを指すものは全差分とファイルの同一性（-ef）で引き直し、指す先の無いものは解けないとする
 exec 6> "${work_dir}/link-targets" || finish internal-error
 i=0
 while [ "${i}" -lt "${#link_entries[@]}" ]; do
   target=${link_targets[i]}
   if [ "${link_kinds[i]}" = file ]; then
     if resolve_file "${root}/${link_names[i]}"; then target=${fpath:--}; else target="?"; fi
+    if [[ "${target}" == *[^\ -~]* ]]; then
+      file=${root}${target}
+      target="-"
+      for path in ${all_paths[@]+"${all_paths[@]}"}; do
+        [ "${file}" -ef "${root}/${path}" ] || continue
+        target=/${path}
+        # 一覧にあるものを優先する（同じファイルの別の綴りが全差分に 2 つあるとき）
+        grep -qxF -- "${path}" "${work_dir}/code.sorted" && break
+      done
+    fi
+  elif [[ "${target}" == *[^\ -~]* ]]; then
+    target="?"
   fi
-  printf '%s\t%s\n' "${link_kinds[i]}" "${target}" >&6 || finish internal-error
+  printf '%s\t%s\t%s\n' "${link_kinds[i]}" "${target}" "${link_names[i]}" >&6 || finish internal-error
   i=$((i + 1))
 done
 exec 6>&- || finish internal-error
@@ -595,24 +610,26 @@ fi
 # skip-globs で除外されなかった変更が指す先にある（または分からない）とき c、それ以外は s、書かないものは -。
 # - 通常ファイルを指すもの: 全差分に同じファイル（実体のパス）があるときだけ書く（skip-globs で除外された変更も含めて
 #   比べ、除外されたファイルを指すリンクも見落とさない）。一覧にあれば c
-# - ディレクトリを指すもの: 常に書く。配下（自身を含む）に一覧のパスか別の symlink（さらに先が変わりうる）があれば c
+# - ディレクトリを指すもの: 常に書く。配下（自身を含む）に一覧のパスか、判定中のリンク以外の symlink（さらに先が
+#   変わりうる）があれば c。祖先を指すリンクは自分自身が配下に入るので、それは数えない
 # - 指す先の無いもの（削除を含む）: 常に書く。行き先（経路の symlink は実体へ進めたもの）か配下が一覧にあるか、
-#   行き先かその経路に別の symlink（たどれなかったもの）があれば c。解けないもの（?）は c、外を指すもの（-）は s
+#   行き先かその経路に別の symlink（たどれなかったもの）があれば c。経路の自分自身（解けない循環で、どの変更でも
+#   直らない）は数えない。解けないもの（?）は c、外を指すもの（-）は s
 awk -F '\t' '
   function prefixes(set, p,   n, k, parts, acc) {
     n = split(tolower(p), parts, "/")
     acc = ""
     for (k = 1; k <= n; k++) {
       acc = acc "/" parts[k]
-      set[acc] = 1
+      set[acc]++
     }
   }
-  function has_ancestor(set, t,   n, k, parts, acc) {
+  function has_ancestor(set, t, own,   n, k, parts, acc) {
     n = split(substr(tolower(t), 2), parts, "/")
     acc = ""
     for (k = 1; k <= n; k++) {
       acc = acc "/" parts[k]
-      if (acc in set) return 1
+      if ((acc in set) && acc != own) return 1
     }
     return 0
   }
@@ -620,19 +637,24 @@ awk -F '\t' '
   FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; next }
   FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)] = 1; nlink++; next }
   {
-    kind = $1; t = $2; lt = tolower(t)
+    kind = $1; t = $2; lt = tolower(t); own = "/" tolower($3)
     if (kind == "file") {
       if (t == "?") flag = "c"
       else if (t == "-" || !(lt in all)) flag = "-"
       else flag = (lt in code) ? "c" : "s"
     } else if (kind == "dir") {
-      if (t == "") flag = (ncode > 0 || nlink > 0) ? "c" : "s"
-      else flag = ((lt in code_under) || (lt in link_under)) ? "c" : "s"
+      # 配下のリンクの数から、配下にある判定中のリンク自身を引く
+      if (t == "") flag = (ncode > 0 || nlink > 1) ? "c" : "s"
+      else {
+        others = (lt in link_under) ? link_under[lt] : 0
+        if (own == lt || index(own, lt "/") == 1) others--
+        flag = ((lt in code_under) || others > 0) ? "c" : "s"
+      }
     } else {
       if (t == "?") flag = "c"
       else if (t == "-") flag = "s"
       else if (t == "") flag = (ncode > 0) ? "c" : "s"
-      else flag = ((lt in code_under) || has_ancestor(link, t)) ? "c" : "s"
+      else flag = ((lt in code_under) || has_ancestor(link, t, own)) ? "c" : "s"
     }
     print flag
   }
