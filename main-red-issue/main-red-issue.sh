@@ -95,7 +95,7 @@ LABEL_PATH="repos/${GH_REPO}/labels/main-red%3A${WORKFLOW_ID}"
 LOOKUP_SINCE=$(($(date -u +%s) - 600))
 is_number "${LOOKUP_SINCE}" || die "時刻を読めない"
 export LOOKUP_SINCE
-# 作成者の一覧を 1 回の観測で読む回数。k 回目は 1 ページ (101 - k) 件の k ページ目を読み、前の回と k 件ずつ重ねる
+# 作成者の一覧を 1 回の観測で読む回数。k 回目は 1 ページ (101 - k) 件の k ページ目を読み、前の回と k - 1 件重ねる
 # （lookup_created。10 回で先頭から 910 件まで）
 LOOKUP_PAGES=10
 # 1 回の起動で使う REST API の呼び出しの予算（GITHUB_TOKEN の上限は repo あたり毎時 1,000 回で、並行した通知と分け合う）。
@@ -417,8 +417,7 @@ lookup_created() {
     gh_try api -X GET "repos/${GH_REPO}/issues" -f state=all -f "creator=github-actions[bot]" -f sort=created -f direction=desc \
       -F "per_page=${per_page}" -F "page=${page}" --jq "${LOOKUP_JQ}" || return 1
     IFS=$'\t' read -r length oldest numbers found <<< "${OUT}"
-    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${oldest}" =~ ^(0|[1-9][0-9]{0,14})$ ]] ||
-      ! [[ "${numbers}" =~ ^(-|[1-9][0-9]{0,14}(,[1-9][0-9]{0,14})*)$ ]]; then
+    if ! [[ "${length}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || ! [[ "${oldest}" =~ ^(0|[1-9][0-9]{0,14})$ ]]; then
       echo "main-red-issue: 作成者の一覧を読めない"
       return 1
     fi
@@ -432,6 +431,10 @@ lookup_created() {
       echo "main-red-issue: 作成者の一覧で、この起動の起票を見つけた"
       if [ "${found#*/}" = labeled ]; then saw_label "${number}"; saw_mine_label "${number}"; fi
       return 0
+    fi
+    if ! [[ "${numbers}" =~ ^(-|[1-9][0-9]{0,14}(,[1-9][0-9]{0,14})*)$ ]]; then
+      echo "main-red-issue: 作成者の一覧の番号を読めない"
+      return 1
     fi
     numbers=" ${numbers//,/ }"
     [ "${numbers}" != " -" ] || numbers=""
