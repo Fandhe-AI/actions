@@ -136,6 +136,7 @@ def graph:
   | need($shared[0] != null)
   | [.packages[] | member] as $members
   | (reduce $members[] as $m ({}; .[$m.dir] = $m)) as $by_dir
+  | (reduce $members[] as $m ({}; .[$m.dir | ascii_downcase] = $m)) as $by_dir_folded
   | (reduce $members[] as $m ({}; .[$m.name] = $m.dir)) as $by_name
   | need(($by_dir | length) == ($members | length) and ($by_name | length) == ($members | length))
 
@@ -181,8 +182,12 @@ def graph:
   | [$links | split("\n")[] | select(. != "")
       | (split("\t")[1:] | join("\t")) as $path
       | need(test("\\A[cs] (120000|160000) "))
-      | {flag: .[:1], member: ($path | nearest_member($by_dir))}] as $link_recs
-  | if any($link_recs[]; .member == null and .flag == "c") then stop("unowned-link") else . end
+      | {flag: .[:1], member: ($path | nearest_member($by_dir)), folded: ($path | ascii_downcase | nearest_member($by_dir_folded))}
+    ] as $link_recs
+  # 大文字小文字を区別しない FS では、member の dir と綴りだけ違う位置も同じ member の中になる。区別して選んだ持ち主と
+  # 違う member に当たるなら、読む crate が分からない
+  | if any($link_recs[]; (.member == null and .flag == "c") or (.folded != null and .folded.dir != .member.dir))
+    then stop("unowned-link") else . end
   | [$link_recs[] | .member // empty | .name] as $linked
 
   | [

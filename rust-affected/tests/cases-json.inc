@@ -361,6 +361,29 @@ mkdir fixtures && BLOB=$(printf 'a\0b' | git hash-object -w --stdin) && git upda
 changed z/x; full "どの member にも属さない symlink の中身に NUL（解けない）" unowned-link
 BLOB=$(printf 'a\nb' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,fixtures/nul" || exit 2
 full "どの member にも属さない symlink の中身に改行（解けない）" unowned-link
+# 経路の存在しない要素（またはディレクトリでない要素）の後の .. は、カーネルでは打ち消されず指す先が無くなる
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > b/data.json && ln -s ../b/tmp/../data.json fixtures/d && git add -A || exit 2
+changed b/tmp/x; full "どの member にも属さない、指す先の無い symlink（無いディレクトリの後の ..）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > b/data.json && : > b/tmp && ln -s ../b/tmp/../data.json fixtures/d && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（ファイルの後の ..）" unowned-link
+# 経路の symlink（指す先の無いもの）と大文字小文字だけ違う綴り
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s ../GONE/x.json fixtures/x.json && ln -s nowhere gone && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（経路の symlink と大文字小文字だけ違う）" unowned-link
+# symlink の位置と member の dir が大文字小文字だけ違う（区別しない FS では同じ member の中）
+json_repo b:b: z:z: y:y:
+BLOB=$(printf 'nowhere' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,B/link" || exit 2
+changed z/x; full "member の dir と大文字小文字だけ違う位置の symlink" unowned-link
+json_repo root:.: b:b: z:z:
+BLOB=$(printf 'nowhere' | git hash-object -w --stdin) && git update-index --add --cacheinfo "120000,$BLOB,B/link" || exit 2
+changed z/x; full "member の dir と大文字小文字だけ違う位置の symlink（ルートの package がある）" unowned-link
+# 中身が PATH_MAX を超える symlink は読まずに判定できないとする
+json_repo b:b: z:z: y:y:
+mkdir fixtures && BLOB=$(head -c 5000 /dev/zero | tr '\0' a | git hash-object -w --stdin) &&
+  git update-index --add --cacheinfo "120000,$BLOB,fixtures/long" || exit 2
+changed z/x; full "どの member にも属さない symlink の中身が長すぎる" unowned-link
 json_repo b:b: z:z: y:y:
 git update-index --add --cacheinfo "160000,0123456789012345678901234567890123456789,vendor/sub" || exit 2
 changed z/x; scoped "どの member にも属さない submodule（参照の更新なしに中身は変わらない）" "-p z" 1/3
@@ -729,6 +752,14 @@ ref_case "file の URL: \\ の区切り" unreadable-config .cargo/config.toml $'
 ref_case "file の URL: 途中のタブ" unreadable-config .cargo/config.toml $'[source.v]\nregistry = \'file://@ROOT@/x/.\t./@B@/a/idx\'' a/idx/f
 ref_case "file の URL: 先頭の空白（source）" unreadable-config .cargo/config.toml $'[source.v]\nregistry = " file://@R@/a/idx"' a/idx/f
 ref_case "file の URL: 先頭の空白（registries）" unreadable-config .cargo/config.toml $'[registries.my]\nindex = " file://@R@/a/idx"' a/idx/f
+# URL のパスの正規化（空のセグメントの後の .. は空のセグメントを打ち消す）と、ファイルのパスの解き方がずれる書き方
+for url in 'file://@R@/a/idx//../f' 'file://@R@/a/./idx' 'file://@R@/z/../a/idx' 'file://@R@/a/idx/.' 'file://@R@//a/idx'; do
+  ref_case "file の URL のパスの形: $url" unreadable-config .cargo/config.toml "[source.v]"$'\n'"registry = \"$url\"" a/idx/f/config.json
+done
+ref_case "file の URL のパスの形: 末尾の /" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "file://@R@/a/idx/"' a/idx/f
+# 設定のパスも、存在しない要素（またはファイル）の後の .. は字句的に打ち消さない
+ref_case "パスの無いディレクトリの後の .." unreadable-config .cargo/config.toml $'[env]\nX = { value = "a/tmp/../d.json", relative = true }' a/tmp/x
+ref_case "パスのファイルの後の .." unreadable-config .cargo/config.toml $'[build]\nrustc-wrapper = "a/Cargo.toml/../w.sh"' z/x
 ref_case "file の URL: 大文字の scheme" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "FILE://@R@/a/idx"' a/idx/f
 ref_case "file の URL: sparse+file" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "sparse+file://@R@/a/idx"' a/idx/f
 ref_case "file の URL: registries の index の %" unreadable-config .cargo/config.toml $'[registries.my]\nindex = "file://@R@/a/i%64x"' a/idx/f

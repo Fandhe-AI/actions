@@ -161,7 +161,8 @@ physical_dir() {
 # 設定が指す絶対パスを、作業ツリー上で要素ごとにたどる。リポジトリの外の symlink は実体へ進み、リポジトリの中の
 # symlink（ルートの直下を含む）と最後の要素の symlink は指す先を確かめないので 1 を返す。リポジトリの中なら ref_rel に
 # ルートからの相対パス、外なら空を入れる。大文字小文字を区別しない FS では別の綴りが同じファイルを指すので、
-# ルートとの比較は大文字小文字を区別しない（区別する FS では全体実行が増えるだけ）
+# ルートとの比較は大文字小文字を区別しない（区別する FS では全体実行が増えるだけ）。存在しない要素かディレクトリで
+# ない要素の後の .. は、カーネルでは打ち消されず開けない（その要素の追加・削除で意味が変わる）ので 1 を返す
 reference_path() {
   local rest=${1#/} cur="" comp next rc=0
   ref_rel=""
@@ -175,6 +176,10 @@ reference_path() {
     case "${comp}" in
       '' | .) continue ;;
       ..)
+        if [ -n "${cur}" ] && [ ! -d "${cur}" ]; then
+          rc=1
+          break
+        fi
         cur=${cur%/*}
         continue
         ;;
@@ -203,9 +208,11 @@ reference_path() {
 
 # 指す先の無いリンク $1（ルートからの相対）の中身 $2 を、作業ツリー上でたどれるところまで実体で解き（途中の symlink は
 # 実体へ進む）、残りは字句的につなぐ。ltarget にルートからの相対（先頭に /。ルートは空）を入れる。外を指すものは
-# 「-」、解けないもの（制御文字・空・実体のパスに制御文字）は「?」
+# 「-」、解けないもの（制御文字・空・実体のパスに制御文字・存在しない要素かディレクトリでない要素の後の ..）は「?」。
+# 存在しない要素の後の .. はカーネルでは打ち消されないので、字句的に打ち消すと、その要素が消えて切れたリンクを
+# 別の場所（変わっていないもの）と比べてしまう
 lexical_target() {
-  local text=$2 rest cur comp next
+  local text=$2 rest cur comp next missing=0
   ltarget="?"
   [ -n "${text}" ] && [[ "${text}" != *[[:cntrl:]]* ]] || return 0
   case "${text}" in
@@ -227,14 +234,18 @@ lexical_target() {
     esac
     case "${comp}" in
       '' | .) ;;
-      ..) cur=${cur%/*} ;;
+      ..)
+        [ "${missing}" = 0 ] || return 0
+        cur=${cur%/*}
+        ;;
       *)
         next=${cur}/${comp}
-        if [ -d "${next}" ]; then
+        if [ "${missing}" = 0 ] && [ -d "${next}" ]; then
           physical_dir "${next}/" || return 0
           cur=${physical%/}
         else
           cur=${next}
+          missing=1
         fi
         ;;
     esac
@@ -522,11 +533,16 @@ while IFS= read -r -d '' entry <&4; do
       link_kinds[${#link_kinds[@]}]="none"
       oid=${entry#* }
       oid=${oid%% *}
-      { link_text=$(git cat-file blob "${oid}" 2> /dev/null && printf x); } 2> /dev/null || finish internal-error
-      link_text=${link_text%x}
-      # コマンド置換は NUL を落とすので、読んだ長さが blob の大きさと違えば解かない
+      # 大きさを先に調べ、PATH_MAX（4096）を超える中身は読まずに解けないとする（カーネルも解かない）
       link_size=$(git cat-file -s "${oid}" 2> /dev/null) || finish internal-error
-      if [ "${link_size}" = "${#link_text}" ]; then lexical_target "${name}" "${link_text}"; else ltarget="?"; fi
+      [[ "${link_size}" =~ ^[0-9]+$ ]] || finish internal-error
+      ltarget="?"
+      if [ "${link_size}" -le 4096 ]; then
+        { link_text=$(git cat-file blob "${oid}" 2> /dev/null && printf x); } 2> /dev/null || finish internal-error
+        link_text=${link_text%x}
+        # コマンド置換は NUL を落とすので、読んだ長さが blob の大きさと違えば解かない
+        [ "${link_size}" != "${#link_text}" ] || lexical_target "${name}" "${link_text}"
+      fi
       link_targets[${#link_targets[@]}]=${ltarget}
     fi
     continue
@@ -551,6 +567,22 @@ has_under() {
   for path in "$@"; do
     case "/${path}" in
       "${dir}" | "${dir}"/*)
+        shopt -u nocasematch
+        return 0
+        ;;
+    esac
+  done
+  shopt -u nocasematch
+  return 1
+}
+# パスが、$2 以降の名前のどれか（ルートからの相対）と同じか、その配下か（大文字小文字を区別しない）
+is_under_any() {
+  local target=$1 name
+  shift
+  shopt -s nocasematch
+  for name in "$@"; do
+    case "${target}/" in
+      "/${name}"/*)
         shopt -u nocasematch
         return 0
         ;;
@@ -596,11 +628,7 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
         fi
         # 行き先か、その経路に、たどれなかった symlink（指す先の無いもの）があれば、その先が分からない（行き先は
         # 作業ツリーに無いので、その配下に symlink は無い）
-        for path in ${link_names[@]+"${link_names[@]}"}; do
-          case "${target}/" in
-            "/${path}"/*) code=1 ;;
-          esac
-        done
+        if is_under_any "${target}" ${link_names[@]+"${link_names[@]}"}; then code=1; fi
       fi
       ;;
   esac

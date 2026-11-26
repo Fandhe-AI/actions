@@ -149,13 +149,17 @@ def program_refs: program_refs(false);
 # {plain: true}（URL でない）。URL の解析は前後の空白と途中のタブ・改行を除き、file の URL の \ を / として扱い、
 # パーセントエンコードを解く（cargo はその後のパスを読む）。生の文字列と読む場所がずれないよう、ASCII の表示できる
 # 文字以外を含む値と、file の URL のパスに英数字と ._/+@- 以外（ホスト部・% エンコード・クエリ・フラグメント・\ など）を
-# 含むものは判定しない
+# 含むものは判定しない。URL の . と .. の扱い（空のセグメントの後の .. は空のセグメントを打ち消す）はファイルのパスと
+# 違うので、パスは空・.・.. のセグメントを含まないもの（末尾の / だけは許す）に限る
 def url_form:
   if test("[^!-~]") then fail else . end
   | ascii_downcase as $l
   | if ($l | test("\\A([a-z][a-z0-9.-]*\\+)*file:")) then
       .[(($l | index("file:")) + 5):] as $rest
-      | if ($rest | startswith("//") | not) or ($rest[2:] | startswith("/") | not) or ($rest | test("[^A-Za-z0-9._/+@-]")) then fail
+      | if ($rest | startswith("//") | not) or ($rest[2:] | startswith("/") | not) or ($rest | test("[^A-Za-z0-9._/+@-]"))
+          or ($rest[2:] | split("/") | .[1:] as $seg | any($seg[:-1][]; . == "" or . == "." or . == "..")
+            or $seg[-1] == "." or $seg[-1] == "..")
+        then fail
         else {file: $rest[2:]} end
     elif ($l | test("\\A[a-z][a-z0-9.+-]*:")) then {external: true}
     else {plain: true} end;
