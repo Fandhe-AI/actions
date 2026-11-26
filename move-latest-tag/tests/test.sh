@@ -2,8 +2,9 @@
 # move-latest-tag.sh を、gh と sleep を差し替えて検査する。
 # 使い方: test.sh <検査対象の bash> <move-latest-tag.sh>
 #
-# gh の stub は引数を解釈せず、呼び出しの引数をそのまま記録する（1 引数 1 行、呼び出しの
-# 終わりに ==== の行）。応答は「メソッドと宛先」の許可表だけで返し、表にない組は失敗させる。
+# gh の stub は引数を解釈せず、呼び出しの引数をそのまま記録する（形式は fmt_call:
+# 引数の個数 + NUL、続けて各引数 + NUL。改行を含む 1 引数と 2 引数を区別できる）。記録も期待も
+# 同じ fmt_call を通す（片方だけ形式が違うことが起きない）。応答は「メソッドと宛先」の許可表だけで返し、表にない組は失敗させる。
 # 各ケースは期待する呼び出しの並び（引数の完全一致）を expect で宣言し、check が記録と
 # 1 か所で突き合わせる。並びにない呼び出し・順序や引数の違い（空の --method=、余分な引数、
 # 値の欠落、PUT の compare など）は、すべてこの比較で失敗する。
@@ -16,12 +17,20 @@ trap 'rm -rf "$ROOT"' EXIT
 n=0 pass=0 fail=0
 TIP=$(printf 'a%.0s' $(seq 40)) OLD=$(printf 'b%.0s' $(seq 40)) OTHER=$(printf 'c%.0s' $(seq 40))
 
+# 呼び出し 1 件の記録形式。stub（$ROOT/fmt.sh として読み込む）と期待の生成が共有する唯一の関数。
+# 引数の個数と各引数を NUL で終えるので、引数の境界は内容（改行・空文字を含む）に左右されない。
+cat > "$ROOT/fmt.sh" << 'FMT'
+fmt_call() { printf '%s\0' "$#" "$@"; }
+FMT
+# shellcheck source=/dev/null
+. "$ROOT/fmt.sh"
+
 # 期待する呼び出し 1 件分の引数（REPO=o/r・BRANCH=main 固定）。script の呼び出しの完全な argv
-c_head() { printf '%s\n' api repos/o/r/git/ref/heads/main --jq .object.sha ====; }
-c_status() { printf '%s\n' api -i repos/o/r/git/ref/tags/latest ====; }
-c_get() { printf '%s\n' api repos/o/r/git/ref/tags/latest --jq .object.sha ====; }
-c_patch() { printf '%s\n' api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha ====; }
-c_post() { printf '%s\n' api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha ====; }
+c_head() { fmt_call api repos/o/r/git/ref/heads/main --jq .object.sha; }
+c_status() { fmt_call api -i repos/o/r/git/ref/tags/latest; }
+c_get() { fmt_call api repos/o/r/git/ref/tags/latest --jq .object.sha; }
+c_patch() { fmt_call api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha; }
+c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha; }
 
 # new <存在判定の HTTP status> <タグの GET の応答を 1 行ずつ>
 # GET の応答: 40 桁の値 / FAILTIP（失敗しつつ先端の SHA を stdout に出す）/ ERR（gh の失敗）/ EMPTY（成功だが空）/ HTML（16 進でない本文）。尽きたら最後の行を繰り返す。
@@ -35,10 +44,12 @@ new() {
   : > "$S/sleeps"
   : > "$S/gets"
   : > "$S/calls"
+  cp "$ROOT/fmt.sh" "$S/fmt.sh"
   cat > "$S/bin/gh" << 'GH'
 #!/bin/bash
 S=${STUB:?}
-{ printf '%s\n' "$@"; echo ====; } >> "$S/calls"
+. "$S/fmt.sh"
+fmt_call "$@" >> "$S/calls"
 # 応答のためだけに、メソッド（--method の次の引数。無ければ GET）と最初の宛先を拾う。
 # 正しさはここでは見ない（引数の完全一致は check が記録で見る）
 method=GET dest= incl= prev=
@@ -100,11 +111,11 @@ check() {
   local why=
   [ -f "$S/declared" ] || why="expect が宣言されていない"
   [ -z "$why" ] && ! cmp -s "$S/expected" "$S/calls" && why="呼び出しが期待と違う"
-  [ -z "$why" ] && grep -q '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
+  [ -z "$why" ] && grep -aq '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
   if [ "$2" -eq 0 ] && [ -z "$why" ]; then pass=$((pass + 1)); echo "ok   $1"; else
     fail=$((fail + 1)); echo "FAIL $1 ${why:+($why)}"; sed 's/^/     | /' "$S/out"
     echo "     rc=$rc sleeps=$(wc -l < "$S/sleeps")"
-    [ -z "$why" ] || diff "$S/expected" "$S/calls" | sed 's/^/     ~ /' | head -20
+    [ -z "$why" ] || diff <(od -An -c "$S/expected") <(od -An -c "$S/calls") | sed 's/^/     ~ /' | head -20
   fi
 }
 lines() { wc -l < "$1" | tr -d ' '; }
