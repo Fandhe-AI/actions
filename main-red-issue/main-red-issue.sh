@@ -393,9 +393,11 @@ observe() {
 # 一覧はページ番号で読むので、読んでいる間に前のページの Issue が減ると、後のページの Issue が読み終えたページへ移って
 # 見落とす（増えると重複して読む）。そこで、複数ページなら、最後のページを読んだ後に、それより前のページを読み直し、
 # 応答（そのページの全件の番号と管理対象の行）が最初に読んだときと同じことを確かめる。違えば一覧が変わったので、
-# 観測できなかったものとして先頭から観測し直す。1 ページで収まれば 1 回の応答なので読み直さない
+# 観測できなかったものとして先頭から観測し直す。1 ページで収まれば 1 回の応答なので読み直さない。
+# 読んだ内容（LISTED・LISTED_INFO と、SEEN・DONE への反映）は、読み直して同じと確かめた後にだけ反映する。捨てた一覧は
+# この起動の状態を変えない（捨てた一覧で見た番号を、次の観測で単体取得しない）
 read_list() {
-  local page length numbers number kind marks
+  local page length numbers number kind marks listed="" info=""
   local -a got=()
   LISTED="" LISTED_INFO="" LIST_PAGES=0
   for ((page = 1; ; page++)); do
@@ -415,10 +417,7 @@ read_list() {
         echo "main-red-issue: Issue の番号を読めない"
         return 1
       fi
-      LISTED="${LISTED} ${number}" LISTED_INFO="${LISTED_INFO} ${number}/${kind}/${marks}"
-      saw_label "${number}"
-      # 一覧に戻った番号は、また単体取得の対象にする
-      DONE=" ${DONE} " && DONE=${DONE// ${number} / } && DONE=${DONE% }
+      listed="${listed} ${number}" info="${info} ${number}/${kind}/${marks}"
     done <<< "$(sed 1d <<< "${OUT}")"
     [ "${length}" -ge 100 ] || break
   done
@@ -430,6 +429,12 @@ read_list() {
       echo "main-red-issue: Issue の一覧が読んでいる間に変わった（先頭から観測し直す）"
       return 1
     fi
+  done
+  LISTED=${listed} LISTED_INFO=${info}
+  for number in ${listed}; do
+    saw_label "${number}"
+    # 一覧に戻った番号は、また単体取得の対象にする
+    DONE=" ${DONE} " && DONE=${DONE// ${number} / } && DONE=${DONE% }
   done
 }
 

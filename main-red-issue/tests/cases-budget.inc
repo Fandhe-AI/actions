@@ -222,9 +222,28 @@ eq "確保量が式どおり" "$m" "$(need_of 1 2 0 0)"
 b=$((u + m))
 at_budget "$b" grow_after_reserve
 eq "予算 $b（ちょうど）で書き込む" "$(writes)" "issue-close"
-eq "予算 $b で、2 ページに増えた一覧を読む" "$([ "$(grep -c 'page=2' "$STUB/calls")" -ge 6 ] && echo yes)" yes
+eq "予算 $b で、増えた一覧の 2 ページ目を直前の確認と観測 5 回で読む" "$(list_pages | tr ' ' '\n' | grep -cx 2)" 6
 eq "予算 $b で、書いた後の観測が予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
 eq "予算 $b で、待ちを使い切って確かめられずに失敗する" "$RC/$(printf '%s\n' "$LOG" | grep -c '確かめられなかった')/$(tr '\n' ' ' < "$STUB/sleeps")" "1/1/5 10 20 "
 eq "書いた後の呼び出しが確保量以内" "$([ "$(($(rest_calls) - u))" -le "$m" ] && echo yes)" yes
 at_budget $((b - 1)) grow_after_reserve
 eq "予算 $((b - 1)) では書き込まない" "$(writes)" ""
+
+# 捨てた一覧は、この起動の状態（見た番号・DONE）を変えない。close の後の確かめる観測で、まだ見ていない管理対象の
+# Issue 60 件（2000〜2059）が一時的に開き直されて 1 ページ目に並び、2 ページ目を読む前にまとめて閉じられる（読み直しで
+# 捨てる）。捨てた一覧で見た番号を次の観測で単体取得しないので、確保量ちょうどの予算で止まらない
+reopen_burst() {
+  new completed success; issue 1; fill_page 99
+  edit ". + [range(2000; 2060) | {number: ., state: \"closed\", title: \"t\", body: \"<!-- main-red-issue:123 -->\n$K_F\nx\", $BOT, labels: [{name: \"main-red:123\"}]}]"
+  hook issue-close 1 edit 'map(if .number >= 2000 then .state = "open" else . end)'
+  hook issues-page 8 edit 'map(if .number >= 2000 then .state = "closed" else . end)'
+}
+CASE="捨てた一覧の副作用"
+SUT=$FULL; reopen_burst; run_sut
+eq "close して終わる" "$RC/$(writes)/$(sed -n 's/^result=//p' "$STUB/out")" "0/issue-close/closed"
+eq "捨てた一覧は観測し直す" "$(printf '%s\n' "$LOG" | grep -c '一覧が読んでいる間に変わった')" 1
+eq "捨てた一覧で見た番号を単体取得しない" "$(grep -cE 'issues/20[0-5][0-9]( |$)' "$STUB/calls")" 0
+read -r u m <<< "$(reserve_line 1)"
+b=$((u + m))
+at_budget "$b" reopen_burst
+eq "確保量ちょうど（$b）で止まらない" "$RC/$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0/0
