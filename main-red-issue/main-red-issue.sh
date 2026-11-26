@@ -293,6 +293,10 @@ LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0)
 CREATE=none     # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
 CREATED=""      # その番号
 SEEN=""         # 管理対象のラベルが付いているところを見た番号（起票の応答・作成者の一覧・ラベルの一覧・単体取得のどれか）
+MINE_LABELED="" # 起動の目印（この起動の起票の本文に入れたもの）がある行にラベルが付いているのを見た番号。読み直しで捨てた
+                # ラベルの一覧からも残す。ラベルが付かなかった起票（ORPHAN）と判定しない根拠にだけ使い、単体取得の対象には
+                # しない（目印は人が本文に書けるので、目印だけで単体取得の対象や管理対象の判断を増やさない。誤って入っても、
+                # その番号を close しない側にしか働かない）
 CLOSED=""       # close の応答を受け取った番号
 UPDATED=""      # 更新の応答を受け取った番号
 LABEL_SENT=""   # ラベルの作成の応答を受け取った
@@ -335,6 +339,7 @@ lookup_created() {
         return 1
       fi
       CREATE="done" CREATED=${number}
+      echo "main-red-issue: 作成者の一覧で、この起動の起票を見つけた"
       if [ "${found#*/}" = labeled ]; then saw_label "${number}"; fi
       return 0
     fi
@@ -428,9 +433,12 @@ read_list() {
       fi
       listed="${listed} ${number}" info="${info} ${number}/${kind}/${marks}"
       # この起動の起票にラベルが付いているのを見た事実は、一覧を捨てても残す（後で人がラベルを外したら、ラベルが付かなかった
-      # 起票と取り違えて close しないため。ORPHAN の判定は SEEN だけを根拠にする）。一覧の確からしさとは関係なく、この行の
-      # 応答で分かった事実なので、確かめる前に反映してよい。ほかの番号は、捨てた一覧から単体取得を増やさないよう反映しない
-      if [ "${number}" = "${CREATED}" ]; then saw_label "${number}"; fi
+      # 起票と取り違えて close しないため）。この起動の起票は、行の起動の目印で分かる（起票の応答を失って番号が分からない
+      # 間も。ラベルが付かなかった起票と判定するのも、本文に起動の目印がある Issue だけ）。一覧の確からしさとは関係なく、
+      # この行の応答で分かった事実なので、確かめる前に反映してよい。SEEN には入れない（捨てた一覧から単体取得を増やさない）
+      if has " ${marks//,/ }" "${NOTIFY_RUN_ID}-${NOTIFY_RUN_ATTEMPT}"; then
+        has "${MINE_LABELED}" "${number}" || MINE_LABELED="${MINE_LABELED} ${number}"
+      fi
     done <<< "$(sed 1d <<< "${OUT}")"
     [ "${length}" -ge 100 ] || break
   done
@@ -514,8 +522,9 @@ classify() { # 番号 種別 目印
       if [ -z "${KEEP}" ]; then KEEP=$1 KEEP_KIND=$2 KEEP_BY=$3; fi
       ;;
     unlabeled)
-      # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票
-      if ! has "${SEEN}" "$1"; then ORPHAN=$1; fi
+      # 調べる番号は SEEN か CREATED なので、SEEN に無ければこの起動の起票。一度でもラベルを見ていれば（SEEN と、捨てた
+      # 一覧で見た MINE_LABELED）、人が外したものとして触らない
+      if ! has "${SEEN} ${MINE_LABELED}" "$1"; then ORPHAN=$1; fi
       ;;
   esac
   KINDS="${KINDS} $1/$2" MARKS="${MARKS} $1=$3"
