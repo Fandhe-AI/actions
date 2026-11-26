@@ -582,8 +582,9 @@ resolve_file() {
 # ファイルになる（リンク数が 2 以上のものは find -links +1 を 1 回でまとめて調べる）。これらのファイルとディレクトリを
 # 指すものは、綴りでなくファイルの同一性（inode）で比べる。inode は、全差分のパス・一覧のパスの祖先のディレクトリ・
 # symlink の親の祖先のディレクトリをまとめて ls -di で 1 回だけ求め（inode だけで比べるので、別の FS の同じ番号は
-# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。どちらも ls の出力からは行の先頭の番号だけを読み、名前は
-# 読まない（GNU ls は QUOTING_STYLE などで名前を引用して出す）。指す先の無いものは解けないとする
+# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。どちらも ls の出力の名前をキーにしない（GNU ls は
+# QUOTING_STYLE などで名前を引用して出す）。行き先は行の先頭の番号だけを読み、まとめて求めるものは渡した順で対応づけて
+# 名前の一致を確かめる。指す先の無いものは解けないとする
 : > "${work_dir}/file-targets" || finish internal-error
 : > "${work_dir}/file-index" || finish internal-error
 i=0
@@ -660,20 +661,26 @@ if [ "${by_inode}" = 1 ]; then
     case "${path}" in */*) add_ancestors "${path%/*}" ;; esac
   done
   if [ -s "${work_dir}/inode-paths" ]; then
-    # パスは ASCII の表示できる文字だけ（改行を含まない）。ls の出力の名前は表示用に変換されうる（GNU ls は
-    # QUOTING_STYLE などで引用する）ので読まず、各行の先頭の番号だけを、渡したパスに渡した順で対応づける。-f で
-    # 並べ替えさせず、渡す前に C の順に揃えて重複を除くので、並べ替える ls でも対応は崩れない。件数が合わないか、
-    # 番号と名前の形でない行があれば internal-error
+    # パスは ASCII の表示できる文字だけ（タブも改行も含まない）。各行の先頭の番号を、渡したパスに渡した順で対応づけ、
+    # 番号の後の名前が渡したパスと完全に一致することを 1 行ずつ確かめる（ls の出力の名前をキーにしない）。GNU ls は
+    # QUOTING_STYLE で名前を引用して出し、ロケールの順に並べ替えうるので、QUOTING_STYLE=literal と LC_ALL=C で上書きし、
+    # -f で並べ替えさせない（BSD ls は QUOTING_STYLE を読まない）。渡す前に C の順に揃えて重複を除くので、C の順に
+    # 並べ替える ls でも対応は崩れない。件数が合わないか、番号と名前の形でないか、名前が一致しない行があれば internal-error
     LC_ALL=C sort -u < "${work_dir}/inode-paths" > "${work_dir}/inode-paths.sorted" || finish internal-error
-    (cd "${root}" && tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C xargs -0 ls -dfi1L --) \
+    (cd "${root}" && tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C QUOTING_STYLE=literal xargs -0 ls -dfi1L --) \
       > "${work_dir}/inode-numbers" 2> /dev/null || finish internal-error
     LC_ALL=C awk '
       FILENAME == ARGV[1] {
-        if (NF < 2 || $1 !~ /^[0-9]+$/) { bad = 1; exit }
-        ino[++n] = $1
+        # BSD ls は番号の桁を左の空白で揃える。番号と名前の間は空白 1 つ
+        if (!match($0, /^ *[0-9]+ /)) { bad = 1; exit }
+        num = substr($0, 1, RLENGTH - 1)
+        sub(/^ +/, "", num)
+        ino[++n] = num
+        name[n] = substr($0, RLENGTH + 1)
         next
       }
       {
+        if ((name[FNR] "") != ($0 "")) { bad = 1; exit }
         print ino[FNR] "\t" $0
         m = FNR
       }

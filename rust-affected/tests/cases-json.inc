@@ -489,13 +489,21 @@ odd_bulk_ls '$p'; changed z/x; full "ハードリンクのファイルを指す�
 odd_bulk_ls '1s/^ *[0-9]*/?/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号が無い）" internal-error
 odd_bulk_ls '1s/^\( *[0-9]*\)/\1x/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の後が空白でない）" internal-error
 odd_bulk_ls '1s/^\( *[0-9]*\) .*/\1/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が無い）" internal-error
-# -f を無視して名前の順に並べ替える ls でも、渡す前に揃えてあるので対応は崩れない
+odd_bulk_ls '1s/^\( *[0-9]* \)/\1x/'; changed z/x; full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が渡したパスと違う）" internal-error
+# -f を無視して名前の順（C の順）に並べ替える ls でも、渡す前に揃えてあるので対応は崩れない
 SLS=$ROOT/sortls-$n
 mkdir -p "$SLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1L -- "$@"\n' \
   "$(PATH=$REAL_PATH command -v ls)" "$(PATH=$REAL_PATH command -v ls)" > "$SLS/ls" && chmod +x "$SLS/ls" || exit 2
 TEST_PATH=$SLS:$FAKE:$REAL_PATH
 changed b/a.json; full "ハードリンクのファイルを指すリンク（並べ替える ls・別の名前の変更）" unowned-link
 changed z/x; scoped "ハードリンクのファイルを指すリンク（並べ替える ls・変わらない）" "-p z" 1/3
+# 別の順（ここでは逆順。ロケールの順なども同じ）に並べ替える ls は、名前が渡したパスと一致しないので internal-error
+RLS=$ROOT/revls-$n
+mkdir -p "$RLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1Lr -- "$@"\n' \
+  "$(PATH=$REAL_PATH command -v ls)" "$(PATH=$REAL_PATH command -v ls)" > "$RLS/ls" && chmod +x "$RLS/ls" || exit 2
+TEST_PATH=$RLS:$FAKE:$REAL_PATH
+changed b/a.json; full "ハードリンクのファイルを指すリンク（逆順に並べ替える ls・別の名前の変更）" internal-error
+changed z/x; full "ハードリンクのファイルを指すリンク（逆順に並べ替える ls・変わらない）" internal-error
 TEST_PATH=$FAKE:$REAL_PATH
 min_path() { # 除く道具（無ければ空）
   local d=$ROOT/min-$n-${1:-none} t
@@ -509,38 +517,54 @@ min_path() { # 除く道具（無ければ空）
 # 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
 min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
 TEST_PATH=$FAKE:$REAL_PATH
-# ls が名前を引用して出しても（GNU ls の QUOTING_STYLE）、同一性の照合の判定は変わらない（名前を ls の出力から読まない）。
+# 呼び出し元が GNU ls の QUOTING_STYLE で名前を引用させていても、literal で上書きするので判定は変わらない。
+# 上書きしても引用する ls なら、名前が渡したパスと一致しないので internal-error（全体実行）に倒す。
 # 引用されて形の変わる名前（空白を含む）の別名と、追跡していない symlink を通した配下の変更で確かめる
-quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない）
+q_expect() { # 名前 期待（scoped か理由） [scope 件数]。Q_FORCE が空でなければ、期待によらず Q_FORCE の理由で全体実行
+  if [ -n "$Q_FORCE" ]; then
+    full "$1" "$Q_FORCE"
+  elif [ "$2" = scoped ]; then
+    scoped "$1" "$3" "$4"
+  else
+    full "$1" "$2"
+  fi
+}
+quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない） [Q_FORCE]
+  Q_FORCE=${4:-}
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
   TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
-  changed "b/a b.json"; full "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前の変更）" unowned-link
-  changed z/x; SKIPPED="b/a b.json"; scoped "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前が skip だけ）" "-p z" 1/3; SKIPPED=""
+  changed "b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前の変更）" unowned-link
+  changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前が skip だけ）" scoped "-p z" 1/3; SKIPPED=""
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln b/k.json "b/d${KELVIN}x.json" &&
     ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json "b/a b.json" fixtures || exit 2
   TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
-  changed z/x; SKIPPED="b/a b.json"; scoped "$1: ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" "-p z" 1/3; SKIPPED=""
-  changed "b/a b.json"; full "$1: ASCII の外の名前のファイルを指すリンク（同じファイルの空白を含む名前の変更）" unowned-link
+  changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" scoped "-p z" 1/3; SKIPPED=""
+  changed "b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルの空白を含む名前の変更）" unowned-link
   json_repo b:b: z:z: y:y:
   mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && ln -s "d${KELVIN}" "b/al ias" &&
     git add -A -- fixtures "b/d${KELVIN}" || exit 2
   TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3
-  changed "b/al ias/x"; full "$1: ASCII の外の名前のディレクトリを指すリンク（別名を通した配下の変更）" unowned-link
-  changed z/x; scoped "$1: ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" "-p z" 1/3
-  TEST_PATH=$FAKE:$REAL_PATH QSTYLE=""
+  changed "b/al ias/x"; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（別名を通した配下の変更）" unowned-link
+  changed z/x; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" scoped "-p z" 1/3
+  TEST_PATH=$FAKE:$REAL_PATH QSTYLE="" Q_FORCE=""
 }
-QLS=$ROOT/quoting-ls
-mkdir -p "$QLS" && {
-  printf '#!/bin/sh\nreal='\''%s'\''\n' "$(PATH=$REAL_PATH command -v ls)"
-  # 行の先頭の番号の後の名前を、GNU ls の QUOTING_STYLE=shell-always と同じく ' で囲む
-  cat << 'EOF'
+# 偽の ls: 先頭の番号の後の名前を、GNU ls の QUOTING_STYLE=shell-always と同じく ' で囲む。1 つは常に囲み、
+# もう 1 つは GNU ls と同じく QUOTING_STYLE=literal のときだけそのまま出す（gls の無い macOS でも上書きの有無を見る）
+fake_quoting_ls() { # 置き場所 そのまま出す条件の sh の式
+  mkdir -p "$1" && {
+    printf '#!/bin/sh\nreal='\''%s'\''\nif %s; then exec "$real" "$@"; fi\n' "$(PATH=$REAL_PATH command -v ls)" "$2"
+    cat << 'EOF'
 out=$("$real" "$@") || exit
 printf '%s\n' "$out" | sed "s/^\( *[0-9][0-9]*\) \(.*\)\$/\1 '\2'/"
 EOF
-} > "$QLS/ls" && chmod +x "$QLS/ls" || exit 2
-quoting_cases "名前を引用して出す偽の ls" "$QLS" ""
+  } > "$1/ls" && chmod +x "$1/ls" || exit 2
+}
+fake_quoting_ls "$ROOT/quoting-ls" false
+quoting_cases "常に名前を引用して出す偽の ls" "$ROOT/quoting-ls" "" internal-error
+fake_quoting_ls "$ROOT/quoting-ls-env" '[ "${QUOTING_STYLE-}" = literal ]'
+quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$ROOT/quoting-ls-env" shell-always
 # GNU ls の QUOTING_STYLE の各値。GNU ls が無ければ gls（macOS の coreutils）を ls として使い、どちらも無ければ飛ばす
 GLS=none
 case "$(PATH=$REAL_PATH ls --version 2> /dev/null)" in
