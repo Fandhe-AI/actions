@@ -196,7 +196,7 @@ eq "close" "$(open_numbers)" ""
 new completed success; issue 1 '| .user.type = "User"'
 check "login が同じでも Bot でなければ対象外" 0 nothing-to-close; no_write
 new completed success; issue null
-check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '番号を読めない')" 5
+check "番号を読めない Issue" 1 ""; no_write; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '一覧を読めない$')" 5
 many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる（ほかは同じ bot が作った、目印の無い Issue）
   new completed success
   jq -n "[range(1; 103) | {number: ., repository_url: \"https://api.github.com/repos/o/r\", state: \"open\", title: \"t\",
@@ -205,7 +205,7 @@ many() { # 番号 1 だけが自作で、一覧では 2 ページ目になる（
 }
 many
 check "2 ページ目も close" 0 closed
-eq "100 件ずつ 2 ページ（観測 3 回）" "$(op_count issues-page)" 6
+eq "100 件ずつ 2 ページ（観測 3 回。各回で 1 ページ目を読み直す）" "$(op_count issues-page)" 9
 eq "他人の Issue は取得しない（残す Issue・直前の確認・close したもの）" "$(op_count issue-get)" 3
 eq "close" "$(count '.state == "closed"') $(jq -r '.[0].state' "$STUB/issues.json")" "1 closed"
 many; printf 'pass\ngh: x (HTTP 502)\n%.0s' 1 2 3 4 > "$STUB/fail/issues-page"
@@ -570,7 +570,7 @@ check "重複を close できなければ、残りを整理して失敗で終わ
 # 書き込みの入口は gh_write だけ。gh の呼び出しは gh_try（状態を見ない）と gh_status（状態行から状態を取る）だけ
 CASE="書き込みの入口"; LOG=""
 eq "gh の呼び出し" "$(grep -nE '(^|[^a-z_.-])gh (api --include )?"' "$SUT" | grep -c .)" 2
-eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 2 gh_try api -X GET;'
+eq "gh_try のメソッド" "$(grep -oE 'gh_try api -X [^ ]+' "$SUT" | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 3 gh_try api -X GET;'
 eq "gh_status の書き込み" "$(grep -cE 'gh_status -X "\$@"' "$SUT")" 1
 eq "状態を標準エラーから取らない" "$(grep -cE '\$\{ERR\}"? *\|([^|]|$)|< *"\$\{ERR\}"|grep[^|]*HTTP' "$SUT")" 0
 eq "gh_write のメソッド" "$(grep -oE 'gh_write [A-Z]+' "$SUT" | sort | tr '\n' ';')" 'gh_write PATCH;gh_write PATCH;gh_write PATCH;gh_write POST;gh_write POST;'

@@ -182,3 +182,51 @@ new completed failure; labeled
 for i in $(seq 1 40); do hook run-list "$i" rerun completed failure; done
 check "run が変わり続ける" 1 ""; no_write
 eq "待ち時間の合計は 35 秒" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 10 20 "
+
+# --- ページの間で一覧が変わる（#274）。一覧はページ番号で読むので、前のページの Issue が減ると後のページの Issue が読み
+# 終えたページへ移る。複数ページなら最後より前のページを読み直して同じか確かめ、違えば先頭から観測し直す
+# （1 ページ目は同じ bot の目印の無い 100 件 1000〜1099、管理対象の 1 は 2 ページ目の先頭）
+fill_page() { # 件数（既定 100）。番号 1000 から
+  edit ". + [range(1000; 1000 + ${1:-100}) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+    user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]"
+}
+shrink='map(if .number == 1050 then .state = "closed" else . end)'
+grow='. + [{number: 2000, state: "open", title: "t", body: "x", repository_url: "https://api.github.com/repos/o/r", user: {login: "github-actions[bot]", type: "Bot"}, labels: [{name: "main-red:123"}]}]'
+changed_msg() { printf '%s\n' "$LOG" | grep -c '一覧が読んでいる間に変わった'; }
+for c in "縮む:$shrink" "伸びる:$grow" "入れ替わる:$shrink | $grow"; do
+  name=${c%%:*} e=${c#*:}
+  new completed success; issue 1; fill_page; hook issues-page 2 edit "$e"
+  check "緑: 1 ページ目を読んだ後に一覧が${name}" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+  eq "観測し直す" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "; eq "理由を出す" "$(changed_msg)" 1
+  new completed failure; labeled; issue 1; fill_page; hook issues-page 2 edit "$e"
+  check "赤: 1 ページ目を読んだ後に一覧が${name}（起票しない）" 0 already-open; no_write; eq "理由を出す" "$(changed_msg)" 1
+done
+# 読み直しの途中で変わっても、観測し直す
+new completed success; issue 1; fill_page; hook issues-page 3 edit "$shrink"
+check "読み直す前に一覧が縮む" 0 closed; eq "観測し直す" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+# 縮んだ後、読み直す前に先頭へ 1 件増えると、管理対象は 2 ページ目へ戻り、1 ページ目の管理対象の行と件数は最初と同じ
+# になる。全件の番号も比べるので気づく
+new completed success; issue 1; fill_page; hook issues-page 2 edit "$shrink"; hook issues-page 3 edit "$grow"
+check "縮んでから読み直す前に伸びる（件数と管理対象の行は同じ）" 0 closed; eq "残さない" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 0
+eq "理由を出す" "$(changed_msg)" 1
+# 管理対象の行だけが変わる（番号は同じ）ときも、応答が違うので観測し直す
+new completed failure; labeled; issue 1; issue 1001 '| .body = "<!-- main-red-issue:123 -->\n'"$K_U"'\nx"'; fill_page 99
+hook issues-page 2 edit 'map(if .number == 1001 then .body = "<!-- main-red-issue:123 -->\n<!-- main-red-kind:failure -->\nx" else . end)'
+check "読んでいる間に 1 ページ目の管理対象の種別が変わる" 0 already-open; eq "理由を出す" "$(changed_msg)" 1
+# 3 ページ: 2 ページ目を読み直す前に 2 ページ目が縮む・3 ページ目を読む前に 1 ページ目が縮む
+new completed success; issue 1; fill_page 200; hook issues-page 3 edit "$shrink"
+check "3 ページ: 3 ページ目を読む前に縮む" 0 closed; eq "理由を出す" "$(changed_msg)" 1
+new completed success; issue 1; fill_page 200; hook issues-page 5 edit 'map(if .number == 1150 then .state = "closed" else . end)'
+check "3 ページ: 2 ページ目を読み直す前に縮む" 0 closed; eq "理由を出す" "$(changed_msg)" 1
+eq "1 観測で 3 ページと読み直し 2 ページ" "$(head -n 5 "$STUB/ops" | grep -c . )" 5
+# 変わり続けて確かめられなければ、書かずに失敗する
+new completed success; issue 1; fill_page
+for k in 2 5 8 11 14; do # 1 件 close して 1 件足す（2 ページのまま）
+  hook issues-page "$k" edit "map(if .number == $((1000 + k)) then .state = \"closed\" else . end) | . + [first(.[] | select(.number == 1099)) | .number = $((3000 + k))]"
+done
+check "一覧が変わり続ければ失敗" 1 ""; no_write; eq "残す" "$(open_numbers | tr ' ' '\n' | grep -cx 1)" 1; eq "理由を出す" "$(changed_msg)" 5
+# 1 ページで収まれば読み直さない（ちょうど 99 件と、100 件で 2 ページ目が空になるとき）
+new completed success; issue 1; fill_page 98
+check "1 ページなら読み直さない" 0 closed; eq "観測 2 回と直前の確認で 3 回" "$(op_count issues-page)" 3
+new completed success; fill_page 100
+check "100 件ちょうどなら 2 ページ目（空）を読み、1 ページ目を読み直す" 0 nothing-to-close; eq "3 回" "$(op_count issues-page)" 3
