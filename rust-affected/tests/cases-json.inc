@@ -421,7 +421,7 @@ if [ -e "$R/b/${KELVIN}.json" ]; then
   changed b/k.json; full "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更" unowned-link
   changed z/x; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイル（変わらない）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の綴りのリンクが指す、畳むと同じファイル" >&2
+  skip 3 "大文字小文字を ASCII の外まで畳む FS ではない" "ASCII の外の綴りのリンクが指す、畳むと同じファイル"
 fi
 # ASCII の外の文字を含むディレクトリを指すリンクは、配下の一覧のパスと別のリンクをディレクトリの同一性で比べる
 json_repo b:b: z:z: y:y:
@@ -440,7 +440,7 @@ if [ -e "$R/b/dk/x" ]; then
     git update-index --add --cacheinfo "120000,$(printf . | git hash-object -w --stdin),fixtures/dk/up" || exit 2
   changed z/x; scoped "自分を含む ASCII の外の名前のディレクトリを指すリンク（配下に別のリンクが無い）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
+  skip 4 "大文字小文字を ASCII の外まで畳む FS ではない" "ASCII の外の名前のディレクトリを指すリンク"
 fi
 # ASCII の外の名前のファイルを指すリンクは、全差分のうち同じファイル（-ef）のどれかが一覧にあれば c。git の checkout は
 # ハードリンクを作らないが、作業ツリーで後から作られたもの（追跡していない別名を含む）も同じファイルとして扱う
@@ -465,6 +465,39 @@ broken_path() { # 失敗させる道具
 broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
 broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
 broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
+# 実物の道具の出力を sed で変える偽の道具を WRAP_DIR に作る。実物の出力を一時ファイルに受けてから変えるので、実物と sed の
+# どちらかが失敗すると印 $RA_WRAP_MARK.fail を残して非ゼロで終わり、出力が変わったときだけ印 $RA_WRAP_MARK.ok を残す
+WRAP_N=0
+wrap_tool() { # 道具 sed の式 [実物をそのまま呼ぶ条件の sh の式]
+  WRAP_N=$((WRAP_N + 1)) WRAP_DIR=$ROOT/wrap-$WRAP_N
+  mkdir -p "$WRAP_DIR" && printf '%s\n' "$2" > "$WRAP_DIR/expr.sed" && {
+    printf '#!/bin/sh\nreal='\''%s'\''\nexpr='\''%s'\''\nif %s; then exec "$real" "$@"; fi\n' \
+      "$(PATH=$REAL_PATH command -v "$1")" "$WRAP_DIR/expr.sed" "${3:-false}"
+    cat << 'EOF'
+m=${RA_WRAP_MARK:?} out=$RA_WRAP_MARK.out.$$
+"$real" "$@" > "$out" && sed -f "$expr" "$out" > "$out.new" || { : > "$m.fail"; exit 97; }
+cmp -s "$out" "$out.new" || : > "$m.ok"
+cat "$out.new"
+EOF
+  } > "$WRAP_DIR/$1" && chmod +x "$WRAP_DIR/$1" || exit 2
+}
+# 偽の道具を通す検査。検査ごとに印の場所を決めて走らせ、検査対象の結果とは別に、変換が行われ（ok の印がある）、実物と
+# sed のどちらも失敗していない（fail の印が無い）ことを 1 件として確かめる
+wrapped() { # 検査の関数 名前 その他の引数…
+  WRAP_N=$((WRAP_N + 1))
+  export RA_WRAP_MARK=$ROOT/wrap-mark-$WRAP_N
+  "$@"
+  if [ -e "$RA_WRAP_MARK.ok" ] && [ ! -e "$RA_WRAP_MARK.fail" ]; then ok; else ng "$2: 偽の道具の変換が行われていないか、実物か sed が失敗した"; fi
+  unset RA_WRAP_MARK
+}
+# リンク数を調べる find の出力が、渡したパスのどれとも完全に一致しない行を含むなら（終了コードが 0 でも）internal-error
+odd_find() { wrap_tool find "$1" && TEST_PATH=$WRAP_DIR:$FAKE:$REAL_PATH; } # 出力に通す sed の式
+odd_find 'p'; changed z/x; wrapped scoped "ハードリンクのファイルを指すリンク（find が同じ行を重ねて出す）" "-p z" 1/3
+odd_find 's/.*/"&"/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が名前を引用する）" internal-error
+odd_find 'y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が名前を大文字にする）" internal-error
+odd_find '$s/$/\
+\/nowhere\/extra/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（find が渡していないパスを出す）" internal-error
+TEST_PATH=$FAKE:$REAL_PATH
 # 行き先の inode を 1 件ずつ求める ls（絶対パスで呼ぶ）だけが失敗するか、想定外の出力なら、解けないとして c
 odd_ls() { # 絶対パスで呼ばれたときの sh の本文
   local d=$ROOT/oddls-$n
@@ -474,7 +507,30 @@ odd_ls() { # 絶対パスで呼ばれたときの sh の本文
 }
 odd_ls 'exit 2'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls が失敗）" unowned-link
 odd_ls 'echo "x y"; exit 0'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls の想定外の出力）" unowned-link
-TEST_PATH=$FAKE:$REAL_PATH
+# まとめて求める ls（相対パスで呼ぶ）の出力が、渡したパスと対応しない（件数が違う・番号と名前の形でない）なら、
+# 終了コードが 0 でも照合を省かず internal-error
+odd_bulk_ls() { wrap_tool ls "$1" 'case "$3" in /*) true ;; *) false ;; esac' && TEST_PATH=$WRAP_DIR:$FAKE:$REAL_PATH; } # sed の式
+odd_bulk_ls 's/^/  /'; changed z/x; wrapped scoped "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の前の空白が多い）" "-p z" 1/3
+odd_bulk_ls '$d'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が足りない）" internal-error
+odd_bulk_ls '$p'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の行が多い）" internal-error
+odd_bulk_ls '1s/^ *[0-9]*/?/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号が無い）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\)/\1x/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の番号の後が空白でない）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]*\) .*/\1/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が無い）" internal-error
+odd_bulk_ls '1s/^\( *[0-9]* \)/\1x/'; changed z/x; wrapped full "ハードリンクのファイルを指すリンク（まとめて求める ls の名前が渡したパスと違う）" internal-error
+# -f を無視して名前の順（C の順）に並べ替える ls でも、渡す前に揃えてあるので対応は崩れない
+SLS=$ROOT/sortls-$n
+mkdir -p "$SLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1L -- "$@"\n' \
+  "$(PATH=$REAL_PATH command -v ls)" "$(PATH=$REAL_PATH command -v ls)" > "$SLS/ls" && chmod +x "$SLS/ls" || exit 2
+TEST_PATH=$SLS:$FAKE:$REAL_PATH
+changed b/a.json; full "ハードリンクのファイルを指すリンク（並べ替える ls・別の名前の変更）" unowned-link
+changed z/x; scoped "ハードリンクのファイルを指すリンク（並べ替える ls・変わらない）" "-p z" 1/3
+# 別の順（ここでは逆順。ロケールの順なども同じ）に並べ替える ls は、名前が渡したパスと一致しないので internal-error
+RLS=$ROOT/revls-$n
+mkdir -p "$RLS" && printf '#!/bin/sh\ncase "$3" in /*) exec "%s" "$@" ;; esac\nshift 2\nexec "%s" -di1Lr -- "$@"\n' \
+  "$(PATH=$REAL_PATH command -v ls)" "$(PATH=$REAL_PATH command -v ls)" > "$RLS/ls" && chmod +x "$RLS/ls" || exit 2
+TEST_PATH=$RLS:$FAKE:$REAL_PATH
+changed b/a.json; full "ハードリンクのファイルを指すリンク（逆順に並べ替える ls・別の名前の変更）" internal-error
+changed z/x; full "ハードリンクのファイルを指すリンク（逆順に並べ替える ls・変わらない）" internal-error
 TEST_PATH=$FAKE:$REAL_PATH
 min_path() { # 除く道具（無ければ空）
   local d=$ROOT/min-$n-${1:-none} t
@@ -488,6 +544,80 @@ min_path() { # 除く道具（無ければ空）
 # 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
 min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
 TEST_PATH=$FAKE:$REAL_PATH
+# 呼び出し元が GNU ls の QUOTING_STYLE で名前を引用させていても、literal で上書きするので判定は変わらない。
+# 上書きしても引用する ls なら、名前が渡したパスと一致しないので internal-error（全体実行）に倒す。
+# 引用されて形の変わる名前（空白を含む）の別名と、追跡していない symlink を通した配下の変更で確かめる
+# Q_WRAP が空でなければ偽の道具（wrap_tool）を通す検査として、変換が行われたことも確かめる
+Q_WRAP=""
+q_expect() { # 名前 期待（scoped か理由） [scope 件数]。Q_FORCE が空でなければ、期待によらず Q_FORCE の理由で全体実行
+  local w=${Q_WRAP:+wrapped}
+  if [ -n "$Q_FORCE" ]; then
+    ${w:+"$w"} full "$1" "$Q_FORCE"
+  elif [ "$2" = scoped ]; then
+    ${w:+"$w"} scoped "$1" "$3" "$4"
+  else
+    ${w:+"$w"} full "$1" "$2"
+  fi
+}
+quoting_cases() { # 名前 PATH の先頭に足すディレクトリ（空なら足さない） QUOTING_STYLE（空なら設定しない） [Q_FORCE [QCOLOR]]
+  Q_FORCE=${4:-}
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
+  changed "b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前の変更）" unowned-link
+  changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ハードリンクのファイルを指すリンク（空白を含む別の名前が skip だけ）" scoped "-p z" 1/3; SKIPPED=""
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures b && echo x > b/k.json && ln b/k.json "b/a b.json" && ln b/k.json "b/d${KELVIN}x.json" &&
+    ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json "b/a b.json" fixtures || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
+  changed z/x; SKIPPED="b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" scoped "-p z" 1/3; SKIPPED=""
+  changed "b/a b.json"; q_expect "$1: ASCII の外の名前のファイルを指すリンク（同じファイルの空白を含む名前の変更）" unowned-link
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && ln -s "d${KELVIN}" "b/al ias" &&
+    git add -A -- fixtures "b/d${KELVIN}" || exit 2
+  TEST_PATH=${2:+$2:}$FAKE:$REAL_PATH QSTYLE=$3 QCOLOR=${5:-}
+  changed "b/al ias/x"; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（別名を通した配下の変更）" unowned-link
+  changed z/x; q_expect "$1: ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" scoped "-p z" 1/3
+  TEST_PATH=$FAKE:$REAL_PATH QSTYLE="" Q_FORCE=""
+}
+# 偽の ls: 先頭の番号の後の名前を、GNU ls の QUOTING_STYLE=shell-always と同じく ' で囲む。1 つは常に囲み、
+# もう 1 つは GNU ls と同じく QUOTING_STYLE=literal のときだけそのまま出す（gls の無い macOS でも上書きの有無を見る）
+Q_SED="s/^\( *[0-9][0-9]*\) \(.*\)\$/\1 '\2'/"
+# ls に色を付けさせる設定（macOS の /bin/ls は CLICOLOR と CLICOLOR_FORCE があると、端末でなくても名前に色を付ける）が
+# あっても、外して呼ぶので判定は変わらない
+quoting_cases "ls に色を付けさせる設定" "" "" "" 1
+Q_WRAP=1
+wrap_tool ls "$Q_SED"
+quoting_cases "常に名前を引用して出す偽の ls" "$WRAP_DIR" "" internal-error
+wrap_tool ls "$Q_SED" '[ "${QUOTING_STYLE-}" = literal ]'
+quoting_cases "QUOTING_STYLE に従って引用する偽の ls（shell-always）" "$WRAP_DIR" shell-always
+Q_WRAP=""
+# 実際の ls（GNU と uutils。どちらも QUOTING_STYLE を読む）に、呼び出し元が QUOTING_STYLE の各値を渡しても判定は
+# 変わらない。PATH の ls が GNU でも uutils でもなければ gls（macOS の coreutils）を ls として使う。Linux でどちらも
+# 検出できなければ、検査を黙って弱めないよう失敗にする（飛ばすのは macOS で gls が無いときだけ）
+QLS_DIR=none QLS_KIND="" LS_VERSION=$(PATH=$REAL_PATH ls --version 2> /dev/null)
+case "$LS_VERSION" in
+  *"(GNU coreutils)"*) QLS_DIR="" QLS_KIND="GNU ls" ;;
+  *"(uutils coreutils)"*) QLS_DIR="" QLS_KIND="uutils ls" ;;
+  *)
+    case "$(PATH=$REAL_PATH gls --version 2> /dev/null)" in
+      *"(GNU coreutils)"*)
+        QLS_DIR=$ROOT/gnu-ls QLS_KIND="gls"
+        mkdir -p "$QLS_DIR" && ln -s "$(PATH=$REAL_PATH command -v gls)" "$QLS_DIR/ls" || exit 2
+        ;;
+    esac
+    ;;
+esac
+if [ "$QLS_DIR" != none ]; then
+  for style in shell-always shell c escape; do
+    quoting_cases "$QLS_KIND の QUOTING_STYLE=$style" "$QLS_DIR" "$style"
+  done
+elif [ "$(uname -s)" = Linux ]; then
+  echo "Linux で GNU の ls も uutils の ls も検出できない（QUOTING_STYLE の各値の検査を走らせられない）: ${LS_VERSION%%$'\n'*}" >&2
+  exit 2
+else
+  skip 24 "GNU の ls も gls も無い" "GNU ls の QUOTING_STYLE の各値（4 値 × 6 件）での同一性の照合"
+fi
 # member の中のリンクは、同じファイルが skip された変更にだけあっても書く（持ち主を再テストする）
 json_repo a:a: b:b: z:z:
 mkdir -p a/src b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
@@ -504,7 +634,7 @@ if [ ! -e fixtures/Link ] && [ ! -L fixtures/Link ]; then
   ln -s link/x fixtures/Link && git add -A || exit 2
   changed z/x; full "経路に、畳むと自分と同じ名前の別の指す先の無いリンク" unowned-link
 else
-  echo "飛ばす（大文字小文字を区別しない FS）: 経路に、畳むと自分と同じ名前の別の指す先の無いリンク" >&2
+  skip 1 "大文字小文字を区別しない FS" "経路に、畳むと自分と同じ名前の別の指す先の無いリンク"
 fi
 # パスの空白（dir_contains の引数）
 if [ "${FOLDS_KELVIN}" = 1 ]; then
@@ -513,7 +643,7 @@ if [ "${FOLDS_KELVIN}" = 1 ]; then
   changed "b/dk x/y z"; full "ASCII の外の名前のディレクトリを指すリンク（空白を含む畳むと同じ綴りの配下の変更）" unowned-link
   changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（空白を含む・配下が変わらない）" "-p z" 1/3
 else
-  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: 空白を含む ASCII の外の名前のディレクトリ" >&2
+  skip 2 "大文字小文字を ASCII の外まで畳む FS ではない" "空白を含む ASCII の外の名前のディレクトリ"
 fi
 # 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
 json_repo a:a: b:b: z:z:
@@ -1122,6 +1252,8 @@ if [ "$RC" = 0 ] && [ "$REASON" = internal-error ] && [ -z "$SCOPE" ]; then ok; 
 RT=$SAVE_RT
 if [ -e /dev/full ]; then
   ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" > /dev/full 2> /dev/null; then ng "出力が書けないのに成功した"; else ok; fi
+else
+  skip 1 "/dev/full が無い" "出力が書けないときの失敗"
 fi
 ensure_hist; if PATH=$TEST_PATH CODE_FILES=$LIST "$SUT_BASH" "$SUT" >&- 2> /dev/null; then ng "出力が閉じているのに成功した"; else ok; fi
 WRAP=$ROOT/nocase-bash; printf '#!/bin/sh\nBASHOPTS=nocasematch exec "%s" "$@"\n' "$SUT_BASH" > "$WRAP"; chmod +x "$WRAP"

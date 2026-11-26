@@ -177,6 +177,8 @@ done
 if [ -n "$(cd / && rustup --version 2> /dev/null)" ]; then
   cargo metadata --no-deps --format-version 1 --offline > /dev/null 2>&1
   if [ -e "$RAN" ]; then ok; mv "$RAN" "$RAN.control"; else ng "cargo: toolchain の path を使う対照が動かない"; fi
+else
+  skip 1 "rustup でない cargo" "toolchain の path を使う対照"
 fi
 mv rust-toolchain.toml tc/x; mv a/rust-toolchain.toml tc/y
 printf '[toolchain]\nchannel = "1.0.0-not-installed"\n' > rust-toolchain

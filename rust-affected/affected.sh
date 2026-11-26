@@ -582,7 +582,9 @@ resolve_file() {
 # ファイルになる（リンク数が 2 以上のものは find -links +1 を 1 回でまとめて調べる）。これらのファイルとディレクトリを
 # 指すものは、綴りでなくファイルの同一性（inode）で比べる。inode は、全差分のパス・一覧のパスの祖先のディレクトリ・
 # symlink の親の祖先のディレクトリをまとめて ls -di で 1 回だけ求め（inode だけで比べるので、別の FS の同じ番号は
-# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。指す先の無いものは解けないとする
+# 一致とみなし、c の側に倒れる）、行き先は 1 件ずつ求める。どちらも ls の出力の名前をキーにしない（GNU ls は
+# QUOTING_STYLE などで名前を引用して出す）。行き先は行の先頭の番号だけを読み、まとめて求めるものは渡した順で対応づけて
+# 名前の一致を確かめる。指す先の無いものは解けないとする
 : > "${work_dir}/file-targets" || finish internal-error
 : > "${work_dir}/file-index" || finish internal-error
 i=0
@@ -599,25 +601,33 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
   i=$((i + 1))
 done
 # リンク数が 2 以上のファイルを指す symlink の番号を multi_links に印す（find の出力と番号の表を awk で 1 回で突き合わせ、
-# リンクごとに出力を走査しない）。パスには改行もタブも無い（ルートと行き先に制御文字が無いことを確かめている）
+# リンクごとに出力を走査しない）。パスには改行もタブも無い（ルートと行き先に制御文字が無いことを確かめている）。
+# find は渡したパスをそのまま出すはずだが、ls と同じく出力の名前を信じない。出力の各行が渡したパスのどれかと完全に
+# 一致することを確かめ、1 行でも外れれば internal-error（変換されて一致しないと、ハードリンクを見落とす側に倒れる）
 multi_links=()
 if [ -s "${work_dir}/file-targets" ]; then
   xargs -0 sh -c 'exec find "$@" -prune -links +1 -print' sh < "${work_dir}/file-targets" \
     > "${work_dir}/multi-links" 2> /dev/null || finish internal-error
   if [ -s "${work_dir}/multi-links" ]; then
-    awk -F '\t' 'FNR == NR { m[$0] = 1; next } ($2 in m) { print $1 }' "${work_dir}/multi-links" "${work_dir}/file-index" \
-      > "${work_dir}/multi-index" 2> /dev/null || finish internal-error
+    awk -F '\t' '
+      FNR == 1 { f++ }
+      f == 1 { known[$2] = 1; next }
+      f == 2 { if (!($0 in known)) { bad = 1; exit } m[$0] = 1; next }
+      ($2 in m) { print $1 }
+      END { if (bad || f != 3) exit 1 }
+    ' "${work_dir}/file-index" "${work_dir}/multi-links" "${work_dir}/file-index" > "${work_dir}/multi-index" 2> /dev/null ||
+      finish internal-error
     while IFS= read -r j; do
       [[ "${j}" =~ ^[0-9]+$ ]] || finish internal-error
       multi_links[j]=1
     done < "${work_dir}/multi-index"
   fi
 fi
-# 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）
+# 同一性で比べる symlink の行き先の inode を求める（求められなければ ?）。ls は色の設定を外して呼ぶ（下と同じ）
 link_inode() {
   local out
   inode="?"
-  out=$(cd / && ls -diL -- "$1" 2> /dev/null) || return 0
+  out=$(cd / && unset CLICOLOR CLICOLOR_FORCE LS_COLORS && ls -diL -- "$1" 2> /dev/null) || return 0
   out=${out#"${out%%[! ]*}"}
   out=${out%% *}
   if [[ "${out}" =~ ^[0-9]+$ ]]; then inode=${out}; fi
@@ -647,7 +657,7 @@ if [ "${by_inode}" = 1 ]; then
   add_ancestors() {
     local d=$1
     while :; do
-      [ ! -e "${root}/${d}" ] || printf '%s\0' "${d}" >> "${work_dir}/inode-paths" || finish internal-error
+      [ ! -e "${root}/${d}" ] || printf '%s\n' "${d}" >> "${work_dir}/inode-paths" || finish internal-error
       case "${d}" in
         */*) d=${d%/*} ;;
         *) return 0 ;;
@@ -659,10 +669,34 @@ if [ "${by_inode}" = 1 ]; then
     case "${path}" in */*) add_ancestors "${path%/*}" ;; esac
   done
   if [ -s "${work_dir}/inode-paths" ]; then
-    # パスは ASCII の表示できる文字だけなので、ls はそのまま出す。区切りの空白の後をパスとして読む
-    (cd "${root}" && xargs -0 ls -diL -- < "${work_dir}/inode-paths") 2> /dev/null |
-      LC_ALL=C awk '{ sub(/^ +/, ""); i = index($0, " "); if (i < 2) exit 1; print substr($0, 1, i - 1) "\t" substr($0, i + 1) }' \
-        > "${work_dir}/inodes" || finish internal-error
+    # パスは ASCII の表示できる文字だけ（タブも改行も含まない）。各行の先頭の番号を、渡したパスに渡した順で対応づけ、
+    # 番号の後の名前が渡したパスと完全に一致することを 1 行ずつ確かめる（ls の出力の名前をキーにしない）。GNU ls は
+    # QUOTING_STYLE で名前を引用して出し、ロケールの順に並べ替えうるので、QUOTING_STYLE=literal と LC_ALL=C で上書きし、
+    # -f で並べ替えさせない（BSD ls は QUOTING_STYLE を読まない）。BSD ls は CLICOLOR と CLICOLOR_FORCE があると端末で
+    # なくても名前に色の制御文字を付けるので、サブシェルの中で色の設定（GNU の LS_COLORS も）を外して呼ぶ。渡す前に
+    # C の順に揃えて重複を除くので、C の順に並べ替える ls でも対応は崩れない。件数が合わないか、番号と名前の形で
+    # ないか、名前が一致しない行があれば internal-error
+    LC_ALL=C sort -u < "${work_dir}/inode-paths" > "${work_dir}/inode-paths.sorted" || finish internal-error
+    (cd "${root}" && unset CLICOLOR CLICOLOR_FORCE LS_COLORS &&
+      tr '\n' '\0' < "${work_dir}/inode-paths.sorted" | LC_ALL=C QUOTING_STYLE=literal xargs -0 ls -dfi1L --) \
+      > "${work_dir}/inode-numbers" 2> /dev/null || finish internal-error
+    LC_ALL=C awk '
+      FILENAME == ARGV[1] {
+        # BSD ls は番号の桁を左の空白で揃える。番号と名前の間は空白 1 つ
+        if (!match($0, /^ *[0-9]+ /)) { bad = 1; exit }
+        num = substr($0, 1, RLENGTH - 1)
+        sub(/^ +/, "", num)
+        ino[++n] = num
+        name[n] = substr($0, RLENGTH + 1)
+        next
+      }
+      {
+        if ((name[FNR] "") != ($0 "")) { bad = 1; exit }
+        print ino[FNR] "\t" $0
+        m = FNR
+      }
+      END { if (bad || m != n) exit 1 }
+    ' "${work_dir}/inode-numbers" "${work_dir}/inode-paths.sorted" > "${work_dir}/inodes" 2> /dev/null || finish internal-error
   fi
 fi
 : > "${work_dir}/link-names" || finish internal-error
@@ -719,7 +753,7 @@ awk -F '\t' '
     }
   }
   FILENAME == ARGV[1] { prefixes(code_under, $0); code["/" tolower($0)] = 1; codes[++ncode] = $0; code_raw[$0] = 1; next }
-  FILENAME == ARGV[2] { prefixes(all_under, $0); all["/" tolower($0)] = 1; alls[++nall] = $0; next }
+  FILENAME == ARGV[2] { all["/" tolower($0)] = 1; alls[++nall] = $0; next }
   FILENAME == ARGV[3] { prefixes(link_under, $0); link["/" tolower($0)]++; links[++nlink] = $0; next }
   FILENAME == ARGV[4] { ino_of[$2] = $1; next }
   {
