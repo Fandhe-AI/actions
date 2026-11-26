@@ -19,11 +19,11 @@ TIP=$(printf 'a%.0s' $(seq 40)) OLD=$(printf 'b%.0s' $(seq 40)) OTHER=$(printf '
 
 # 呼び出し 1 件の記録形式。stub（$ROOT/fmt.sh として読み込む）と期待の生成が共有する唯一の関数。
 # 引数の個数と各引数を NUL で終えるので、引数の境界は内容（改行・空文字を含む）に左右されない。
-cat > "$ROOT/fmt.sh" << 'FMT'
+cat > "$ROOT/fmt.sh" << 'FMT' || exit 2
 fmt_call() { printf '%s\0' "$#" "$@"; }
 FMT
 # shellcheck source=/dev/null
-. "$ROOT/fmt.sh"
+. "$ROOT/fmt.sh" || exit 2
 
 # 期待する呼び出し 1 件分の引数（REPO=o/r・BRANCH=main 固定）。script の呼び出しの完全な argv
 c_head() { fmt_call api repos/o/r/git/ref/heads/main --jq .object.sha; }
@@ -37,15 +37,16 @@ c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest
 new() {
   n=$((n + 1))
   S=$ROOT/s$n
-  mkdir -p "$S/bin"
-  echo "$1" > "$S/code"
+  # 準備が 1 つでも失敗したら、検査が緩んだまま続けずにテスト全体を止める
+  mkdir -p "$S/bin" || exit 2
+  echo "$1" > "$S/code" || exit 2
   shift
-  printf '%s\n' "$@" > "$S/seq"
-  : > "$S/sleeps"
-  : > "$S/gets"
-  : > "$S/calls"
-  cp "$ROOT/fmt.sh" "$S/fmt.sh"
-  cat > "$S/bin/gh" << 'GH'
+  printf '%s\n' "$@" > "$S/seq" || exit 2
+  : > "$S/sleeps" || exit 2
+  : > "$S/gets" || exit 2
+  : > "$S/calls" || exit 2
+  cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
+  cat > "$S/bin/gh" << 'GH' || exit 2
 #!/bin/bash
 S=${STUB:?}
 . "$S/fmt.sh"
@@ -82,23 +83,29 @@ case "$method $dest" in
   *) echo '{"message":"not in the allow table"}'; exit 1 ;;
 esac
 GH
-  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n' "$S" > "$S/bin/sleep"
-  chmod +x "$S/bin/gh" "$S/bin/sleep"
+  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n' "$S" > "$S/bin/sleep" || exit 2
+  chmod +x "$S/bin/gh" "$S/bin/sleep" || exit 2
 }
-# expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし
+# expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし。
+# 呼び出し名は head・status・get・patch・post のどれか、回数は正の整数（省略は 1）。
+# 不正な宣言（誤記・0・負・数値でない回数）や期待値の生成の失敗は、declared を作らず
+# expect_error に理由を残す（check がそのケースを失敗させて理由を表示する）。
 expect() {
-  local t c k
-  : > "$S/expected"
+  local t c k err=
+  rm -f "$S/declared" "$S/expect_error"
+  : > "$S/expected" || { echo "expected を作れない" >&2; exit 2; }
   for t in "$@"; do
     c=${t%%:*}
     k=1
-    [ "$t" = "$c" ] || k=${t##*:}
+    [ "$t" = "$c" ] || k=${t#*:}
+    case $c in head | status | get | patch | post) ;; *) err="$err 呼び出し名が不正:$t"; continue ;; esac
+    [[ $k =~ ^[1-9][0-9]*$ ]] || { err="$err 回数が正の整数でない:$t"; continue; }
     while [ "$k" -gt 0 ]; do
-      "c_$c" >> "$S/expected"
+      "c_$c" >> "$S/expected" || { err="$err 期待値の生成に失敗:$t"; break; }
       k=$((k - 1))
     done
   done
-  : > "$S/declared"
+  if [ -n "$err" ]; then echo "$err" > "$S/expect_error"; else : > "$S/declared"; fi
 }
 run() { # 環境変数を足して実行。出力は $S/out、終了コードは $rc
   env -i PATH="$S/bin:$PATH" HOME="$HOME" STUB="$S" TIP="$TIP" REPO=o/r BRANCH=main "$@" \
@@ -109,7 +116,8 @@ run() { # 環境変数を足して実行。出力は $S/out、終了コードは
 # どの呼び出しの引数にも compare の宛先が無いことを、全ケースで確かめる
 check() {
   local why=
-  [ -f "$S/declared" ] || why="expect が宣言されていない"
+  if [ -f "$S/expect_error" ]; then why="expect が不正:$(cat "$S/expect_error")"
+  elif [ ! -f "$S/declared" ]; then why="expect が宣言されていない"; fi
   [ -z "$why" ] && ! cmp -s "$S/expected" "$S/calls" && why="呼び出しが期待と違う"
   [ -z "$why" ] && grep -aq '/compare/' "$S/calls" && why="compare の宛先を呼んだ"
   if [ "$2" -eq 0 ] && [ -z "$why" ]; then pass=$((pass + 1)); echo "ok   $1"; else
