@@ -31,16 +31,22 @@ new() {
 # 引数を先に解釈してから、メソッド・宛先の組で振り分ける（--method の有無で分岐を取り違えない）。
 # 想定した呼び出し以外（未知の宛先・メソッド）は unexpected へ記録して失敗する。
 S=${STUB:?}
-method= path= rec= include=
+method= path= rec= include= bad=
+setm() { [ -z "$method" ] || bad="$bad メソッドの重複指定"; method=$1; }
 while [ $# -gt 0 ]; do
   case $1 in
-    --method) method=$2; shift ;;
+    api) ;;
+    --method | -X) setm "$2"; shift ;;
+    --method=*) setm "${1#--method=}" ;;
     -f | -F) rec="$rec $1:$2"; shift ;; # フラグも記録する（-F は型付き、-f は文字列）
     -i) include=1 ;;
+    --jq) shift ;; # script が使う。値は読み飛ばす
     repos/*) path=$1 ;;
+    -*) bad="$bad 未知のオプション$1" ;; # 許可した一覧にない `-` で始まる引数は想定外
   esac
   shift
 done
+if [ -n "$bad" ]; then echo "${method:-?} ${path:-?}$bad" >> "$S/unexpected"; echo '{"message":"unexpected call"}'; exit 1; fi
 [ -n "$method" ] || { [ -n "$rec" ] && method=POST || method=GET; } # gh は -f/-F があると POST
 case "$method $path" in
   "GET repos/o/r/compare/"* | "POST repos/o/r/compare/"* | "PATCH repos/o/r/compare/"*)
