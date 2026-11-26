@@ -399,6 +399,145 @@ json_repo b:b: z:z: y:y:
 mkdir fixtures && BLOB=$(head -c 5000 /dev/zero | tr '\0' a | git hash-object -w --stdin) &&
   git update-index --add --cacheinfo "120000,$BLOB,fixtures/long" || exit 2
 changed z/x; full "どの member にも属さない symlink の中身が長すぎる" unowned-link
+# ASCII の外の大文字小文字の畳み込み（ケルビン記号 U+212A は k と同じ名前になる FS がある）。変更パスは ASCII に
+# 限る（それ以外は unsafe-path）ので、ASCII の外の綴りが現れるのは symlink の中身だけ
+KELVIN=$(printf '\342\204\252')
+: > "$ROOT/fold-probe-k" || exit 2
+FOLDS_KELVIN=0
+[ ! -e "$ROOT/fold-probe-${KELVIN}" ] || FOLDS_KELVIN=1
+json_repo a:a: b:b: z:z:
+mkdir -p a/src b && echo x > b/k.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
+BLOB=$(printf 'x2\n' | git hash-object -w --stdin) && git update-index --add --cacheinfo "100644,$BLOB,b/${KELVIN}.json" || exit 2
+changed "b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス（一覧）" unsafe-path
+# skip-globs で除外された変更（全差分にだけあるもの）も ASCII に限る。一覧は ASCII
+changed b/src/lib.rs; SKIPPED="b/${KELVIN}.json"; full "ASCII の外の綴りの変更パス（全差分にだけある）" unsafe-path; SKIPPED=""
+if [ -e "$R/b/${KELVIN}.json" ]; then
+  # 大文字小文字を ASCII の外まで畳む FS（APFS など）でだけ、ケルビン記号の綴りのリンクから ASCII のファイルを開ける
+  json_repo a:a: b:b: z:z:
+  mkdir -p a/src b && echo x > b/k.json && ln -s "../b/${KELVIN}.json" a/fixture && git add -A || exit 2
+  changed b/k.json; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更（member の中）" "-p a -p b" 2/3
+  json_repo a:a: b:b: z:z:
+  mkdir -p fixtures b && echo x > b/k.json && ln -s "../b/${KELVIN}.json" fixtures/one.json && git add -A || exit 2
+  changed b/k.json; full "ASCII の外の綴りのリンクが指す、畳むと同じファイルの変更" unowned-link
+  changed z/x; scoped "ASCII の外の綴りのリンクが指す、畳むと同じファイル（変わらない）" "-p z" 1/3
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の綴りのリンクが指す、畳むと同じファイル" >&2
+fi
+# ASCII の外の文字を含むディレクトリを指すリンクは、配下の一覧のパスと別のリンクをディレクトリの同一性で比べる
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures "b/d${KELVIN}" && echo x > "b/d${KELVIN}/x" && ln -s "../b/d${KELVIN}" fixtures/dir && git add -A || exit 2
+changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（配下が変わらない）" "-p z" 1/3
+changed b/src/lib.rs; scoped "ASCII の外の名前のディレクトリを指すリンク（外の変更）" "-p b" 1/3
+if [ -e "$R/b/dk/x" ]; then
+  # 畳むと同じ ASCII の綴りのパス（b/dk/x）の変更は、そのディレクトリの中の変更
+  changed b/dk/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下の変更）" unowned-link
+  changed b/dk/s/y; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの 2 階層下の変更）" unowned-link
+  ln -s ../../z b/dk/inner && git update-index --add --cacheinfo "120000,$(printf ../../z | git hash-object -w --stdin),b/dk/inner" || exit 2
+  changed z/x; full "ASCII の外の名前のディレクトリを指すリンク（畳むと同じ綴りの配下に別のリンク）" unowned-link
+  # 自分を含む（畳むと同じ綴りの位置にある）ASCII の外の名前のディレクトリを指すリンクは、自分を配下のリンクに数えない
+  json_repo b:b: z:z: y:y:
+  mkdir -p "fixtures/d${KELVIN}" && ln -s . "fixtures/d${KELVIN}/up" &&
+    git update-index --add --cacheinfo "120000,$(printf . | git hash-object -w --stdin),fixtures/dk/up" || exit 2
+  changed z/x; scoped "自分を含む ASCII の外の名前のディレクトリを指すリンク（配下に別のリンクが無い）" "-p z" 1/3
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: ASCII の外の名前のディレクトリを指すリンク" >&2
+fi
+# ASCII の外の名前のファイルを指すリンクは、全差分のうち同じファイル（-ef）のどれかが一覧にあれば c。git の checkout は
+# ハードリンクを作らないが、作業ツリーで後から作られたもの（追跡していない別名を含む）も同じファイルとして扱う
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b && echo x > b/k.json && ln b/k.json b/a.json && ln b/k.json "b/d${KELVIN}x.json" &&
+  ln -s "../b/d${KELVIN}x.json" fixtures/one.json && git add -A -- b/k.json b/a.json fixtures || exit 2
+changed b/k.json; SKIPPED=b/a.json; full "ASCII の外の名前のファイルを指すリンク（同じファイルの片方だけ一覧）" unowned-link; SKIPPED=""
+changed z/x; SKIPPED=b/a.json; scoped "ASCII の外の名前のファイルを指すリンク（同じファイルが skip だけ）" "-p z" 1/3; SKIPPED=""
+# ASCII の名前のファイルを指すリンクでも、指す先がハードリンクなら、同じファイルの別の名前の変更を見る
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json fixtures/one.json && git add -A || exit 2
+changed b/a.json; full "ハードリンクのファイルを指すリンク（別の名前の変更）" unowned-link
+changed b/a.json; SKIPPED=b/k.json; full "ハードリンクのファイルを指すリンク（指す名前は skip・別の名前は一覧）" unowned-link; SKIPPED=""
+changed z/x; SKIPPED=b/a.json; scoped "ハードリンクのファイルを指すリンク（別の名前が skip だけ）" "-p z" 1/3; SKIPPED=""
+changed z/x; scoped "ハードリンクのファイルを指すリンク（変わらない）" "-p z" 1/3
+# 同一性の照合に使う道具の失敗は、照合を省かず internal-error にする
+broken_path() { # 失敗させる道具
+  local d=$ROOT/broken-$n-$1
+  mkdir -p "$d" && printf '#!/bin/sh\nexit 2\n' > "$d/$1" && chmod +x "$d/$1" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+broken_path ls; changed b/a.json; full "ハードリンクのファイルを指すリンク（ls が失敗）" internal-error
+broken_path find; changed b/a.json; full "ハードリンクのファイルを指すリンク（find が失敗）" internal-error
+broken_path xargs; changed b/a.json; full "ハードリンクのファイルを指すリンク（xargs が失敗）" internal-error
+# 行き先の inode を 1 件ずつ求める ls（絶対パスで呼ぶ）だけが失敗するか、想定外の出力なら、解けないとして c
+odd_ls() { # 絶対パスで呼ばれたときの sh の本文
+  local d=$ROOT/oddls-$n
+  mkdir -p "$d" && printf '#!/bin/sh\ncase "$3" in /*) %s ;; esac\nexec "%s" "$@"\n' "$1" "$(PATH=$REAL_PATH command -v ls)" > "$d/ls" &&
+    chmod +x "$d/ls" || exit 2
+  TEST_PATH=$d:$FAKE:$REAL_PATH
+}
+odd_ls 'exit 2'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls が失敗）" unowned-link
+odd_ls 'echo "x y"; exit 0'; changed z/x; full "ハードリンクのファイルを指すリンク（行き先の ls の想定外の出力）" unowned-link
+TEST_PATH=$FAKE:$REAL_PATH
+TEST_PATH=$FAKE:$REAL_PATH
+min_path() { # 除く道具（無ければ空）
+  local d=$ROOT/min-$n-${1:-none} t
+  mkdir -p "$d" || exit 2
+  for t in git jq mktemp cat tr tail grep sed sort comm wc awk readlink xargs find sh ls rm; do # 下の TOOLS と同じ
+    [ "$t" = "$1" ] || ln -s "$(PATH=$REAL_PATH command -v "$t")" "$d/$t" || exit 2
+  done
+  [ "$1" = cargo ] || ln -s "$FAKE/cargo" "$d/cargo" || exit 2
+  TEST_PATH=$d
+}
+# 同一性で比べる分岐も、前提の道具（下の「1 つだけ欠けた PATH」と同じ一覧）だけで動く
+min_path ""; changed b/a.json; full "前提の道具だけの PATH で同一性の照合" unowned-link
+TEST_PATH=$FAKE:$REAL_PATH
+# member の中のリンクは、同じファイルが skip された変更にだけあっても書く（持ち主を再テストする）
+json_repo a:a: b:b: z:z:
+mkdir -p a/src b && echo x > b/k.json && ln b/k.json b/a.json && ln -s ../b/k.json a/fixture && git add -A || exit 2
+changed z/x; SKIPPED=b/a.json; scoped "member の中の、ハードリンクのファイルを指すリンク（別の名前が skip だけ）" "-p a -p z" 2/3; SKIPPED=""
+# git の checkout はハードリンクを作らない（同じ中身の 2 つのファイルも別のファイルになる）
+json_repo b:b: z:z:
+{ echo same > b/one.json && echo same > b/two.json && git add -A && git commit -qm two && git clone -q . "$R.clone"; } > /dev/null 2>&1 ||
+  exit 2
+if [ -f "$R.clone/b/one.json" ] && [ ! "$R.clone/b/one.json" -ef "$R.clone/b/two.json" ]; then ok; else ng "checkout が同じ中身のファイルをハードリンクにした"; fi
+# 大文字小文字を区別する FS では、畳むと同じ名前の別のリンクが経路にあれば、自分自身として除かない
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s nowhere fixtures/link && git add -A || exit 2
+if [ ! -e fixtures/Link ] && [ ! -L fixtures/Link ]; then
+  ln -s link/x fixtures/Link && git add -A || exit 2
+  changed z/x; full "経路に、畳むと自分と同じ名前の別の指す先の無いリンク" unowned-link
+else
+  echo "飛ばす（大文字小文字を区別しない FS）: 経路に、畳むと自分と同じ名前の別の指す先の無いリンク" >&2
+fi
+# パスの空白（dir_contains の引数）
+if [ "${FOLDS_KELVIN}" = 1 ]; then
+  json_repo b:b: z:z: y:y:
+  mkdir -p fixtures "b/d${KELVIN} x" && echo x > "b/d${KELVIN} x/f" && ln -s "../b/d${KELVIN} x" fixtures/dir && git add -A || exit 2
+  changed "b/dk x/y z"; full "ASCII の外の名前のディレクトリを指すリンク（空白を含む畳むと同じ綴りの配下の変更）" unowned-link
+  changed z/x; scoped "ASCII の外の名前のディレクトリを指すリンク（空白を含む・配下が変わらない）" "-p z" 1/3
+else
+  echo "飛ばす（大文字小文字を ASCII の外まで畳む FS ではない）: 空白を含む ASCII の外の名前のディレクトリ" >&2
+fi
+# 指す先の無いリンクの行き先に ASCII の外の文字があれば、畳んで比べられないので c
+json_repo a:a: b:b: z:z:
+mkdir -p fixtures b && ln -s "../b/${KELVIN}.json" fixtures/one.json && git add -A || exit 2
+changed b/k.json; full "指す先の無いリンクの行き先に ASCII の外の文字" unowned-link
+# ディレクトリを指す symlink の、配下のリンクとしての自分自身は数えない（#285）
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && echo x > fixtures/d.txt && ln -s . fixtures/loop && git add -A || exit 2
+changed z/x; scoped "自分を含むディレクトリを指す symlink（配下に別のリンクが無い）" "-p z" 1/3
+changed fixtures/d.txt; full "自分を含むディレクトリを指す symlink（配下の変更）" unowned-link
+ln -s ../b fixtures/other && git add -A || exit 2
+changed z/x; full "自分を含むディレクトリを指す symlink（配下に別のリンク）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures/sub && ln -s .. fixtures/sub/up && git add -A || exit 2
+changed z/x; scoped "祖先を指す symlink（配下に別のリンクが無い）" "-p z" 1/3
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures/d && ln -s ../.. fixtures/d/root && git add -A || exit 2
+changed z/x; full "リポジトリのルートを指す symlink（配下に一覧のパス）" unowned-link
+# 指す先の無い symlink の経路に自分自身（解けない循環。どの変更でも直らない）
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s loop/x fixtures/loop && git add -A || exit 2
+changed z/x; scoped "自分を経路に含む、指す先の無い symlink" "-p z" 1/3
+ln -s nowhere fixtures/gone && ln -s gone/x fixtures/via && git add -A || exit 2
+changed z/x; full "指す先の無い symlink の経路に別の指す先の無い symlink" unowned-link
 json_repo b:b: z:z: y:y:
 git update-index --add --cacheinfo "160000,0123456789012345678901234567890123456789,vendor/sub" || exit 2
 changed z/x; scoped "どの member にも属さない submodule（参照の更新なしに中身は変わらない）" "-p z" 1/3
@@ -954,9 +1093,11 @@ fake_tool sort 'exit 1'; full "sort が失敗" internal-error
 fake_tool comm 'exit 1'; full "comm が失敗" internal-error
 fake_tool comm 'exit 0'; scoped "comm の出力が空（一覧が部分集合で、除外された変更が無いのと同じ）" "-p a" 1/2
 # 1 つだけ欠けた PATH
-for missing in cargo git jq mktemp cat tr tail grep sed sort comm; do
+# 前提の道具は、使う分岐に入るかどうかによらず最初に確かめる（missing-tool）
+TOOLS="cargo git jq mktemp cat tr tail grep sed sort comm wc awk readlink xargs find sh ls rm"
+for missing in $TOOLS; do
   MIN=$ROOT/min.$missing; mkdir -p "$MIN"
-  for name in cargo git jq mktemp cat tr tail grep sed sort comm rm; do
+  for name in $TOOLS; do
     [ "$name" != "$missing" ] || continue
     if [ "$name" = cargo ]; then ln -sf "$FAKE/cargo" "$MIN/cargo"; else ln -sf "$(PATH=$REAL_PATH command -v "$name")" "$MIN/$name"; fi
   done
