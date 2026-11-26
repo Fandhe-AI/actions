@@ -98,6 +98,8 @@ readonly PERCENT_RE='^(0|[1-9][0-9]?|100)$'
 readonly SCOPE_RE='^-p [A-Za-z0-9_][A-Za-z0-9_-]*( -p [A-Za-z0-9_][A-Za-z0-9_-]*)*$'
 readonly COUNT_RE='^[1-9][0-9]*$'
 readonly END_MARK=':rust-affected:end'
+# toml.jq に読ませる Cargo.toml と設定の大きさの上限（バイト）
+readonly TOML_MAX_BYTES=262144
 readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
 readonly OID='[0-9a-f]{40,64}'
 readonly MODES='(000000|100644|100755|120000|160000)'
@@ -150,6 +152,49 @@ physical_dir() {
   physical=$(cd -P -- "$1" 2> /dev/null && pwd -P && printf x) || return 1
   physical=${physical%$'\n'x}
   [[ "${physical}" == /* && "${physical}" != *[[:cntrl:]]* ]]
+}
+
+# 設定が指す絶対パスを、作業ツリー上で要素ごとにたどる。リポジトリの外の symlink は実体へ進み、リポジトリの中の
+# symlink（ルートの直下を含む）と最後の要素の symlink は指す先を確かめないので 1 を返す。リポジトリの中なら ref_rel に
+# ルートからの相対パス、外なら空を入れる。大文字小文字を区別しない FS では別の綴りが同じファイルを指すので、
+# ルートとの比較は大文字小文字を区別しない（区別する FS では全体実行が増えるだけ）
+reference_path() {
+  local rest=${1#/} cur="" comp next rc=0
+  ref_rel=""
+  shopt -s nocasematch
+  while [ -n "${rest}" ]; do
+    comp=${rest%%/*}
+    case "${rest}" in
+      */*) rest=${rest#*/} ;;
+      *) rest="" ;;
+    esac
+    case "${comp}" in
+      '' | .) continue ;;
+      ..)
+        cur=${cur%/*}
+        continue
+        ;;
+    esac
+    next=${cur}/${comp}
+    if [ -L "${next}" ]; then
+      case "${cur}/" in
+        "${root}"/*) rc=1 ;;
+      esac
+      [ "${rc}" = 0 ] && [ -n "${rest}" ] && physical_dir "${next}/" || rc=1
+      [ "${rc}" = 0 ] || break
+      cur=${physical%/}
+    else
+      cur=${next}
+    fi
+  done
+  if [ "${rc}" = 0 ]; then
+    case "${cur}" in
+      "${root}") rc=1 ;;
+      "${root}"/*) ref_rel=${cur:${#root}+1} ;;
+    esac
+  fi
+  shopt -u nocasematch
+  return "${rc}"
 }
 
 # 変更されたら範囲を絞らないパスの理由を path_reason に入れる（該当しなければ空）。manifest と lockfile が変わると
@@ -208,7 +253,7 @@ esac
 [ -n "${CODE_FILES:-}" ] || finish no-code-files
 { [ -f "${CODE_FILES}" ] && [ ! -L "${CODE_FILES}" ] && [ -r "${CODE_FILES}" ]; } || finish invalid-code-files
 
-for name in cargo git jq mktemp cat tr tail grep sed sort comm; do
+for name in cargo git jq mktemp cat tr tail grep sed sort comm wc; do
   command -v "${name}" > /dev/null 2>&1 || finish missing-tool
 done
 
@@ -469,9 +514,14 @@ lockfile=${workspace_root}/Cargo.lock
 # - 依存の差し替え（Cargo.toml の [patch]・[replace]、設定の [patch]・paths・include）があると、registry や git の
 #   パッケージを経由して member に戻る辺が Cargo.lock の古さによって変わりうるので、dependency-override にする
 # - 設定がビルド全体に効くファイル（rustc・rustc-wrapper・rustc-workspace-wrapper・rustdoc・linker・runner・
+#   [source] の directory・local-registry・file:// の取得元、認証のプログラム、http.cainfo、
 #   build.target の target spec・[env] の relative なパス）を指していれば、その変更は crate の中にあっても全体実行に
 #   する（config-reference-changed）。指す先を確かめられない書き方（rustflags の中のパス・相対の基準が分からない
-#   [env]・links の上書き・[unstable]）は unreadable-config にする
+#   [env]・links の上書き・[unstable]）は unreadable-config にする。runner と認証のプログラムは cargo と同じく空白で分けた
+#   各語を、それ以外は文字列全体をパスとして見る。指す先の経路のリポジトリの中に symlink があるもの、最後の要素が
+#   symlink のもの、ASCII の表示できる文字以外を含むものは unreadable-config にする。大文字小文字を区別しない FS を
+#   考え、指す先と変更の比較は大文字小文字を区別しない。256 KiB を超えるファイルと 4096 文字を超える行は読まない
+#   （unreadable-config）
 # 読むのは、workspace のルートの Cargo.toml（必ずある）、追跡している .cargo/config(.toml)（必ずある）、リポジトリの
 # ルートとその祖先、CARGO_HOME の設定（あれば）。設定の相対パスの基準は .cargo の親ディレクトリ
 tomls=("${workspace_root}/Cargo.toml")
@@ -518,6 +568,9 @@ while [ "${i}" -lt "${#tomls[@]}" ]; do
   else
     [ -f "${file}" ] || finish dependency-override
   fi
+  # 大きな入力は toml.jq が遅いので読まない
+  size=$(wc -c < "${file}" 2> /dev/null) || finish unreadable-config
+  [[ "${size}" =~ ^[[:space:]]*[0-9]+[[:space:]]*$ ]] && [ "$((size))" -le "${TOML_MAX_BYTES}" ] || finish unreadable-config
   HOME=${work_dir} jq -nr --rawfile text "${file}" --arg kind "${kinds[i]}" --arg base "${bases[i]}" --arg root "${root}" \
     --arg mark "${END_MARK}" -f "${here}/toml.jq" > "${work_dir}/toml" 2> /dev/null || finish unreadable-config
   exec 4< "${work_dir}/toml" || finish internal-error
@@ -535,12 +588,18 @@ while [ "${i}" -lt "${#tomls[@]}" ]; do
       ended=1
       continue
     fi
-    [[ "${ref}" =~ ${SAFE_PATH_RE} ]] || finish unreadable-config
+    reference_path "${ref}" || finish unreadable-config
+    [ -n "${ref_rel}" ] || continue
+    [[ "${ref_rel}" =~ ${SAFE_PATH_RE} ]] || finish unreadable-config
+    hit=0
+    shopt -s nocasematch
     for path in ${all_paths[@]+"${all_paths[@]}"}; do
       case "${path}" in
-        "${ref}" | "${ref}"/*) finish config-reference-changed ;;
+        "${ref_rel}" | "${ref_rel}"/*) hit=1 ;;
       esac
     done
+    shopt -u nocasematch
+    [ "${hit}" = 0 ] || finish config-reference-changed
   done
   exec 4<&- || finish internal-error
   [ "${ended}" = 1 ] || finish unreadable-config

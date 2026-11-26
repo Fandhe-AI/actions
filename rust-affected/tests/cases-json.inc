@@ -555,7 +555,7 @@ MANIFEST=Cargo.toml
 # --- 設定がビルド全体に効くファイルを指す（その変更は crate の中にあっても全体実行）
 ref_case() { # 名前 期待（scoped か理由） 設定のファイル 中身 変更するパス（code-files）[skip されたパス]
   json_repo a:a: 'b:b:n>a' z:z: y:y:
-  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "$4" > "$3" && git add -A > /dev/null 2>&1 || exit 2
+  mkdir -p "$(dirname -- "$3")" && printf '%s\n' "${4//@R@/$R}" > "$3" && git add -A > /dev/null 2>&1 || exit 2
   changed "$5"; SKIPPED=${6:-}
   case "$2" in -p*) scoped "設定の参照先: $1" "$2" ;; *) full "設定の参照先: $1" "$2" ;; esac
   SKIPPED=""
@@ -590,6 +590,64 @@ for body in $'[build]\nrustflags = ["-L", "a"]' $'[build]\nrustflags = ["-C", "l
   ref_case "読めない $(printf %q "$body")" unreadable-config .cargo/config.toml "$body" z/x
 done
 ref_case "対象外のキー" "-p z" .cargo/config.toml $'[build]\njobs = 2\nrustflags = ["-C", "opt-level=s"]\n[term]\ncolor = "never"\n[target.x]\nrustflags = ["-C", "target-feature=+crt-static"]' z/x
+# --- 指す先の書き方（空白での分割・symlink・大文字小文字・外の symlink・取得元と認証のプログラム）
+ref_case "runner の引数つきの文字列（先頭の語）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "a/run.sh --flag"' a/run.sh
+ref_case "runner の引数つきの文字列（引数のパス）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "run.sh  a/arg"' a/arg
+ref_case "runner の引数つきの文字列（関係のない変更）" "-p z" .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nrunner = "a/run.sh --flag"' z/x
+ref_case "linker は空白で分けない（全体が 1 つのパス）" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh --x"' 'a/ld.sh --x'
+ref_case "linker は空白で分けない（先頭だけの変更）" "-p a -p b" .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh --x"' a/ld.sh
+ref_case "rustc-wrapper は空白で分けない" "-p a -p b" .cargo/config.toml $'[build]\nrustc-wrapper = "a/w.sh --x"' a/w.sh
+ref_case "大文字小文字の違う綴り" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "./A/LD.SH"' a/ld.sh
+ref_case "大文字小文字の違う変更" config-reference-changed .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/ld.sh"' A/LD.sh
+ref_case "ASCII 以外の文字（畳み込みで同じ名前になりうる）" unreadable-config .cargo/config.toml $'[target.x86_64-unknown-linux-gnu]\nlinker = "a/l\xe2\x84\xaad.sh"' z/x
+# linker の値の @R@ はリポジトリのルート、@ROOT@ は検査の一時ディレクトリ
+symlink_ref_case() { # 名前 期待 linker の値 準備のコマンド 変更するパス
+  local value
+  json_repo a:a: 'b:b:n>a' z:z: y:y:
+  eval "${4//@N@/$n}" || exit 2
+  value=${3//@R@/$R}
+  value=${value//@ROOT@/$ROOT}
+  value=${value//@N@/$n}
+  value=${value//@B@/${R##*/}}
+  value=${value//@RU@/$(printf '%s' "$R" | tr '[:lower:]' '[:upper:]')}
+  mkdir -p .cargo && printf '[target.x86_64-unknown-linux-gnu]\nlinker = "%s"\n' "$value" > .cargo/config.toml && git add -A > /dev/null 2>&1 || exit 2
+  changed "$5"
+  case "$2" in -p*) scoped "設定の参照先: $1" "$2" ;; *) full "設定の参照先: $1" "$2" ;; esac
+}
+symlink_ref_case "経路の最後の symlink（リポジトリの中）" unreadable-config "./a/lnk.sh" 'echo x > a/ld.sh && ln -s ld.sh a/lnk.sh' a/ld.sh
+symlink_ref_case "経路の途中の symlink（リポジトリの中）" unreadable-config "./a/dl/ld.sh" 'mkdir -p real && echo x > real/ld.sh && ln -s ../real a/dl' a/x
+symlink_ref_case "ルートの直下の symlink" unreadable-config "./lnk/ld.sh" 'mkdir -p real && ln -s real lnk' a/x
+symlink_ref_case "symlink でない対照" config-reference-changed "./a/ld.sh" 'echo x > a/ld.sh' a/ld.sh
+symlink_ref_case "ルートを指す外の symlink を通る絶対パス" config-reference-changed "@ROOT@/into-@N@/a/ld.sh" 'ln -s "$R" "$ROOT/into-@N@"' a/ld.sh
+symlink_ref_case "外の symlink の後の .." config-reference-changed "@ROOT@/into-@N@/../@B@/a/ld.sh" 'ln -s "$R" "$ROOT/into-@N@"' a/ld.sh
+symlink_ref_case "外の symlink が外を指す" "-p a -p b" "@ROOT@/away-@N@/ld.sh" 'mkdir -p "$ROOT/elsewhere-@N@" && ln -s "$ROOT/elsewhere-@N@" "$ROOT/away-@N@"' a/ld.sh
+symlink_ref_case "外の最後の要素の symlink" unreadable-config "@ROOT@/wl-@N@" 'echo x > a/ld.sh && ln -s "$R/a/ld.sh" "$ROOT/wl-@N@"' a/ld.sh
+symlink_ref_case "大文字小文字の違うルート" config-reference-changed "@RU@/a/ld.sh" ':' a/ld.sh
+symlink_ref_case "ルートそのもの" unreadable-config "@R@" ':' a/x
+# 依存の取得元・認証のプログラム・証明書
+ref_case "[source] の directory" config-reference-changed .cargo/config.toml $'[source.v]\ndirectory = "a/vendor"' a/vendor/x/lib.rs
+ref_case "[source] の directory（裸の名前）" config-reference-changed a/.cargo/config.toml $'[source.v]\ndirectory = "vendor"' a/vendor/x/lib.rs
+ref_case "[source] の local-registry" config-reference-changed .cargo/config.toml $'[source.v]\nlocal-registry = "a/reg"' a/reg/index
+ref_case "[source] の file:// の取得元" config-reference-changed .cargo/config.toml $'[source.v]\nregistry = "file://@R@/a/idx"' a/idx/config.json
+ref_case "[source] の https の取得元" "-p a -p b" .cargo/config.toml $'[source.v]\nregistry = "sparse+https://example.invalid/i/"\nreplace-with = "w"' a/x
+ref_case "[registries] の index（file://）" config-reference-changed .cargo/config.toml $'[registries.my]\nindex = "file://@R@/a/idx"' a/idx/f
+ref_case "[registries] の credential-provider（引数つき）" config-reference-changed .cargo/config.toml $'[registries.my]\ncredential-provider = "a/cred.sh --x"' a/cred.sh
+ref_case "[registry] の global-credential-providers" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["cargo:token", "a/gcp.sh --y"]' a/gcp.sh
+ref_case "[credential-alias]" config-reference-changed .cargo/config.toml $'[credential-alias]\nmy = "a/al.sh x"' a/al.sh
+ref_case "http.cainfo" config-reference-changed .cargo/config.toml $'[http]\ncainfo = "a/ca.pem"' a/ca.pem
+ref_case "file:// の書き方の誤り" unreadable-config .cargo/config.toml $'[source.v]\nregistry = "file://host/x"' a/x
+# 大きなファイルは読まない
+json_repo a:a: z:z:
+mkdir -p .cargo && awk 'BEGIN { for (i = 0; i < 6000; i++) printf "# %060d\n", i }' > .cargo/config.toml && git add -A > /dev/null 2>&1 || exit 2
+changed a/x; full "設定の大きさの上限" unreadable-config
+awk 'BEGIN { for (i = 0; i < 1000; i++) printf "# %060d\n", i }' > .cargo/config.toml; scoped "設定の大きさの上限（未満）" "-p a" 1/2
+mv .cargo/config.toml .cargo/config.off && awk 'BEGIN { for (i = 0; i < 6000; i++) printf "# %060d\n", i }' >> Cargo.toml
+full "Cargo.toml の大きさの上限" unreadable-config
+json_repo a:a: z:z:
+printf 'x = "%s"\n' "$(awk 'BEGIN { for (i = 0; i < 4100; i++) printf "a" }')" >> Cargo.toml
+changed a/x; full "Cargo.toml の長すぎる行" unreadable-config
+printf 'x = "%s"\n' "$(awk 'BEGIN { for (i = 0; i < 4000; i++) printf "a" }')" > Cargo.toml; scoped "Cargo.toml の長い行（上限未満）" "-p a" 1/2
+
 json_repo a:a: 'b:b:n>a' z:z:
 mkdir -p "$CARGO_HOME" && printf '[build]\nrustc-wrapper = "%s/a/w.sh"\n' "$R" > "$CARGO_HOME/config.toml"
 changed a/w.sh; full "設定の参照先: CARGO_HOME の設定がリポジトリの中を指す" config-reference-changed

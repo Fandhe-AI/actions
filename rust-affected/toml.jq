@@ -8,43 +8,48 @@
 
 def fail: error("unknown");
 
-# 文字の列を字句に分ける。字句は {t: 種類, v: 値}。種類は nl・[・]・{・}・=・,・str・bare
+# 文字の列を字句に分ける。字句は {t: 種類, v: 値}。種類は nl・[・]・{・}・=・,・str・bare。
+# 行ごとに 1 つの正規表現で先頭から順に切り出し、字句の間に隙間（どの字句にも当たらない文字）があれば読めない書き方に
+# する。jq の match は長い文字列で遅いので、行に分けてから切り出し、4096 文字を超える行は読まない。
+# 複数行の文字列は行をまたいで追い、中身は使わない（キーには書けず、値として使うときは esc と同じく判定しない）
+def ml_body($q): if $q == "\"" then "(?:[^\"\\\\]|\\\\[\\s\\S]|\\\\$|\"(?!\"\"))*" else "(?:[^']|'(?!''))*" end;
+def line_tokens:
+  [match("(?<ws>[ \\t]+)|(?<com>#.*$)"
+      + "|(?<mlb>\"\"\"" + ml_body("\"") + "\"{3,5})|(?<mlbo>\"\"\"" + ml_body("\"") + "$)"
+      + "|(?<mll>'''" + ml_body("'") + "'{3,5})|(?<mllo>'''" + ml_body("'") + "$)"
+      + "|(?<bas>\"(?:[^\"\\\\]|\\\\.)*\")|(?<lit>'[^']*')"
+      + "|(?<pun>[\\[\\]{}=,])|(?<bare>[A-Za-z0-9_+\\-:.]+)"; "g")];
 def tokens:
-  explode as $c
-  | ($c | length) as $n
-  | def bare_char: (. >= 48 and . <= 57) or (. >= 65 and . <= 90) or (. >= 97 and . <= 122)
-      or . == 95 or . == 45 or . == 43 or . == 58 or . == 46;
-    {i: 0, out: []}
-  | until(.i >= $n;
-      $c[.i] as $ch
-      | if $ch == 10 then .out += [{t: "nl"}] | .i += 1
-        elif $ch == 13 then (if $c[.i + 1] == 10 then .i += 1 else fail end)
-        elif $ch == 32 or $ch == 9 then .i += 1
-        elif $ch == 35 then until(.i >= $n or $c[.i] == 10; .i += 1)
-        elif ($ch == 34 or $ch == 39) and $c[.i + 1] == $ch and $c[.i + 2] == $ch then
-          # 複数行の文字列。中身は使わない（キーには書けない。値として使うときは esc と同じく判定しない）
-          .i += 3
-          | until(.i >= $n or ($c[.i] == $ch and $c[.i + 1] == $ch and $c[.i + 2] == $ch);
-              if $ch == 34 and $c[.i] == 92 then .i += 2 else .i += 1 end)
-          | if .i >= $n then fail else . end
-          | .i += 3
-          # 閉じる引用符の直前に、中身の引用符が 2 つまで続いてよい
-          | if $c[.i] == $ch then .i += 1 else . end
-          | if $c[.i] == $ch then .i += 1 else . end
-          | .out += [{t: "str", v: "", esc: true}]
-        elif $ch == 34 or $ch == 39 then
-          .i += 1 | .s = [] | .esc = false
-          | until(.i >= $n or $c[.i] == $ch or $c[.i] == 10;
-              if $ch == 34 and $c[.i] == 92 then .esc = true | .s += [$c[.i], $c[.i + 1] // 0] | .i += 2
-              else .s += [$c[.i]] | .i += 1 end)
-          | if .i >= $n or $c[.i] == 10 then fail else . end
-          | .out += [{t: "str", v: (.s | implode), esc: .esc}] | .i += 1
-        elif [91, 93, 123, 125, 61, 44] | index([$ch]) then .out += [{t: ([$ch] | implode)}] | .i += 1
-        elif ($ch | bare_char) then
-          .s = [] | until(.i >= $n or ($c[.i] | bare_char | not); .s += [$c[.i]] | .i += 1)
-          | .out += [{t: "bare", v: (.s | implode)}]
-        else fail end)
-  | .out + [{t: "nl"}];
+  split("\n")
+  | (length - 1) as $last
+  | [foreach (to_entries[]) as $e ({ml: null};
+      ($e.value | if endswith("\r") then .[:-1] else . end) as $line
+      | if ($line | length) > 4096 then fail else . end
+      # 複数行の文字列の中なら、閉じる引用符までを飛ばす
+      | (if .ml == null then {rest: $line, ml: null}
+         else .ml as $q
+           | ($line | [match("\\A" + ml_body($q) + (if $q == "\"" then "\"{3,5}" else "'{3,5}" end))]) as $close
+           | if $close == [] then {rest: "", ml: .ml} else {rest: $line[$close[0].length:], ml: null} end
+         end)
+      | .rest as $rest
+      | ($rest | line_tokens) as $m
+      | (reduce $m[] as $x (0; if . == $x.offset then . + $x.length else fail end)) as $end
+      | if $end != ($rest | length) then fail else . end
+      | .out = [$m[]
+          | (.captures | map(select(.string != null)) | .[0]) as $c
+          | if $c.name == "ws" or $c.name == "com" then empty
+            elif $c.name == "mlb" or $c.name == "mll" or $c.name == "mlbo" or $c.name == "mllo" then {t: "str", v: "", esc: true}
+            elif $c.name == "bas" then {t: "str", v: $c.string[1:-1], esc: ($c.string | test("\\\\"))}
+            elif $c.name == "lit" then {t: "str", v: $c.string[1:-1], esc: false}
+            elif $c.name == "pun" then {t: $c.string}
+            else {t: "bare", v: $c.string} end]
+      | (if ($m | length) > 0 and ($m[-1].captures | map(select(.string != null)) | .[0].name | IN("mlbo", "mllo"))
+         then .ml = ($m[-1].captures | map(select(.string != null)) | .[0].string[:1]) else . end)
+      # 閉じていない複数行の文字列で終わる行は、字句の区切りの改行を出さない（文字列の中の改行）
+      | .nl = (.ml == null)
+      | if $e.key == $last and .ml != null then fail else . end;
+      (.out[]), (if .nl and $e.key != $last then {t: "nl"} else empty end))]
+  | . + [{t: "nl"}];
 
 # キー（ドット付き）を読む。.i から読み、.key に要素の配列を入れる。止まる字句は $stop。エスケープを含む要素は
 # 中身を解かないので、.key_esc（要素ごとの真偽）で印を付け、使う側が判定に使わない（全体実行にする）
@@ -64,16 +69,18 @@ def read_key($stop):
         else fail end)
   | if .dot or (.key | length) == 0 then fail else . end;
 
-# 値を読む。.path に値の置き場所、.recs に {path, str?, bare?} を足す。配列とインラインテーブルは、要素の間に `,` を
+# 値を読む。.path に値の置き場所、emit で {path, str?, bare?} を足す。配列とインラインテーブルは、要素の間に `,` を
 # 求める（改行と注釈は配列の中と、TOML 1.1 のインラインテーブルの中で許す）。裸の値は真偽・数・日時の形だけ
+# 読んだものを .cur に足し、256 件ごとに .chunks へ移す（1 つの配列に足し続けると、足すたびに写しができて遅い）
+def emit($r): .cur += [$r] | if (.cur | length) >= 256 then .chunks += [.cur] | .cur = [] else . end;
 def skip_nl: until(.toks[.i].t != "nl"; .i += 1);
 def bare_value:
   test("\\A([+-]?(inf|nan|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?|0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+)|true|false|[0-9]{4}-[0-9]{2}-[0-9]{2}([Tt][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?)?|[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?)\\z");
 def read_value:
   .toks[.i] as $v
-  | if $v.t == "str" then .recs += [{path: .path, str: $v.v, esc: $v.esc}] | .i += 1
+  | if $v.t == "str" then emit({path: .path, str: $v.v, esc: $v.esc}) | .i += 1
     elif $v.t == "bare" then
-      (if $v.v | bare_value then . else fail end) | .recs += [{path: .path, bare: $v.v}] | .i += 1
+      (if $v.v | bare_value then . else fail end) | emit({path: .path, bare: $v.v}) | .i += 1
     elif $v.t == "[" then
       .i += 1 | skip_nl
       | until(.toks[.i].t == "]";
@@ -84,14 +91,14 @@ def read_value:
       .i += 1 | .path as $base | skip_nl
       | until(.toks[.i].t == "}";
           read_key("=") | (if $kind == "config" and any(.key_esc[]; .) then fail else . end)
-          | .path = $base + .key | .recs += [{path: .path}] | .i += 1
+          | .path = $base + .key | emit({path: .path}) | .i += 1
           | read_value | .path = $base | skip_nl
           | if .toks[.i].t == "," then .i += 1 | skip_nl elif .toks[.i].t == "}" then . else fail end)
       | .i += 1
     else fail end;
 
 def parse:
-  {toks: tokens, i: 0, table: [], recs: []}
+  {toks: tokens, i: 0, table: [], cur: [], chunks: []}
   | (.toks | length) as $n
   | until(.i >= $n;
       .toks[.i] as $t
@@ -104,23 +111,28 @@ def parse:
           | (if .key_esc[0] or ($kind == "config" and any(.key_esc[]; .)) then fail else . end)
           | (if .arr then (if .toks[.i].t == "]" then .i += 1 else fail end) else . end)
           | (if .toks[.i].t == "nl" then . else fail end)
-          | .table = .key | .recs += [{path: .key}]
+          | .table = .key | emit({path: .key})
         else
           read_key("=")
           | (if (.table == [] and .key_esc[0]) or ($kind == "config" and any(.key_esc[]; .)) then fail else . end)
-          | .i += 1 | .path = .table + .key | .recs += [{path: .path}] | read_value
+          | .i += 1 | .path = .table + .key | emit({path: .path}) | read_value
           | (if .toks[.i].t == "nl" then . else fail end)
         end)
-  | .recs;
+  | [.chunks[][], .cur[]];
 
-# パスを基準のディレクトリから字句的に解決し、リポジトリの中ならルートからの相対パスを返す（外なら空）
+# パスを基準のディレクトリにつないだ絶対パスにする（.. と symlink は affected.sh が作業ツリー上でたどって解く）。
+# ASCII の表示できる文字以外を含むものは、大文字小文字を区別しない FS で別の名前に畳み込まれうるので判定しない
 def resolve($base):
-  (if startswith("/") then . else $base + "/" + . end)
-  | reduce (split("/")[] | select(. != "" and . != ".")) as $s ([];
-      if $s == ".." then .[:-1] else . + [$s] end)
-  | "/" + join("/")
-  | if startswith($root + "/") then .[($root | length) + 1:] elif . == $root then fail else empty end
-  | if test("[\u0000-\u001f\u007f\ufffd]") then fail else . end;
+  if test("[^ -~]") then fail else . end
+  | if startswith("/") then . else $base + "/" + . end;
+
+# cargo が空白で分ける「引数つきのプログラム」（runner・credential-provider）。文字列は空白で分けた各語、配列は各要素
+def program_words:
+  if .str == null then empty else .str | [splits("[ \t]+")][] | select(. != "") end;
+
+# file:// の URL が指すパス（それ以外の URL は外部）
+def file_url:
+  if startswith("file://") then .[7:] | (if startswith("/") then . else fail end) else empty end;
 
 def flag_like: test("/|@|\\\\") or startswith("-L") or test("link-arg|linker=");
 
@@ -128,25 +140,28 @@ def config_refs($recs):
   $recs[]
   | .path as $p
   | ($p | length) as $len
-  | if $p[0] == "unstable" then fail
+  | if .esc and (has("str")) and ($p[0] | IN("target", "host", "build", "env", "source", "registries", "registry", "http")) then fail
+    elif $p[0] == "unstable" then fail
     elif ($p[0] == "target" or $p[0] == "host") then
       (if $p[0] == "target" then $p[2] else (if $len >= 3 then $p[2] else $p[1] end) end) as $k
       | if $k == null then empty
-        elif $k == "linker" or $k == "runner" then
-          if .esc then fail elif .str == null then empty
-          elif (.str | test("/")) then .str | resolve($base) else empty end
+        # linker は空白で分けない（文字列全体が実行ファイルのパス）。runner は空白で分け、先頭が実行ファイルで残りが引数
+        elif $k == "linker" then
+          if .str == null then empty elif (.str | test("/")) then .str | resolve($base) else empty end
+        elif $k == "runner" then
+          program_words | select(test("/")) | resolve($base)
         elif $k == "rustflags" or $k == "rustdocflags" then
-          if .esc then fail elif .str == null then empty elif (.str | flag_like) then fail else empty end
+          if .str == null then empty elif (.str | flag_like) then fail else empty end
         else fail end
     elif $p[0] == "build" then
+      # rustc・rustc-wrapper・rustc-workspace-wrapper・rustdoc は空白で分けない（cargo 1.100 で確認）
       if ($p[1] | IN("rustc", "rustc-wrapper", "rustc-workspace-wrapper", "rustdoc")) then
-        if .esc then fail elif .str == null then empty
-        elif (.str | test("/")) then .str | resolve($base) else empty end
+        if .str == null then empty elif (.str | test("/")) then .str | resolve($base) else empty end
       elif $p[1] == "target" then
-        if .esc then fail elif .str == null then empty
+        if .str == null then empty
         elif (.str | test("/|\\.json$")) then (.str | resolve($base)), (.str | resolve($root)) else empty end
       elif ($p[1] | IN("rustflags", "rustdocflags")) then
-        if .esc then fail elif .str == null then empty elif (.str | flag_like) then fail else empty end
+        if .str == null then empty elif (.str | flag_like) then fail else empty end
       else empty end
     elif $p[0] == "env" then
       # { value, relative = true } の value は .cargo の親からの相対パス。relative でない値がパスに見えるときは、
@@ -161,6 +176,23 @@ def config_refs($recs):
         elif $relative and $len == 3 and $p[2] == "value" then .str | resolve($base)
         elif (.str | test("/|\\\\")) then fail
         else empty end
+    # 依存の取得元と認証のプログラム、TLS の証明書。テストのビルドが読む依存の中身や、取得の手順を変えうる
+    elif $p[0] == "source" then
+      if .str == null then empty
+      elif ($p[-1] | IN("directory", "local-registry")) then .str | resolve($base)
+      elif (.str | startswith("file://")) then .str | file_url | resolve($base)
+      elif (.str | test("://")) then empty
+      elif (.str | test("/")) then .str | resolve($base)
+      else empty end
+    elif $p[0] == "registries" or $p[0] == "registry" then
+      if .str == null then empty
+      elif ($p[-1] | IN("credential-provider", "global-credential-providers")) then program_words | select(test("/")) | resolve($base)
+      elif (.str | startswith("file://")) then .str | file_url | resolve($base)
+      else empty end
+    elif $p[0] == "credential-alias" then
+      program_words | select(test("/")) | resolve($base)
+    elif $p[0] == "http" then
+      if .str != null and ($p[-1] | IN("cainfo", "proxy-cainfo")) then .str | resolve($base) else empty end
     else empty end;
 
 def check:

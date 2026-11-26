@@ -30,7 +30,7 @@ export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://12
 
 n=0 pass=0 fail=0 HIST_N=0
 # 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）
-MIN_JSON=722 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=133
+MIN_JSON=757 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=133
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
