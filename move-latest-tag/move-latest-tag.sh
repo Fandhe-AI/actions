@@ -6,6 +6,7 @@
 # 環境変数（任意。付け替え前に検証し、範囲外は exit 2）:
 #   READBACK_MAX_READS  読み直しの上限回数。1〜100（既定 20）
 #   READBACK_INTERVAL   読み直しの間隔の秒数。0〜30（既定 3）
+#   READBACK_COMPARE_TIMEOUT  失敗直前の診断用 compare の待ちの上限の秒数。1〜60（既定 10）
 #   待ちの合計 (MAX_READS - 1) x INTERVAL は 120 秒以下。job の timeout-minutes: 5（300 秒）に、
 #   API 呼び出しの時間と付け替えの時間を足しても収まる余裕を残す値で、既定は 19 x 3 = 57 秒。
 #   桁数の上限は、64 bit を超える数が bash の算術で負に回るのを防ぐ意味もある。
@@ -31,7 +32,11 @@
 # POST を選ぶ）は付け替え前に必要で、200 / 404 以外ならその失敗で付け替えずに失敗する。
 # compare API は成否の判定に使わない。失敗したときに、最後に読んだ値が先端に対してどの関係
 # （ahead / behind / diverged / identical）かをメッセージに出して原因を追えるようにするためだけに、
-# 失敗の直前に 1 回呼ぶ（呼べない・想定外の値なら「不明」）。誤成功の経路にはならない。
+# 失敗の直前に 1 回呼ぶ（呼べない・想定外の値・時間切れなら「不明」）。誤成功の経路にはならない。
+# compare が応答しなくても job の timeout-minutes まで固まらないよう、待ちに上限を設ける
+# （既定 10 秒。`timeout` コマンドは macOS に無いので、バックグラウンド実行 + bash 組み込みの
+# `read -t` を使う見張りで止める。止めるのはこの script が起こした gh だけで、子は残さない）。
+# 期待値と最後に読んだ値は compare の前に出すので、時間切れや job の打ち切りでも原因は追える。
 # タグが無い（POST で新規作成する）ときの最初の GET が 404 などで読めないのは、同じく再読みする。
 set -euo pipefail
 
@@ -39,6 +44,7 @@ REPO=${REPO:?REPO が要る}
 BRANCH=${BRANCH:?BRANCH が要る}
 MAX_READS=${READBACK_MAX_READS:-20}
 INTERVAL=${READBACK_INTERVAL:-3}
+COMPARE_TIMEOUT=${READBACK_COMPARE_TIMEOUT:-10}
 # 先頭 0 の数（08 など）は bash の算術で 8 進と解釈されて落ちるので、10 進の正規形だけ通す
 if ! [[ ${MAX_READS} =~ ^([1-9]|[1-9][0-9]|100)$ ]]; then
   echo "::error::READBACK_MAX_READS は 1〜100 の 10 進整数（先頭 0 なし）にする"
@@ -46,6 +52,10 @@ if ! [[ ${MAX_READS} =~ ^([1-9]|[1-9][0-9]|100)$ ]]; then
 fi
 if ! [[ ${INTERVAL} =~ ^(0|[1-9]|[12][0-9]|30)$ ]]; then
   echo "::error::READBACK_INTERVAL は 0〜30 の 10 進整数（先頭 0 なし）にする"
+  exit 2
+fi
+if ! [[ ${COMPARE_TIMEOUT} =~ ^([1-9]|[1-5][0-9]|60)$ ]]; then
+  echo "::error::READBACK_COMPARE_TIMEOUT は 1〜60 の 10 進整数（先頭 0 なし）にする"
   exit 2
 fi
 if (((MAX_READS - 1) * INTERVAL > 120)); then
@@ -65,6 +75,33 @@ capture() {
   else
     printf -v "${__name}" '%s' ''
   fi
+}
+
+# compare_status <最後に読んだ値>: compare API の status を、時間切れつき（COMPARE_TIMEOUT 秒）で
+# 取り、検証済みの値（ahead / behind / diverged / identical）だけを COMPARE_REL へ入れる。
+# 失敗・時間切れ・想定外の値は「不明」。見張りは組み込みの read -t で待つ（sleep を使わない）。
+compare_status() {
+  local tmpd gpid wpid out
+  COMPARE_REL=不明
+  tmpd=$(mktemp -d "${TMPDIR:-/tmp}/move-latest-tag.XXXXXX") || return 0
+  if mkfifo "${tmpd}/t"; then
+    exec 3<> "${tmpd}/t"
+    gh api "repos/${REPO}/compare/$1...${SHA}" --jq '.status' > "${tmpd}/out" 2> /dev/null &
+    gpid=$!
+    (
+      read -r -t "${COMPARE_TIMEOUT}" -u 3 _ || true
+      kill "${gpid}" 2> /dev/null || true
+    ) &
+    wpid=$!
+    if wait "${gpid}" 2> /dev/null; then
+      out=$(cat "${tmpd}/out")
+      case "${out}" in ahead | behind | diverged | identical) COMPARE_REL=${out} ;; esac
+    fi
+    kill "${wpid}" 2> /dev/null || true
+    wait "${wpid}" 2> /dev/null || true
+    exec 3<&-
+  fi
+  rm -rf "${tmpd}"
 }
 
 # 付け替え先はイベント時点の github.sha ではなく、実行時点のブランチ先端を解決して
@@ -106,7 +143,6 @@ esac
 # concurrency group が run を直列化するため、この検証の間に別 run が tag を
 # 動かすことはない（期待値はこの run が解決したブランチ先端）。
 resolved=
-status=
 last=読めず
 for ((i = 1; i <= MAX_READS; i++)); do
   capture resolved gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha'
@@ -123,11 +159,12 @@ for ((i = 1; i <= MAX_READS; i++)); do
     sleep "${INTERVAL}"
   fi
 done
-# 診断用（上記）。表示するのは検証済みの値だけ
+# 診断用（上記）。表示するのは検証済みの値だけ。期待値と最後に読んだ値は compare の前に出す
+echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後に読んだ値: ${last})"
 rel=不明
 if is_sha "${last}"; then
-  capture status gh api "repos/${REPO}/compare/${last}...${SHA}" --jq '.status'
-  case "${status}" in ahead | behind | diverged | identical) rel=${status} ;; esac
+  compare_status "${last}"
+  rel=${COMPARE_REL}
 fi
-echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後に読んだ値: ${last}、先端との関係: ${rel})"
+echo "::error::最後に読んだ値の先端との関係: ${rel}（診断用。compare は ${COMPARE_TIMEOUT} 秒で打ち切る）"
 exit 1

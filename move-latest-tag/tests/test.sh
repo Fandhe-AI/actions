@@ -29,13 +29,26 @@ new() {
 S=${STUB:?}
 args=" $* "
 case $args in
-  *" --method "*) echo "$args" >> "$S/ops"; echo "$TIP" ;;
+  *" --method "*)
+    # 書き込みの宛先と内容を「METHOD 宛先 key=value ...」の 1 行で記録する
+    rec= method= path=
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --method) method=$2; shift ;;
+        -f | -F) rec="$rec $2"; shift ;;
+        repos/*) path=$1 ;;
+      esac
+      shift
+    done
+    echo "$method $path$rec" >> "$S/ops"; echo "$TIP" ;;
   *"git/ref/heads/"*) echo "$TIP"; [ ! -f "$S/headfail" ] || exit 1 ;;
   *" -i "*) echo "HTTP/2.0 $(cat "$S/code") x"; [ "$(cat "$S/code")" = 200 ] || exit 1 ;;
   *"/compare/"*)
     echo x >> "$S/compares"
     base=${args#*compare/}; base=${base%%...*}
     [ -f "$S/cmp/$base" ] || { echo '{"message":"Not Found"}'; exit 1; }
+    # HANG: 応答しない。pid を記録し、exec で同じ pid のまま長く待つ（止められなければ残る）
+    if [ "$(cat "$S/cmp/$base")" = HANG ]; then echo $$ > "$S/hangpid"; exec /bin/sleep 60; fi
     case $(cat "$S/cmp/$base") in
       FAIL:*) cat "$S/cmp/$base" | sed 's/^FAIL://'; exit 1 ;; # 失敗しつつ stdout に値を出す
       *) cat "$S/cmp/$base" ;;
@@ -86,7 +99,7 @@ check "古い値の後、上限より前に一致 -> 成功" $?
 new 200 "$OLD"
 cmp_is "$OLD" ahead
 run READBACK_MAX_READS=4 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD}、先端との関係: ahead" "$S/out"
+ng_rc && [ "$(lines "$S/gets")" = 4 ] && [ "$(lines "$S/sleeps")" = 3 ] && grep -q '4 回' "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out" && grep -q "先端との関係: ahead" "$S/out" && grep -q "期待値 $TIP" "$S/out"
 check "上限まで古い（祖先）-> 上限（4 回）で失敗・待ちは 3 回・最後の値と関係を出す" $?
 
 for st in behind diverged; do
@@ -150,8 +163,30 @@ check "SHA と違うのに identical -> 成功にならず上限で失敗" $?
 
 new 200 ERR
 run READBACK_MAX_READS=3 READBACK_INTERVAL=0
-ng_rc && [ "$(lines "$S/compares")" = 0 ] && grep -q '最後に読んだ値: 読めず、先端との関係: 不明' "$S/out"
+ng_rc && [ "$(lines "$S/compares")" = 0 ] && grep -q '最後に読んだ値: 読めず)' "$S/out" && grep -q '先端との関係: 不明' "$S/out"
 check "最後が読めなかった -> compare せず「読めず・不明」" $?
+
+# compare が応答しない: 上限（1 秒）の後に、期待値・最後に読んだ値・不明を出して失敗し、子を残さない
+new 200 "$OLD"
+cmp_is "$OLD" HANG
+start=$SECONDS
+run READBACK_MAX_READS=2 READBACK_INTERVAL=0 READBACK_COMPARE_TIMEOUT=1
+elapsed=$((SECONDS - start))
+pid=$(cat "$S/hangpid" 2> /dev/null || echo 0)
+ng_rc && [ "$elapsed" -lt 20 ] && grep -q "期待値 $TIP" "$S/out" && grep -q "最後に読んだ値: ${OLD})" "$S/out" && grep -q '先端との関係: 不明' "$S/out" && ! ps -p "$pid" > /dev/null 2>&1 && [ "$pid" != 0 ]
+check "compare が応答しない -> 1 秒の上限の後に期待値・最後の値・不明を出して失敗し、gh を残さない" $?
+
+new 200 "$OLD" "$TIP"
+cmp_is "$OLD" HANG
+run READBACK_INTERVAL=0 READBACK_COMPARE_TIMEOUT=1
+ok_rc && [ "$(lines "$S/compares")" = 0 ]
+check "compare は失敗の直前だけ（成功する経路では呼ばない）" $?
+
+new 200 "$OLD"
+cmp_is "$OLD" ahead
+run READBACK_MAX_READS=2 READBACK_INTERVAL=0 READBACK_COMPARE_TIMEOUT=5
+ng_rc && grep -q '先端との関係: ahead' "$S/out" && [ "$(lines "$S/compares")" = 1 ]
+check "上限内に compare が返れば待たずに関係を出す" $?
 
 # --- 失敗した呼び出しの stdout は値として拾わない ---
 new 200 FAILTIP "$TIP"
@@ -173,13 +208,13 @@ check "ブランチ先端の解決が失敗しつつ SHA を出す -> 付け替�
 # --- 既存の挙動 ---
 new 200 "$TIP"
 run READBACK_INTERVAL=0
-ok_rc && [ "$(lines "$S/sleeps")" = 0 ] && [ "$(lines "$S/compares")" = 0 ] && grep -q 'method PATCH' "$S/ops"
-check "1 回目で一致 -> 待たずに成功（PATCH・compare しない）" $?
+ok_rc && [ "$(lines "$S/sleeps")" = 0 ] && [ "$(lines "$S/compares")" = 0 ] && [ "$(cat "$S/ops")" = "PATCH repos/o/r/git/refs/tags/latest sha=$TIP force=true" ]
+check "1 回目で一致 -> 待たずに成功（PATCH の宛先・sha・force を固定。compare しない）" $?
 
 new 404 "$TIP"
 run READBACK_INTERVAL=0
-ok_rc && grep -q 'method POST' "$S/ops" && ! grep -q PATCH "$S/ops"
-check "タグ無し -> POST で作成して成功" $?
+ok_rc && [ "$(cat "$S/ops")" = "POST repos/o/r/git/refs ref=refs/tags/latest sha=$TIP" ]
+check "タグ無し -> POST で作成して成功（POST の宛先・ref・sha を固定）" $?
 
 new 404 ERR "$TIP"
 run READBACK_INTERVAL=0
@@ -232,6 +267,18 @@ for bad in 08 00 -1 1x 03 31 100 99999999999999999999 9223372036854775808; do
   run READBACK_INTERVAL="$bad"
   [ "$rc" -eq 2 ] && [ "$(lines "$S/ops")" = 0 ]
   check "READBACK_INTERVAL='$bad' -> 付け替え前に拒否" $?
+done
+for bad in 0 08 61 100 -1 1x 99999999999999999999; do
+  new 200 "$TIP"
+  run READBACK_COMPARE_TIMEOUT="$bad"
+  [ "$rc" -eq 2 ] && [ "$(lines "$S/ops")" = 0 ]
+  check "READBACK_COMPARE_TIMEOUT='$bad' -> 付け替え前に拒否" $?
+done
+for ok in 1 10 60; do
+  new 200 "$TIP"
+  run READBACK_COMPARE_TIMEOUT="$ok"
+  ok_rc
+  check "READBACK_COMPARE_TIMEOUT='$ok' は通る" $?
 done
 for pair in "100 0" "1 30" "5 30" "13 10" "100 1"; do
   read -r p1 p2 <<< "$pair"
