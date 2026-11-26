@@ -58,6 +58,12 @@ jobs:
     uses: Fandhe-AI/actions/.github/workflows/pages-deploy.yml@latest
 ```
 
+付け替え後は `latest` を読み直して先端と一致することを検証します。付け替え直後の読み取りが
+反映より先に届いて 1 つ前の値を返すことがあるため、一致しなければ 3 秒間隔で最大 20 回
+（待ちは合計約 1 分）まで読み直し、超えたら失敗します。付け替え前の値でも先端でもない値が
+返ったとき（別の何かが動かした）と、付け替え前の値を読めないときは待たずに失敗します
+（判定は `move-latest-tag/move-latest-tag.sh`、テストは `move-latest-tag/tests/`）。
+
 `@latest` は可変であり、main の更新が即座に全利用側へ反映されます（SHA 固定が持っていた
 変更の隔離は失われます）。これは pin の手動更新コストを避けるための組織方針としての選択です。
 **第三者の action（`actions/checkout` 等）は従来どおりコミット SHA で固定します。**
