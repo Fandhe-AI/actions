@@ -101,10 +101,9 @@ for s in "${sight_edits[@]}"; do
     if [ "$c" = failure ]; then lost_seen_then_unlabeled; else lost_seen_then_unlabeled success; fi
     hook run-list 3 edit "map(if .number == 1100 then .orig = .body | .body |= ($e) else . end)"
     hook run-list 4 edit 'map(if .number == 1100 then .body = .orig | del(.orig) else . end)'
-    if [ "$c" = failure ]; then want="1 /issue-create/open"; else want="0 result=nothing-to-close/issue-create/open"; fi
-    CASE="番号が分からない間にラベルの一覧で見た起票（${c}）: $name"; run_sut
-    eq "後で番号が分かってもラベルを見たものとし、close しない" "$RC $(cat "$STUB/out")/$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "$want"
-    eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
+    if [ "$c" = failure ]; then rc=1 result=""; else rc=0 result=nothing-to-close; fi
+    check "番号が分からない間にラベルの一覧で見た起票（${c}）: $name" "$rc" "$result"
+    eq "後で番号が分かってもラベルを見たものとし、close しない" "$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "issue-create/open"
     eq "一覧を捨てた" "$(changed_msg)" 1
     eq "作成者の一覧で見つけた" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 1
   done
@@ -114,9 +113,9 @@ done
 for c in failure success; do
   new completed "$c"; labeled; fill_page; : > "$STUB/drop-label"; echo lost > "$STUB/fail/issue-create"
   [ "$c" = failure ] || { list_run 1001; run_json 1001 5 1 completed failure; hook run-list 3 run completed success; }
-  CASE="対照: 番号が分からない間に、ほかの番号だけを見た（${c}）"; run_sut
+  if [ "$c" = failure ]; then rc=1 result=""; else rc=0 result=nothing-to-close; fi
+  check "対照: 番号が分からない間に、ほかの番号だけを見た（${c}）" "$rc" "$result"
   eq "ラベルの付かなかった起票は close する" "$(writes)/$(jq -r '.[] | select(.number == 1100) | .state' "$STUB/issues.json")" "issue-create issue-close/closed"
-  eq "許されない書き込み" "$(cat "$STUB/violations" 2> /dev/null)" ""
 done
 
 # --- 種別の目印は先頭のメタデータの中だけを読む（失敗の目印が引用や途中の行にあっても、失敗とみなさない）
