@@ -11,6 +11,7 @@ new completed failure; labeled; printf 'gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 
 check "起票が単体取得に現れないまま" 1 ""; one_create
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json; echo "[]" > list.json'; hook lookup 3 hide creator.json
 check "応答を失った起票が、作成者の一覧に遅れて現れる（ラベルの一覧には現れない）" 0 opened; one_create
+eq "探索ごとに、まだ無い・見つけたをログに出す" "$(printf '%s\n' "$LOG" | grep -cE 'この起動の起票(がまだ無い|を見つけた)$')/$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" "$(op_count lookup)/1"
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json; echo "[]" > list.json'
 check "応答を失った起票が、どの一覧にも現れないまま" 1 ""; one_create
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; : > "$STUB/drop-label"
