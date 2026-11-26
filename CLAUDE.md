@@ -30,13 +30,14 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | `post-comment/` | Composite Action | Issue/PR へのコメント投稿（`gh issue comment`） |
 | `idempotent-issue/` | Composite Action | ラベル冪等作成 → 重複検索 → 未存在時のみ Issue 起票（`gh label create` / `gh issue list` / `gh issue create`） |
 | `changed-paths/` | Composite Action | PR の変更が skip 対象のパスだけかを判定（`run` / `reason` / `code-files`。判定不能は全体実行） |
+| `main-red-issue/` | Composite Action | main（`branch` 入力で変更可）の CI の最新の push run が赤なら管理対象の Issue を 1 件、緑なら 0 件にする（`workflow_run` で呼ぶ。観測 → 書き込み 1 件を目標を満たすまで繰り返し、確かめられなければ失敗。管理対象はラベル `main-red:<workflow_id>`・作成者・本文の目印で判定） |
 | `project-sync/` | Composite Action | Issue/PR の状態変更を GitHub Project (V2) の Status に自動同期 |
 | `submodule-update/` | Composite Action | git submodule を最新に追従させ、変更があれば PR を自動作成 |
 | `skills-update/` | Composite Action | `npx skills` 導入のエージェントスキルを最新に更新し、変更があれば PR を自動作成 |
 | `ai-review/` | Reusable workflow | 複数 AI provider（codex/claude/gemini/grok/OpenAI 互換 API）による PR 自動レビュー（provider 切替・複数モデル同時レビュー・runner/認証の provider ごと切替・2 段 fail-closed gate・多層防御・既定で write 以上の actor（と dependabot）のみ実行。workflow 本体は `.github/workflows/ai-review.yml`） |
 | `rust-base-ci/` | Reusable workflow | Rust のベースライン品質ゲート（`fmt` / `clippy` / `test` / `deny` + fail-closed 集約ジョブ。runner は `runner-label` 入力で指定、`Cargo.toml` 不在時は success のまま skip。cache 有効時は incremental 抑止、cache を保存する run では保存前に workspace メンバー成果物を prune。workflow 本体は `.github/workflows/rust-base-ci.yml`） |
 | `pages-deploy/` | Reusable workflow | GitHub Pages への deploy（呼び出し側 build ジョブの dist を汎用 artifact で受け取り、Pages artifact 変換〜deploy まで共通側で実行。workflow 本体は `.github/workflows/pages-deploy.yml`） |
-| `lint-docs/` | Reusable workflow | ドキュメント／設定ファイル系 lint（markdownlint・editorconfig-checker・yamllint・commitlint を独立ジョブ + boolean input で個別に切替。reviewdog は opt-in、runner は `runner-label` で呼び出し元指定。workflow 本体は `.github/workflows/lint-docs.yml`） |
+| `lint-docs/` | Reusable workflow | ドキュメント／設定ファイル系 lint（markdownlint・editorconfig-checker・yamllint・commitlint を独立ジョブ + boolean input で個別に切替。reviewdog は opt-in、`changed-only` で PR の markdownlint を変更ファイルだけに絞れる（既定 false）、runner は `runner-label` で呼び出し元指定。workflow 本体は `.github/workflows/lint-docs.yml`） |
 | `update-external/` | Reusable workflow | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（PAT 未設定時の fail-closed ガード・`persist-credentials: false`・`source-token` 明示・`auto-merge-immediate-fallback: 'false'` 固定。runner・submodule 要否・auto-merge は input で呼び出し元指定。workflow 本体は `.github/workflows/update-external.yml`、自己適用 wrapper は `update-external-self.yml`） |
 
 ## コミット規約
