@@ -136,12 +136,12 @@ def file_url:
 
 def flag_like: test("/|@|\\\\") or startswith("-L") or test("link-arg|linker=");
 
-def config_refs($recs):
-  $recs[]
-  | .path as $p
+# 設定の 1 件が指すファイル（絶対パス）を返す。指す先を読む表はこの分岐だけで決め、どの分岐にも当たらない表は
+# not-a-reference-table のエラーにする（config_refs がそれで「指す先を読まない表」と判断する）
+def table_refs($recs):
+  .path as $p
   | ($p | length) as $len
-  | if .esc and (has("str")) and ($p[0] | IN("target", "host", "build", "env", "source", "registries", "registry", "http")) then fail
-    elif $p[0] == "unstable" then fail
+  | if $p[0] == "unstable" then fail
     elif ($p[0] == "target" or $p[0] == "host") then
       (if $p[0] == "target" then $p[2] else (if $len >= 3 then $p[2] else $p[1] end) end) as $k
       | if $k == null then empty
@@ -193,7 +193,17 @@ def config_refs($recs):
       program_words | select(test("/")) | resolve($base)
     elif $p[0] == "http" then
       if .str != null and ($p[-1] | IN("cainfo", "proxy-cainfo")) then .str | resolve($base) else empty end
-    else empty end;
+    else error("not-a-reference-table") end;
+
+# 指す先を読む表（table_refs が扱う表）の文字列は、エスケープを解かないので、エスケープを含めば判定しない。
+# 扱う表かどうかは、同じ表のキーだけの記録で table_refs を試して決める（表の一覧を別に持たない）
+def config_refs($recs):
+  $recs[]
+  | (try ({path: .path} | [table_refs($recs)] | true)
+     catch (if . == "not-a-reference-table" then false else true end)) as $handled
+  | if ($handled | not) then empty
+    elif .esc and has("str") then fail
+    else table_refs($recs) end;
 
 def check:
   try (

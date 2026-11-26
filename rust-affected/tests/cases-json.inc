@@ -638,6 +638,14 @@ ref_case "[registries] の credential-provider（引数つき）" config-referen
 ref_case "[registry] の global-credential-providers" config-reference-changed .cargo/config.toml $'[registry]\nglobal-credential-providers = ["cargo:token", "a/gcp.sh --y"]' a/gcp.sh
 ref_case "[credential-alias]" config-reference-changed .cargo/config.toml $'[credential-alias]\nmy = "a/al.sh x"' a/al.sh
 ref_case "http.cainfo" config-reference-changed .cargo/config.toml $'[http]\ncainfo = "a/ca.pem"' a/ca.pem
+# 指す先を読む表の文字列のエスケープは、表を問わず判定しない（\x2f は /）。読まない表のエスケープは見ない
+for body in $'[credential-alias]\nfoo = "a\\x2fcred.sh --x"' $'[target.x86_64-unknown-linux-gnu]\nrunner = "a\\x2frun.sh"' \
+  $'[host]\nlinker = "a\\x2fld.sh"' $'[build]\nrustc-wrapper = "a\\x2fw.sh"' $'[env]\nX = { value = "a\\x2fd", relative = true }' \
+  $'[source.v]\ndirectory = "a\\x2fvendor"' $'[registries.my]\ncredential-provider = "a\\x2fc.sh"' \
+  $'[registry]\nglobal-credential-providers = ["a\\x2fg.sh"]' $'[http]\ncainfo = "a\\x2fca.pem"'; do
+  ref_case "エスケープ $(printf %q "$body")" unreadable-config .cargo/config.toml "$body" z/x
+done
+ref_case "指す先を読まない表のエスケープ" "-p z" .cargo/config.toml $'[alias]\nfoo = "a\\x2fb"\n[term]\ncolor = "n\\x65ver"' z/x
 ref_case "file:// の書き方の誤り" unreadable-config .cargo/config.toml $'[source.v]\nregistry = "file://host/x"' a/x
 # 大きなファイルは読まない
 json_repo a:a: z:z:
