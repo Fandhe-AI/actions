@@ -339,8 +339,15 @@ mkdir -p fixtures && ln -s ../nowhere fixtures/gone && git add -A || exit 2
 changed z/x; scoped "どの member にも属さない、指す先の無い symlink（指す先に変更が無い）" "-p z" 1/3
 changed nowhere; full "どの member にも属さない、指す先の無い symlink（指す先の追加）" unowned-link
 json_repo b:b: z:z: y:y:
-mkdir -p fixtures && ln -s ../gone/x.json fixtures/x.json && ln -s ../b/data gone && git add -A || exit 2
-changed z/x; full "どの member にも属さない、指す先の無い symlink（経路に別の symlink）" unowned-link
+mkdir -p fixtures b/data && ln -s ../gone/x.json fixtures/x.json && ln -s b/data gone && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（経路の symlink の先は変わらない）" "-p z" 1/3
+changed b/data/x.json; full "どの member にも属さない、指す先の無い symlink（経路の symlink の先の追加）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s ../gone/x.json fixtures/x.json && ln -s nowhere gone && git add -A || exit 2
+changed z/x; full "どの member にも属さない、指す先の無い symlink（経路に指す先の無い symlink）" unowned-link
+json_repo b:b: z:z: y:y:
+mkdir -p fixtures && ln -s "../../no-such-dir-$n/x" fixtures/up && git add -A || exit 2
+changed z/x; scoped "どの member にも属さない、指す先の無い symlink（.. でリポジトリの外）" "-p z" 1/3
 json_repo b:b: z:z: y:y:
 mkdir -p fixtures && ln -s /nowhere/else fixtures/out && ln -s "$R/b/new.json" fixtures/abs && git add -A || exit 2
 changed z/x; scoped "どの member にも属さない、指す先の無い symlink（外を指す・中を指す絶対パス）" "-p z" 1/3

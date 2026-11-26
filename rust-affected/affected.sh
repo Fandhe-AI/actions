@@ -199,30 +199,24 @@ reference_path() {
   return "${rc}"
 }
 
-# リンク $1（ルートからの相対）の中身 $2 を字句的に解き、ltarget にルートからの相対（先頭に /。ルートは空）を入れる。
-# 外を指すものは「-」、解けないもの（制御文字・NUL・空）は「?」
+# 指す先の無いリンク $1（ルートからの相対）の中身 $2 を、作業ツリー上でたどれるところまで実体で解き（途中の symlink は
+# 実体へ進む）、残りは字句的につなぐ。ltarget にルートからの相対（先頭に /。ルートは空）を入れる。外を指すものは
+# 「-」、解けないもの（制御文字・空・実体のパスに制御文字）は「?」
 lexical_target() {
-  local text=$2 rest cur comp
+  local text=$2 rest cur comp next
   ltarget="?"
   [ -n "${text}" ] && [[ "${text}" != *[[:cntrl:]]* ]] || return 0
   case "${text}" in
-    /*)
-      shopt -s nocasematch
-      case "${text}/" in
-        "${root}"/*) rest=${text:${#root}} ;;
-        *) rest="" ltarget="-" ;;
-      esac
-      shopt -u nocasematch
-      [ "${ltarget}" = "?" ] || return 0
-      cur=""
-      ;;
+    /*) cur="" ;;
     *)
-      cur=""
-      case "$1" in */*) cur=/${1%/*} ;; esac
-      rest=${text}
+      case "$1" in
+        */*) physical_dir "${root}/${1%/*}/" || return 0 ;;
+        *) physical=${root} ;;
+      esac
+      cur=${physical%/}
       ;;
   esac
-  rest=${rest#/}
+  rest=${text#/}
   while [ -n "${rest}" ]; do
     comp=${rest%%/*}
     case "${rest}" in
@@ -231,17 +225,24 @@ lexical_target() {
     esac
     case "${comp}" in
       '' | .) ;;
-      ..)
-        if [ -z "${cur}" ]; then
-          ltarget="-"
-          return 0
+      ..) cur=${cur%/*} ;;
+      *)
+        next=${cur}/${comp}
+        if [ -d "${next}" ]; then
+          physical_dir "${next}/" || return 0
+          cur=${physical%/}
+        else
+          cur=${next}
         fi
-        cur=${cur%/*}
         ;;
-      *) cur=${cur}/${comp} ;;
     esac
   done
-  ltarget=${cur}
+  shopt -s nocasematch
+  case "${cur}/" in
+    "${root}"/*) ltarget=${cur:${#root}} ;;
+    *) ltarget="-" ;;
+  esac
+  shopt -u nocasematch
 }
 
 # 変更されたら範囲を絞らないパスの理由を path_reason に入れる（該当しなければ空）。manifest と lockfile が変わると
@@ -581,7 +582,8 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
       fi
       ;;
     *)
-      # 指す先の無いもの。指す先かその配下が一覧にあるか、経路か配下に別の symlink があれば c。外を指すものは s
+      # 指す先の無いもの。指す先（経路の symlink は実体へ進めた行き先）かその配下が一覧にあるか、配下か経路に別の
+      # symlink があれば c。外を指すものは s
       hit=1 code=0
       target=${link_targets[i]}
       if [ "${target}" = "?" ]; then
@@ -591,6 +593,7 @@ while [ "${i}" -lt "${#link_entries[@]}" ]; do
           has_under "${target}" ${link_names[@]+"${link_names[@]}"}; then
           code=1
         fi
+        # 行き先の経路に、たどれなかった symlink（指す先の無いもの）が残っていれば、その先が分からない
         for path in ${link_names[@]+"${link_names[@]}"}; do
           case "${target}/" in
             "/${path}"/*) code=1 ;;
@@ -651,8 +654,10 @@ lockfile=${workspace_root}/Cargo.lock
 #   [source] の directory・local-registry・file:// の取得元、認証のプログラム、http.cainfo、
 #   build.target の target spec・[env] の relative なパス）を指していれば、その変更は crate の中にあっても全体実行に
 #   する（config-reference-changed）。指す先を確かめられない書き方（rustflags の中のパス・相対の基準が分からない
-#   [env]・links の上書き・[unstable]）は unreadable-config にする。runner と認証のプログラムは cargo と同じく空白で分けた
-#   各語を、それ以外は文字列全体をパスとして見る。指す先の経路のリポジトリの中に symlink があるもの、最後の要素が
+#   [env]・links の上書き・[unstable]）は unreadable-config にする。runner と認証のプログラムは cargo と同じく、文字列なら
+#   空白で分けた各語を、配列なら各要素を分けずに見る（引数の / を含む相対パスは実行時の作業ディレクトリが基準なので
+#   unreadable-config。file の URL のホスト部・% エンコード・クエリ・フラグメントも同じ）。それ以外は文字列全体をパスと
+#   して見る。指す先の経路のリポジトリの中に symlink があるもの、最後の要素が
 #   symlink のもの、ASCII の表示できる文字以外を含むものは unreadable-config にする。大文字小文字を区別しない FS を
 #   考え、指す先と変更の比較は大文字小文字を区別しない。256 KiB を超えるファイルと 4096 文字を超える行は読まない
 #   （unreadable-config）
