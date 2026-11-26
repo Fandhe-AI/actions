@@ -3,7 +3,8 @@
 #   $root     リポジトリのルートの絶対パス
 #   $max      全体実行にする割合（%）
 #   $changed  「最も近い Cargo.toml のあるディレクトリ<TAB>変更ファイル」の行（ルートからの相対。ルートは空）
-#   $links    先が変わったか分からない symlink と submodule の `git ls-files -s` の行
+#   $links    「印 `git ls-files -s` の行」。指す先が変わったか分からない symlink と submodule。印は c（skip-globs で
+#             除外されなかった変更が指す先にある、または分からない）か s（submodule は常に s）
 #   $lock     workspace の Cargo.lock の中身
 #   出力      「理由|再テストする crate の数|member の数|scope」の 1 行。scope が空なら全体実行
 # 想定した形と違うものはすべて全体実行にする。jq 1.6 で動く機能だけを使う。
@@ -135,6 +136,7 @@ def graph:
   | need($shared[0] != null)
   | [.packages[] | member] as $members
   | (reduce $members[] as $m ({}; .[$m.dir] = $m)) as $by_dir
+  | (reduce $members[] as $m ({}; .[$m.dir | ascii_downcase] = $m)) as $by_dir_folded
   | (reduce $members[] as $m ({}; .[$m.name] = $m.dir)) as $by_name
   | need(($by_dir | length) == ($members | length) and ($by_name | length) == ($members | length))
 
@@ -167,9 +169,10 @@ def graph:
     ] as $edges
 
   # member でない path 依存の先は --no-deps に現れず、Cargo.lock が古ければそこから member へ戻る辺も見えない。
-  # package の dir の外（別の member の中を含む）にある target と、member が持つパス（owner。
-  # ルートの package では自分の target のファイルとディレクトリの中だけ）にある symlink と submodule（$links）の先は、
-  # dir の対応づけでは変更が分からない。これらを持つ member は常に再テストする
+  # package の dir の外（別の member の中を含む）にある target と、member が持つパス（owner。ルートの package では
+  # 自分の target のファイルとディレクトリの中だけ）にある symlink と submodule（$links）の先は、dir の対応づけでは
+  # 変更が分からない。これらを持つ member は常に再テストする。持ち主の無い symlink（どの member にも属さないものと、
+  # ルートの package の dir の中の共有の場所にあるもの）はどの crate も読みうるので、印が c なら全体実行にする
   | [$edges[] | select(.outside and .kind == "hard") | .from] as $opaque
   | [$edges[] | select(.outside and .kind == "dev") | .from] as $opaque_dev
   | [
@@ -177,7 +180,17 @@ def graph:
       | select(any($m.sources[]; relative as $p | $p == null or ($p | nearest_member($by_dir)).name != $m.name))
       | $m.name
     ] as $scattered
-  | [$links | split("\n")[] | select(. != "") | split("\t")[1:] | join("\t") | owner($by_dir; $shared) // empty | .name] as $linked
+  | [$links | split("\n")[] | select(. != "")
+      | (split("\t")[1:] | join("\t")) as $path
+      | need(test("\\A[cs] (120000|160000) "))
+      | {flag: .[:1], member: ($path | owner($by_dir; $shared)), nearest: ($path | nearest_member($by_dir)),
+         folded: ($path | ascii_downcase | nearest_member($by_dir_folded))}
+    ] as $link_recs
+  # 大文字小文字を区別しない FS では、member の dir と綴りだけ違う位置も同じ member の中になる。区別して選んだ最も近い
+  # member と違う member に当たるなら、読む crate が分からない
+  | if any($link_recs[]; (.member == null and .flag == "c") or (.folded != null and .folded.dir != .nearest.dir))
+    then stop("unowned-link") else . end
+  | [$link_recs[] | .member // empty | .name] as $linked
 
   | [
       $changed | need(endswith("\n")) | .[:-1] | split("\n")[] | split("\t")

@@ -279,6 +279,20 @@ cargo_expect() { # 名前 期待 Running の行の正規表現 テスト名 pani
   if [ "$good" = 1 ]; then ok; else ng "$name: 期待 ${want}、rc=$rc 節=$seen 結果=$result passed=$passed: $LOG"; fi
 }
 
+# --- runner の配列の要素は分けずに渡る（空白を含むパスのスクリプトがそのまま動く）
+workspace '"a", "b", "z"'
+krate a a; krate b b; krate z z
+echo '#[test] fn t() {}' >> b/src/lib.rs
+HOST=$(rustc -vV 2> /dev/null | sed -n 's/^host: //p')
+mkdir -p .cargo && printf '[target.%s]\nrunner = ["a/test runner.sh", "--marker"]\n' "$HOST" > .cargo/config.toml || exit 2
+printf '#!/bin/sh\n[ "$1" = --marker ] || exit 9\nshift\necho ran >> "%s/runner-ran.%s"\nexec "$@"\n' "$ROOT" "$n" > 'a/test runner.sh' && chmod +x 'a/test runner.sh' || exit 2
+lock
+LIB_B='Running unittests src/lib\.rs \(.*[/\\]b-[0-9a-f]+(\.exe)?\)'
+cargo_expect "runner の配列: 空白を含むパスのスクリプトが動く" pass "$LIB_B" t "" -- -p b
+if [ -s "$ROOT/runner-ran.$n" ]; then ok; else ng "runner の配列: スクリプトが動いていない"; fi
+changed 'a/test runner.sh'; full "runner の配列: スクリプトの変更" config-reference-changed
+changed a/src/lib.rs; scoped "runner の配列: 指していない変更" "-p a" 1/3
+
 # --- 設定の rustc-wrapper が member の中のスクリプトを指す（その変更は全 crate のコンパイルに効く）
 workspace '"a", "b", "z"'
 krate a a; krate b b; krate z z

@@ -29,8 +29,9 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RUSTUP_DIST_SERVER=http://127.0.0.1:9 CARGO_TARGET_DIR=$ROOT/target CARGO_TERM_COLOR=never
 
 n=0 pass=0 fail=0 HIST_N=0
-# 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）
-MIN_JSON=768 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=133
+# 各検査ファイルの件数の下限（検査を足したら上げる。減ったら失敗にする）。環境（rustup の有無など）で件数が変わる
+# 検査があるので、macOS と Linux の少ないほうに合わせる
+MIN_JSON=851 MIN_LOCK=189 MIN_FEATURE=63 MIN_CARGO=137
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
