@@ -29,9 +29,10 @@
 # 約 1 分後の失敗になる。
 # 付け替え前の SHA は比較の基準に使わない。ただしタグの存在確認の GET（200 なら PATCH、404 なら
 # POST を選ぶ）は付け替え前に必要で、200 / 404 以外ならその失敗で付け替えずに失敗する。
-# compare API は成否の判定に使わない。失敗したときに、最後に読んだ値が先端に対してどの関係
-# （ahead / behind / diverged / identical）かをメッセージに出して原因を追えるようにするためだけに、
-# 失敗の直前に 1 回呼ぶ（呼べない・想定外の値なら「不明」）。誤成功の経路にはならない。
+# 失敗のメッセージには期待値（先端 SHA）と最後に読んだ値（検証済みの 40 桁の 16 進、または「読めず」）
+# だけを出す。先端との関係（compare API）は出さない。外した理由: 診断のためだけに外部呼び出しの
+# 時間の上限と回収の仕組み（バックグラウンド実行・見張り・一時ファイル）を持たないため。
+# 関係は人が compare で見られる。成否の判定は完全一致だけで、compare は使わない。
 # タグが無い（POST で新規作成する）ときの最初の GET が 404 などで読めないのは、同じく再読みする。
 set -euo pipefail
 
@@ -106,7 +107,6 @@ esac
 # concurrency group が run を直列化するため、この検証の間に別 run が tag を
 # 動かすことはない（期待値はこの run が解決したブランチ先端）。
 resolved=
-status=
 last=読めず
 for ((i = 1; i <= MAX_READS; i++)); do
   capture resolved gh api "repos/${REPO}/git/ref/tags/latest" --jq '.object.sha'
@@ -123,11 +123,5 @@ for ((i = 1; i <= MAX_READS; i++)); do
     sleep "${INTERVAL}"
   fi
 done
-# 診断用（上記）。表示するのは検証済みの値だけ
-rel=不明
-if is_sha "${last}"; then
-  capture status gh api "repos/${REPO}/compare/${last}...${SHA}" --jq '.status'
-  case "${status}" in ahead | behind | diverged | identical) rel=${status} ;; esac
-fi
-echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後に読んだ値: ${last}、先端との関係: ${rel})"
+echo "::error::付け替え後の latest を ${MAX_READS} 回（間隔 ${INTERVAL} 秒）読み直しても期待値 ${SHA} に一致しない (最後に読んだ値: ${last})"
 exit 1
