@@ -48,8 +48,9 @@ new() {
   : > "$ROOT/ticks.$n" || exit 2 # stub が呼ばれるたびに 1 行足す。記録（calls）とは別の場所・別の経路
   exp_n=
   cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
-  # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す
-  printf '#!/bin/bash\nTICKS=%s\nMARK2=%s\n' "$ROOT/ticks.$n" "$ROOT/rec_fail.$n" > "$S/bin/gh" || exit 2
+  # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す。
+  # 生成する script へ埋め込むパスは、空白や ; を含んでも壊れないよう %q で引用する
+  printf '#!/bin/bash\nTICKS=%q\nMARK2=%q\n' "$ROOT/ticks.$n" "$ROOT/rec_fail.$n" > "$S/bin/gh" || exit 2
   cat >> "$S/bin/gh" << 'GH' || exit 2
 S=${STUB:?}
 # 記録に失敗したら、応答せずに失敗し、印を 2 か所（S と ROOT）に残す。check は、印・呼び出し回数
@@ -93,7 +94,7 @@ case "$method $dest" in
   *) echo '{"message":"not in the allow table"}'; exit 1 ;;
 esac
 GH
-  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n' "$S" > "$S/bin/sleep" || exit 2
+  printf '#!/bin/bash\necho "$1" >> %q\n' "$S/sleeps" > "$S/bin/sleep" || exit 2
   chmod +x "$S/bin/gh" "$S/bin/sleep" || exit 2
 }
 # expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし。
