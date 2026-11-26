@@ -29,11 +29,11 @@ new completed success; managed_issues 1 21
 check "緑で 21 件なら、予算の中で 20 件を close して書き込みの上限で失敗" 1 ""; eq "close" "$(op_count issue-close)" 20; within "緑で 21 件"
 eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '上限（20 回）に達した$')" 1
 new completed failure; labeled; managed_issues 1 21
-check "赤で 21 件（重複 20 件）なら、19 件を close した後に予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 19
+check "赤で 21 件（重複 20 件）なら、18 件を close した後に予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 18
 within "赤で 21 件"; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '予算（300 回）が、次の書き込みとその確認に足りない')" 1
 # 緑で 20 件を close する（書き込みの上限ちょうど）。ラベルの一覧は 2 ページ
 new completed success; managed_issues 1 20; others_labeled 1000 150
-check "緑で 20 件と、ラベルの一覧 2 ページなら、13 件で予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 13
+check "緑で 20 件と、ラベルの一覧 2 ページなら、12 件で予算に届き書き込む前に失敗" 1 ""; eq "close" "$(op_count issue-close)" 12
 within "2 ページ"; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '予算（300 回）が、次の書き込みとその確認に足りない')" 1
 new completed success; managed_issues 1 20; others_labeled 1000 250
 check "ラベルの一覧が 3 ページなら、20 件は予算に届いて書き込む前に失敗" 1 ""; within "3 ページ"
@@ -80,13 +80,15 @@ check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-u
 # 予算 U + m ちょうどなら書き込み、その後は反映が遅れて待ちを使い切っても予算で止まらず（確かめる観測を最後まで行う）、
 # U + m - 1 なら書き込む前に失敗する
 # 式（直前の観測の一覧 P ページ、単体取得しうる番号〔見た・起票した番号のうち DONE でないもの〕F 件、残りの待ち R = 3）:
-# 一覧を p ページ読む回数 L(p) = 2p - 1 として K = 3 + 1 + (L(P) + 1) + 2、O = 3 + 1 + L(P) + F + 1（起票は L(P + 1) と F + 1）、
-# N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に作成者の一覧 10 を足し、後始末の K' + 1 + N × O（K' は P + 1 の K）を足す
+# 一覧を p ページ読む回数 L(p) = 2p - 1 とし、見積もった後に 1 ページ増える分を数えて K = 3 + 1 + L(P + 1) + 2、
+# O = 3 + 1 + L(P + 1) + F + 1（起票は L(P + 2) と F + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に
+# 作成者の一覧 10 を足し、後始末の K' + 1 + N × O（K' は一覧を L(P + 2) で数えた K）を足す
 mkdir -p "$ROOT/boundary" || exit 2
 FULL=$SUT
-need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]。一覧を p ページ読む回数は 2p - 1
-  local k=$((3 + 1 + 2 * $1 - 1 + 1 + 2)) o=$((3 + 1 + 2 * ($1 + $3) - 1 + $2 + $3 + 1)) l=0 n=${5:-5}
-  local k2=$((3 + 1 + 2 * ($1 + 1) - 1 + 1 + 2))
+need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]。一覧を p ページ読む回数は 2p - 1 で、どの一覧も
+  # 見積もった後に 1 ページ増える分を数える
+  local k=$((3 + 1 + 2 * ($1 + 1) - 1 + 2)) o=$((3 + 1 + 2 * ($1 + 1 + $3) - 1 + $2 + $3 + 1)) l=0 n=${5:-5}
+  local k2=$((3 + 1 + 2 * ($1 + 2) - 1 + 2))
   [ "$3$4" = 00 ] || l=10
   if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k2 + 1 + n * o)); else echo $((k + 1 + n * (o + l))); fi
 }
@@ -199,4 +201,30 @@ eq "予算 $b（ちょうど）で書き込み、消えた番号を取り直し�
 eq "予算 $b で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
 eq "消えた番号を単体取得した" "$([ "$(op_count issue-get)" -ge 40 ] && echo yes)" yes
 at_budget $((b - 1)) human_closes_rest
+eq "予算 $((b - 1)) では書き込まない" "$(writes)" ""
+
+# 見積もった後に一覧が 1 ページ増えても（待つ間の並行した起票）、確保量は実際の呼び出し回数を下回らない。赤で重複の
+# close（直前の確認は残す Issue と対象の 2 件を取得）を、目印の無い同じ bot の Issue 97 件と合わせた 99 件（1 ページ）で
+# 見積もった後、直前の確認の前に 2 件増えて 2 ページになり、書いた後は新しい run が現れ（タグを 1 回読む）、close が
+# 反映されないまま待ちを使い切る。確保量ちょうどの予算で、書いた後の観測が予算で止まらない
+grow_after_reserve() {
+  new completed failure; labeled; issue 1; issue 2
+  edit ". + [range(1000; 1097) | {number: ., state: \"open\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\",
+    user: {login: \"github-actions[bot]\", type: \"Bot\"}, labels: [{name: \"main-red:123\"}]}]"
+  hook run-list 2 edit '. + [range(2000; 2002) | {number: ., state: "open", title: "t", body: "x", repository_url: "https://api.github.com/repos/o/r", user: {login: "github-actions[bot]", type: "Bot"}, labels: [{name: "main-red:123"}]}]'
+  hook issue-close 1 sh 'cat issues.json > list.json; jq "[.[] | select(.number == 2)][0]" issues.json > get-2.json'
+  hook issue-close 1 run completed failure
+}
+CASE="予算の境界: 見積もった後に一覧が 1 ページ増える"
+SUT=$FULL; grow_after_reserve; run_sut
+read -r u m <<< "$(reserve_line 1)"
+eq "確保量が式どおり" "$m" "$(need_of 1 2 0 0)"
+b=$((u + m))
+at_budget "$b" grow_after_reserve
+eq "予算 $b（ちょうど）で書き込む" "$(writes)" "issue-close"
+eq "予算 $b で、2 ページに増えた一覧を読む" "$([ "$(grep -c 'page=2' "$STUB/calls")" -ge 6 ] && echo yes)" yes
+eq "予算 $b で、書いた後の観測が予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
+eq "予算 $b で、待ちを使い切って確かめられずに失敗する" "$RC/$(printf '%s\n' "$LOG" | grep -c '確かめられなかった')/$(tr '\n' ' ' < "$STUB/sleeps")" "1/1/5 10 20 "
+eq "書いた後の呼び出しが確保量以内" "$([ "$(($(rest_calls) - u))" -le "$m" ] && echo yes)" yes
+at_budget $((b - 1)) grow_after_reserve
 eq "予算 $((b - 1)) では書き込まない" "$(writes)" ""
