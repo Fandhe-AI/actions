@@ -1417,9 +1417,10 @@ LD_YL_PROBLEMS=$YL_DIAG LD_YL_OUT=$'\n' guard yamllint "終了コード 1 で空
 LD_YL_OUT='{"path": "a", "line": 1, "column": 1, "level": "error", "message": "x"}' guard yamllint "終了コード 1 で最後の行が途中で切れた" 1 fail 1
 for bad in '"path": "", "line": 1, "column": 1, "level": "error", "message": "x"' \
   '"line": 1, "column": 1, "level": "error", "message": "x"' \
-  '"path": "a", "line": 0, "column": 1, "level": "error", "message": "x"' \
+  '"path": "a", "line": -1, "column": 1, "level": "error", "message": "x"' \
   '"path": "a", "line": true, "column": 1, "level": "error", "message": "x"' \
-  '"path": "a", "line": 1, "column": 0, "level": "error", "message": "x"' \
+  '"path": "a", "line": 1, "column": -1, "level": "error", "message": "x"' \
+  '"path": "a", "line": 1, "column": 1.5, "level": "error", "message": "x"' \
   '"path": "a", "line": 1, "column": 1, "level": "info", "message": "x"' \
   '"path": "a", "line": 1, "column": 1, "level": "error", "message": 1' \
   '"path": "a", "line": 1, "column": 1, "level": "error"'; do
@@ -1435,6 +1436,9 @@ LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "duplication of key \"x\n
   '"message": "[error] duplication of key \"x\ny\" in mapping (key-duplicates)", "original_output": "\"./d/new\\nline.yaml\":2:1: \"[error] duplication of key \\\"x\\ny\\\" in mapping (key-duplicates)\"", "location": {"path": "./d/new\nline.yaml"'
 LD_YL_PROBLEMS='[["./\udcff\u8aac.yaml", 1, 1, "error", "x"]]' guard yamllint "UTF-8 でない名前" 1 pass '"path": "./\ufffd\ufffd\ufffd\u8aac.yaml"'
 LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "warning", "x"]]' guard yamllint "終了コード 0 で warning" 0 pass '"path": "./a.yaml"'
+# document-end は改行で終わらない 1 行のファイルで行 0 を出す（以前の %l と同じくそのまま渡す）
+LD_YL_PROBLEMS='[["./a.yaml", 0, 1, "error", "missing document end \"...\" (document-end)"]]' guard yamllint "行 0 の診断" 1 pass \
+  '"range": {"start": {"line": 0, "column": 1}}'
 guard yamllint "終了コード 0 で出力なし" 0 pass '[]'
 if [ -n "$REAL_PY" ]; then
   LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "x"]]' LD_FAIL_LEVEL=any LD_YL_RC=1 yl_of true f/r
@@ -1520,6 +1524,8 @@ printf 'raise SystemExit(99)\n' > json.py && cp json.py yamllint.py || exit 2
 YL_TARGETS=. real_yl "名前とキーに改行を含む違反" pass 1 '"path": "./d/new\nline.yaml"'
 YL_TARGETS=. real_yl "キーに改行を含む違反" pass 1 '"message": "[error] duplication of key \"x\ny\" in mapping (key-duplicates)"'
 YL_TARGETS=ok.yaml real_yl "違反なし" pass 0 '[]'
+printf 'a: 1' > one.yaml && printf 'extends: default\nrules: {document-end: {present: true}}\n' > document-end.cfg || exit 2
+YL_TARGETS=one.yaml YL_CONFIG=document-end.cfg real_yl "行 0 の違反（document-end）" pass 1 '"range": {"start": {"line": 0, "column": 1}}'
 printf 'rules: {line-length: {max: x}}\n' > bad.cfg
 YL_TARGETS=. YL_CONFIG=bad.cfg real_yl "設定の誤り（終了コード 255）" fail 255 1
 YL_TARGETS=no-such.yaml real_yl "無いファイル（終了コード 255）" fail 255 1

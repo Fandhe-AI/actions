@@ -754,9 +754,10 @@ jobs:
           fi
 
           # ---- フォールバック時の終了コード方針（reviewdog-fail-level を尊重） ----
-          # reviewdog をスキップしても違反の扱いは reviewdog 実行時と揃える。
-          # reviewdog に渡す rdjson には（以前の errorformat に %t を含めなかったのと同じく）重大度を載せないので、
-          # 全診断を -level の重大度とみなし、「-fail-level が any」または「-level >= -fail-level」のときだけ落とす
+          # reviewdog に渡す rdjson には（以前の errorformat に %t を含めなかったのと同じく）重大度を載せない。
+          # フォールバックでは全診断を -level の重大度とみなし、「-fail-level が any」または「-level >= -fail-level」の
+          # ときだけ落とす（この規則は変えていない。reviewdog v0.21.0 自体は重大度の無い診断を none 以外のすべての
+          # -fail-level で落とすので、-fail-level が warning / error のときは reviewdog 実行時と揃っていない）
           rd_should_fail=1
           case "${RD_FAIL_LEVEL}" in
             none) rd_should_fail=0 ;;
@@ -1134,8 +1135,8 @@ jobs:
           fi
 
           # ---- フォールバック時の終了コード方針（reviewdog-fail-level を尊重） ----
-          # rdjson に重大度を載せないので、markdownlint ジョブと同じく全診断を -level の重大度とみなし、
-          # 「-fail-level が any」または「-level >= -fail-level」のときだけ落とす
+          # markdownlint ジョブと同じ規則（rdjson に重大度を載せず、全診断を -level の重大度とみなす。
+          # reviewdog 実行時と揃っていない場合があることも同じ）
           rd_should_fail=1
           case "${RD_FAIL_LEVEL}" in
             none) rd_should_fail=0 ;;
@@ -1230,6 +1231,7 @@ jobs:
           # 引数は 診断のファイル・終了コード・rdjson の出力先。標準出力にログの行（parsable と同じ形。制御文字を
           # 含むパス・メッセージは JSON の文字列にする）を出し、形が違えば理由を stderr に出して 1 で終わる。
           # 終了コード 1 は error の診断が 1 件以上、0 は error なし（--strict を渡さないので warning は 0）。
+          # 行・桁は 0 以上（document-end は改行で終わらない 1 行のファイルで行 0 を出す。以前の %l と同じくそのまま渡す）。
           # rdjson には重大度を載せない（fail-level の扱いを errorformat のときと変えない）。標準ライブラリだけを使う
           IFS= read -r -d '' convert << 'PY' || true
           import json
@@ -1258,8 +1260,8 @@ jobs:
               except ValueError:
                   fail('診断の %d 行目が JSON ではありません' % number)
               ok = (isinstance(record, dict) and isinstance(record.get('path'), str) and record['path'] != ''
-                    and type(record.get('line')) is int and record['line'] >= 1
-                    and type(record.get('column')) is int and record['column'] >= 1
+                    and type(record.get('line')) is int and record['line'] >= 0
+                    and type(record.get('column')) is int and record['column'] >= 0
                     and record.get('level') in ('error', 'warning') and isinstance(record.get('message'), str))
               if not ok:
                   fail('診断の %d 行目の形が違います' % number)

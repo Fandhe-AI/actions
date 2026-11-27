@@ -259,12 +259,14 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   分ける。テキストの行で読まないので、名前に改行を含むファイル（yamllint では改行を含むキーのメッセージも）の
   診断も 1 件として扱い、通常の違反どおり reviewdog に渡す（fork のフォールバックでは `reviewdog-fail-level` を
   適用する）。reviewdog には `-f=rdjson` で渡し、重大度は載せない（以前の errorformat と同じく、`-fail-level` の
-  扱いを変えない）
+  扱いを変えない）。なお fork のフォールバックは、全診断を `reviewdog-level` の重大度とみなして `reviewdog-fail-level` と
+  比べる（従来どおり）が、reviewdog v0.21.0 自体は重大度の無い診断を `none` 以外のすべての `-fail-level` で失敗にするので、
+  `reviewdog-fail-level` が `warning` / `error` のときは両者が揃わないことがある（本変更の前から同じ）
 
   | linter | 診断の受け取り方 | 成功・違反とみなすもの | 出力によらず失敗にするもの |
   |---|---|---|---|
   | markdownlint-cli | `--json --output <ファイル>`（スタックトレースや設定を読めない旨は stderr に出て、ファイルと混ざらない） | stderr が空で、`0` はファイルが無い（検査するファイルが無い）か空か warning だけの配列、`1` は 1 件以上の配列（0.46.0 は warning だけでも `1`）。各要素は `fileName`・`lineNumber`・`ruleNames`・`ruleDescription` を持つ。`severity` は 0.46.0 からで、無い旧版は warning を持たないので、すべて error とみなす | `0`・`1` 以外（`2`: `-o` に書けない・`3`: `-r` を読めない・`4`: 設定の誤りなど。終了コードはそのまま。[README](https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes)）、stderr に出力がある（`--config` の読めない設定は 0.49.1 などで `4` を `1` で上書きし、0.28.1 などは `0` のまま stderr にだけ書く。Node の起動の失敗・未捕捉の例外も `1`）、ファイルが JSON の配列でない・要素の形が違う、`1` で診断が無い、`0` で error がある |
-  | yamllint | `yamllint.cli` の CLI（設定の探索・ignore・終了コードはそのまま）を、`-f parsable` の 1 件を整形する `Format.parsable` だけを 1 行の JSON（ASCII）に差し替えて動かす。例外や設定の誤りは stderr に出る | stderr が空で、stdout のすべての行が `path`・`line`・`column`・`level`・`message` を持つ JSON で、`1` は error が 1 件以上、`0` は error なし（`--strict` を渡さないので warning は `0`） | `0`・`1` 以外（`2`: 引数の誤り・`255`: 設定の誤り・読めないファイル・`3`: `Format.parsable` の無い版。終了コード 1。[文書](https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings)）、stderr に出力がある（Python の未捕捉の例外も `1`）、JSON でない行がある |
+  | yamllint | `yamllint.cli` の CLI（設定の探索・ignore・終了コードはそのまま）を、`-f parsable` の 1 件を整形する `Format.parsable` だけを 1 行の JSON（ASCII）に差し替えて動かす。例外や設定の誤りは stderr に出る | stderr が空で、stdout のすべての行が `path`・`line`・`column`（行・桁は 0 以上の整数。`document-end` は改行で終わらない 1 行のファイルで行 0 を出す）・`level`・`message` を持つ JSON で、`1` は error が 1 件以上、`0` は error なし（`--strict` を渡さないので warning は `0`） | `0`・`1` 以外（`2`: 引数の誤り・`255`: 設定の誤り・読めないファイル・`3`: `Format.parsable` の無い版。終了コード 1。[文書](https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings)）、stderr に出力がある（Python の未捕捉の例外も `1`）、JSON でない行がある |
 
   どちらも、Node・Python 自身の警告は stderr に出て失敗になるので止める（`NODE_NO_WARNINGS=1`・`PYTHONWARNINGS=ignore`）。
   ログには、JSON から作った 1 件 1 行の診断（制御文字を含むパス・メッセージは JSON の文字列にする）と stderr を出す。
