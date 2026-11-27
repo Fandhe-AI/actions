@@ -143,7 +143,9 @@ on:
 
       # ------------------------- 各 lint の詳細設定 -------------------------
       markdownlint-version:
-        description: markdownlint-cli の固定バージョン
+        description: >-
+          markdownlint-cli の固定バージョン。診断を --json で読むため 0.28.1 以上が必要
+          （それより前の版は、違反の有無によらず実行の失敗になる）
         type: string
         required: false
         default: 0.49.1
@@ -168,7 +170,9 @@ on:
         required: false
         default: v3.8.0
       yamllint-version:
-        description: yamllint の固定バージョン
+        description: >-
+          yamllint の固定バージョン。診断を JSON で受け取るため、yamllint.cli の Format.parsable と run を使う
+          （無い版は実行の失敗になる）
         type: string
         required: false
         default: 1.38.0
@@ -750,9 +754,10 @@ jobs:
           fi
 
           # ---- フォールバック時の終了コード方針（reviewdog-fail-level を尊重） ----
-          # reviewdog をスキップしても違反の扱いは reviewdog 実行時と揃える。
-          # errorformat に %t を含めないため全診断は -level の重大度になる。
-          # よって「-fail-level が any」または「-level >= -fail-level」のときだけ落とす
+          # reviewdog に渡す rdjson には（以前の errorformat に %t を含めなかったのと同じく）重大度を載せない。
+          # フォールバックでは全診断を -level の重大度とみなし、「-fail-level が any」または「-level >= -fail-level」の
+          # ときだけ落とす（この規則は変えていない。reviewdog v0.21.0 自体は重大度の無い診断を none 以外のすべての
+          # -fail-level で落とすので、-fail-level が warning / error のときは reviewdog 実行時と揃っていない）
           rd_should_fail=1
           case "${RD_FAIL_LEVEL}" in
             none) rd_should_fail=0 ;;
@@ -785,12 +790,22 @@ jobs:
             echo "::error::markdownlint-globs が空です"
             exit 1
           fi
+          # glob はオプションとして markdownlint に渡さない。使い方の表示（--help・-h）や、後ろの glob を値として
+          # 受け取るオプション（-c・-i など）は、検査するファイルを 0 件にし、下で「検査するファイルが 0 件」の成功と
+          # 見分けられないため。- で始まるファイル名は ./ を付けて書く
+          for glob in "${globs[@]}"; do
+            case "${glob}" in
+              -*)
+                echo "::error::markdownlint-globs に - で始まる値（オプション）は指定できません。- で始まるファイル名は ./ を付けて書いてください"
+                exit 1
+                ;;
+            esac
+          done
 
           # ---- markdownlint の導入 ----
           # `npx --yes <pkg>` 方式は取らない: npx は初回実行時にインストール警告
-          # （npm warn EBADENGINE 等）を **stderr** へ出すため、markdownlint の診断
-          # （同じく stderr）と混ざって reviewdog の errorformat 解析へ流れ込む。
-          # インストールを別コマンドに分離し、診断だけが stderr に出る状態を作る。
+          # （npm warn EBADENGINE 等）を **stderr** へ出すため、markdownlint の stderr（下の判定で、
+          # 空でなければ実行の失敗とみなす）に混ざる。インストールを別コマンドに分離する。
           # グローバル導入（npm install -g）は self-hosted runner で書き込み権限が
           # 無い場合があるため、ジョブ専用の $RUNNER_TEMP 配下へ入れて直接叩く
           npm_prefix="${RUNNER_TEMP}/markdownlint-cli"
@@ -831,14 +846,27 @@ jobs:
             fi
           fi
 
-          # ---- lint 実行（違反は stderr、非 0 終了） ----
-          out="${RUNNER_TEMP}/markdownlint.out"
+          # ---- lint 実行（診断は --json で --output のファイルへ、非 0 終了） ----
+          # 診断をテキストの行で読むと、名前に改行を含むファイルの診断が複数行に分かれ、重大度の無い旧版
+          # （0.47.0 より前）の行とも形が違うので、構造化した JSON をファイルに書かせる（--json は 0.28.0 から。
+          # 0.28.0 は依存の欠落で起動しないので、使えるのは 0.28.1 から）。スタックトレースや設定を読めない旨は
+          # stderr に出てファイルと混ざらない。Node 自身の警告（DeprecationWarning など）は stderr に出て
+          # 実行の失敗とみなされるので出さない（見本の検査と同じ）
+          json="${RUNNER_TEMP}/markdownlint.json"
+          err="${RUNNER_TEMP}/markdownlint.err"
+          stdout="${RUNNER_TEMP}/markdownlint.stdout"
+          rdjson="${RUNNER_TEMP}/markdownlint.rdjson"
+          # 前の内容が残っていると、markdownlint が書かなかったときに取り違えるので、無いことを確かめる
+          if [ -e "${json}" ] || [ -L "${json}" ]; then
+            echo "::error::markdownlint の診断のファイルが既にあります"
+            exit 1
+          fi
           set +e
           if [ "${use_changed}" -eq 1 ]; then
-            # 検査するファイルが無いと使い方が stdout に出る（終了コードは 0）ので捨てる
-            "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
+            NODE_NO_WARNINGS=1 "${markdownlint_bin}" --json --output "${json}" --ignore-path="${CHANGED_IGNORE_FILE}" \
+              "${globs[@]}" > "${stdout}" 2> "${err}"
           else
-            "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
+            NODE_NO_WARNINGS=1 "${markdownlint_bin}" --json --output "${json}" "${globs[@]}" > "${stdout}" 2> "${err}"
           fi
           rc=$?
           set -e
@@ -847,23 +875,166 @@ jobs:
             rm -f -- "${CHANGED_IGNORE_FILE}" 2> /dev/null || true
           fi
 
+          # ---- 検査するファイルが 0 件か ----
+          # 終了コード 0 で診断のファイルが無いのを成功とみなすのは、markdownlint-cli が「glob と ignore に一致する
+          # ファイルが 0 件」の分岐を通ったと出力から確かめられたときだけにする（それ以外は失敗）。この分岐は
+          # 0.49.1 までは使い方（program.help()）を stdout に出し、0.50.0 からは `No matching files found` を
+          # stderr に出す（どちらも終了コード 0 で、診断のファイルを作らない）。使い方は同じ markdownlint の --help と
+          # バイト列で比べる（0.28.1〜0.49.1 で一致を確かめた）。glob・ignore の展開を markdownlint の外で
+          # 同じに再現するのは版ごとに実装が違って確実でないので、外での列挙はしない。changed-only で対象が 0 件の
+          # ときも markdownlint を起動して同じく確かめる（--json・--output を受け付ける版かも確かめられる）
+          no_input=0
+          if [ "${rc}" -eq 0 ] && [ ! -e "${json}" ] && [ ! -L "${json}" ]; then
+            help="${RUNNER_TEMP}/markdownlint.help"
+            none="${RUNNER_TEMP}/markdownlint.none"
+            if [ ! -s "${err}" ] && [ -s "${stdout}" ]; then
+              help_rc=0
+              NODE_NO_WARNINGS=1 "${markdownlint_bin}" --help > "${help}" 2> /dev/null || help_rc=$?
+              if [ "${help_rc}" -eq 0 ] && [ -s "${help}" ] && cmp -s -- "${stdout}" "${help}"; then
+                no_input=1
+              fi
+            elif [ ! -s "${stdout}" ] && printf 'No matching files found\n' > "${none}" && cmp -s -- "${err}" "${none}"; then
+              no_input=1
+            fi
+          fi
+
+          # ---- 診断の JSON の検査と、ログの行・reviewdog の rdjson への変換 ----
+          # 引数は 診断のファイル・終了コード・rdjson の出力先・検査するファイルが 0 件か（1 か 0）。標準出力にログの行（1 件 1 行。制御文字を含む
+          # パス・メッセージは JSON の文字列にする）を出し、形が違えば理由を stderr に出して 1 で終わる。
+          # 各要素は fileName・lineNumber・ruleNames・ruleDescription を持つ（severity は 0.46.0 から。無い旧版は
+          # warning を持たず、すべて error）。終了コード 1 は 1 件以上の診断（0.46.0 は warning だけでも 1）、
+          # 0 は warning だけ。ファイルが無いのは、終了コード 0 で検査するファイルが 0 件と確かめたときだけ。rdjson には重大度を載せない
+          # （fail-level の扱いを errorformat のときと変えない）
+          IFS= read -r -d '' convert << 'JS' || true
+          'use strict';
+          const fs = require('fs');
+          const [file, rcText, rdjsonFile, noInput] = process.argv.slice(1);
+          const rc = Number(rcText);
+          const fail = (why) => {
+            process.stderr.write(why + '\n');
+            process.exit(1);
+          };
+          let text = null;
+          try {
+            text = fs.readFileSync(file, 'utf8');
+          } catch (error) {
+            if (error.code !== 'ENOENT') fail('診断のファイルを読めません（' + error.code + '）');
+          }
+          let results = [];
+          if (text === null) {
+            if (rc !== 0 || noInput !== '1') fail('診断のファイルがありません（検査するファイルが 0 件とも確かめられません）');
+          } else if (text.trim() !== '') {
+            try {
+              results = JSON.parse(text);
+            } catch (error) {
+              fail('診断のファイルが JSON ではありません');
+            }
+            if (!Array.isArray(results)) fail('診断のファイルが JSON の配列ではありません');
+          }
+          const isLine = (v) => Number.isInteger(v) && v >= 1;
+          const optText = (v) => v === undefined || v === null || typeof v === 'string';
+          results.forEach((r, i) => {
+            const ok = r !== null && typeof r === 'object' && !Array.isArray(r) &&
+              typeof r.fileName === 'string' && r.fileName !== '' && isLine(r.lineNumber) &&
+              Array.isArray(r.ruleNames) && r.ruleNames.length > 0 &&
+              r.ruleNames.every((n) => typeof n === 'string' && n !== '') &&
+              typeof r.ruleDescription === 'string' && optText(r.errorDetail) && optText(r.errorContext) &&
+              (r.errorRange === undefined || r.errorRange === null ||
+                (Array.isArray(r.errorRange) && r.errorRange.length === 2 && r.errorRange.every(Number.isInteger))) &&
+              (r.severity === undefined || r.severity === 'error' || r.severity === 'warning');
+            if (!ok) fail('診断の ' + (i + 1) + ' 件目の形が違います');
+          });
+          if (rc === 1 && results.length === 0) fail('終了コード 1 なのに診断がありません');
+          if (rc === 0 && results.some((r) => r.severity !== 'warning')) {
+            fail('終了コード 0 なのに error（重大度の無い旧版の診断を含む）があります');
+          }
+          // 不正な UTF-16（対になっていないサロゲート）は reviewdog が rdjson を読めないので U+FFFD にする
+          const wellFormed = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+          const shown = (s) => (/[\u0000-\u001f\u007f]/.test(s) ? JSON.stringify(s) : s);
+          const lines = [];
+          const diagnostics = results.map((r) => {
+            const column = (r.errorRange && r.errorRange[0] >= 1 && r.errorRange[0]) || 0;
+            // markdownlint-cli のテキストの診断と同じ形（以前 reviewdog の %m に渡していたもの）
+            const message = (r.severity ? r.severity + ' ' : '') + r.ruleNames.join('/') + ' ' + r.ruleDescription +
+              (r.errorDetail ? ' [' + r.errorDetail + ']' : '') +
+              (r.errorContext ? ' [Context: "' + r.errorContext + '"]' : '');
+            const line = shown(r.fileName) + ':' + r.lineNumber + (column ? ':' + column : '') + ' ' + shown(message);
+            lines.push(line);
+            const start = column ? { line: r.lineNumber, column } : { line: r.lineNumber };
+            return {
+              message: wellFormed(message),
+              location: { path: wellFormed(r.fileName), range: { start } },
+              original_output: wellFormed(line),
+            };
+          });
+          fs.writeFileSync(rdjsonFile, JSON.stringify({ diagnostics }));
+          process.stdout.write(lines.map((l) => l + '\n').join(''));
+          JS
+          log="${RUNNER_TEMP}/markdownlint.log"
+          : > "${log}"
+          conv_rc=0
+          conv_err=""
+          if [ "${rc}" -eq 0 ] || [ "${rc}" -eq 1 ]; then
+            conv_err=$(node -e "${convert}" "${json}" "${rc}" "${rdjson}" "${no_input}" 2>&1 > "${log}") || conv_rc=$?
+          fi
+
           # ---- 診断は reviewdog の有無にかかわらず必ずログへ出す ----
           # 出力には呼び出し側リポジトリのファイル名が含まれるため、::stop-commands:: で
-          # 挟んで workflow command として解釈されないようにする
+          # 挟んで workflow command として解釈されないようにする。JSON を読めないときはファイルと、変換器の
+          # 理由（node の例外の出力も含みうる）もこの内側に出す。stdout は、検査するファイルが 0 件の使い方の表示なら
+          # その旨だけを出す。改行で終わらないファイル（壊れた JSON など）の後には改行を足し、終わりの行
+          # （::<marker>::）が必ず行頭に来るようにする（同じ行に続くと、そこで workflow command が再開されない）
+          show() {
+            cat -- "$1"
+            # 最後のバイトを 16 進で比べる（$(...) は NUL を捨てるので、文字で比べると NUL で終わるファイルを見逃す）
+            if [ -s "$1" ] && [ "$(tail -c 1 -- "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
+          }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- markdownlint diagnostics -----"
           echo "::stop-commands::${marker}"
-          cat "${out}"
+          if [ "${no_input}" -eq 1 ]; then
+            echo "markdownlint: glob と ignore に一致するファイルが 0 件です"
+          else
+            show "${stdout}"
+          fi
+          show "${log}"
+          if [ "${conv_rc}" -ne 0 ]; then
+            if [ -f "${json}" ]; then
+              show "${json}"
+            fi
+            printf '診断の JSON を読めない理由: %s\n' "${conv_err}"
+          fi
+          show "${err}"
           echo "::${marker}::"
           echo "-----------------------------------"
 
           # ---- 「lint ツール自体の失敗」を fail-open させないためのガード ----
-          # markdownlint-cli は違反検出も設定ファイル不正も同じ rc=1 を返すため、
-          # 終了コードだけでは区別できない。reviewdog モード（特に fail-level: none）
-          # では、解析できる診断行が 1 件も無いのに非 0 終了した場合、reviewdog は
-          # 何も報告せずジョブが緑になってしまう。診断行の有無で実行失敗を検知する
-          if [ "${rc}" -ne 0 ] && ! grep -qE ':[0-9]+[: ]' "${out}"; then
-            echo "::error::markdownlint の実行に失敗しました（診断行を 1 件も解析できませんでした。設定ファイル・引数を確認してください）"
+          # reviewdog モード（特に fail-level: none）とフォールバックでは、違反でないものを違反とみなして進むと、
+          # 何も報告せずジョブが緑になる。そこで終了コードの意味・stderr・診断の JSON で、違反と実行の失敗を分ける。
+          # markdownlint-cli の終了コードは 0（error なし）・1（error あり）・2（-o に書けない）・3（-r を読めない）・
+          # 4（想定外の失敗。設定の誤りなど）
+          # （https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes）。
+          # 0 と 1 以外は、出力によらず失敗にする。0 と 1 は、stderr が空で、診断の JSON が上の検査を通るときだけ
+          # 成功・違反とみなす（--config の読めない設定は 4 を error の 1 で上書きし、0.28.1 などは 0 のまま
+          # stderr にだけ書く。Node の起動の失敗や未捕捉の例外も 1 で終わる。--json の無い版は不明な
+          # オプションとして stderr に書いて 1 で終わる）
+          case "${rc}" in
+            0 | 1) ;;
+            *)
+              echo "::error::markdownlint の実行に失敗しました（違反の終了コード 1 ではありません。設定ファイル・引数を確認してください）"
+              echo "終了コード: ${rc}"
+              exit "${rc}"
+              ;;
+          esac
+          # 0.50.0 からの `No matching files found`（検査するファイルが 0 件）だけは、上で確かめた stderr の出力
+          if [ -s "${err}" ] && [ "${no_input}" -eq 0 ]; then
+            echo "::error::markdownlint の実行に失敗しました（stderr に出力があります。設定ファイル・引数と、markdownlint-version が 0.28.1 以上であることを確認してください）"
+            echo "終了コード: ${rc}"
+            exit 1
+          fi
+          # 理由はログの stop-commands の内側に出した（ここには出さない）
+          if [ "${conv_rc}" -ne 0 ]; then
+            echo "::error::markdownlint の実行に失敗しました（診断の JSON を読めません。理由は上のログにあります。設定ファイル・引数を確認してください）"
             echo "終了コード: ${rc}"
             exit 1
           fi
@@ -878,16 +1049,16 @@ jobs:
           fi
 
           # reviewdog をステップ最後のコマンドにして終了コードを伝播させる
-          # （`|| true` で握り潰すと報告失敗がパスに見えてしまう）
+          # （`|| true` で握り潰すと報告失敗がパスに見えてしまう）。rdjson はパスを JSON の文字列で持つので、
+          # 名前に改行を含むファイルの診断も 1 件として渡る
           reviewdog \
-            -efm='%f:%l:%c %m' \
-            -efm='%f:%l %m' \
+            -f=rdjson \
             -name='markdownlint' \
             -reporter="${RD_REPORTER}" \
             -filter-mode="${RD_FILTER_MODE}" \
             -level="${RD_LEVEL}" \
             -fail-level="${RD_FAIL_LEVEL}" \
-            < "${out}"
+            < "${rdjson}"
 
   # ==========================================================================
   # editorconfig-checker
@@ -1015,8 +1186,8 @@ jobs:
           fi
 
           # ---- フォールバック時の終了コード方針（reviewdog-fail-level を尊重） ----
-          # errorformat に %t を含めないため全診断は -level の重大度になる。
-          # よって「-fail-level が any」または「-level >= -fail-level」のときだけ落とす
+          # markdownlint ジョブと同じ規則（rdjson に重大度を載せず、全診断を -level の重大度とみなす。
+          # reviewdog 実行時と揃っていない場合があることも同じ）
           rd_should_fail=1
           case "${RD_FAIL_LEVEL}" in
             none) rd_should_fail=0 ;;
@@ -1062,27 +1233,164 @@ jobs:
 
           python -m pip install --quiet "yamllint==${YAMLLINT_VERSION}"
 
-          # ---- lint 実行（yamllint は違反を stdout に出す） ----
+          # ---- lint 実行（診断は 1 件 1 行の JSON で stdout へ） ----
+          # yamllint の出力形式（parsable・standard・colored・github）はどれもテキストの行で、名前に改行を含む
+          # ファイルや、改行を含むキーの key-duplicates のメッセージは複数行に分かれる。そこで yamllint の CLI
+          # （yamllint.cli.run。設定の探索・ignore・終了コードはそのまま）を、-f parsable の 1 件を整形する
+          # Format.parsable だけを JSON（ensure_ascii で 1 行・ASCII）に差し替えて動かす。Format.parsable が
+          # 無い版は 3 で終わる（1.0.0〜1.38.0 にある）。例外や設定の誤りは stderr に出て stdout と混ざらない。
+          # -c の実行はカレントディレクトリ（検査するリポジトリ）を import の先頭に足すので、最初に外す
+          IFS= read -r -d '' driver << 'PY' || true
+          import sys
+          if sys.path and sys.path[0] in ('', '.'):
+              del sys.path[0]
+          import json
+          try:
+              from yamllint import cli
+              cli.Format.parsable
+              run = cli.run
+          except Exception as error:
+              sys.stderr.write('lint-docs: yamllint.cli の Format.parsable と run を読み込めません（%s）\n' % type(error).__name__)
+              sys.exit(3)
+
+
+          def text(value):
+              # 名前の UTF-8 でないバイト（surrogateescape）などは U+FFFD にする（reviewdog が rdjson を読めない）
+              return str(value).encode('utf-8', 'surrogatepass').decode('utf-8', 'replace')
+
+
+          def parsable(problem, filename):
+              return json.dumps({'path': text(filename), 'line': problem.line, 'column': problem.column,
+                                 'level': problem.level, 'message': text(problem.message)})
+
+
+          cli.Format.parsable = staticmethod(parsable)
+          sys.argv[0] = 'yamllint'
+          sys.exit(run(sys.argv[1:]))
+          PY
           out="${RUNNER_TEMP}/yamllint.out"
+          err="${RUNNER_TEMP}/yamllint.err"
+          rdjson="${RUNNER_TEMP}/yamllint.rdjson"
           set +e
-          yamllint -f parsable "${config_args[@]+"${config_args[@]}"}" "${targets[@]}" \
-            > "${out}" 2>&1
+          # Python の警告は stderr に出て実行の失敗とみなされるので出さない
+          PYTHONWARNINGS=ignore python -c "${driver}" -f parsable "${config_args[@]+"${config_args[@]}"}" "${targets[@]}" \
+            > "${out}" 2> "${err}"
           rc=$?
           set -e
 
+          # ---- 診断の JSON の検査と、ログの行・reviewdog の rdjson への変換 ----
+          # 引数は 診断のファイル・終了コード・rdjson の出力先。標準出力にログの行（parsable と同じ形。制御文字を
+          # 含むパス・メッセージは JSON の文字列にする）を出し、形が違えば理由を stderr に出して 1 で終わる。
+          # 終了コード 1 は error の診断が 1 件以上、0 は error なし（--strict を渡さないので warning は 0）。
+          # 行・桁は 0 以上（document-end は改行で終わらない 1 行のファイルで行 0 を出す。以前の %l と同じくそのまま渡す）。
+          # rdjson には重大度を載せない（fail-level の扱いを errorformat のときと変えない）。標準ライブラリだけを使う
+          IFS= read -r -d '' convert << 'PY' || true
+          import json
+          import sys
+
+          path, rc, rdjson = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+
+
+          def fail(why):
+              sys.stderr.write(why + '\n')
+              sys.exit(1)
+
+
+          with open(path, 'rb') as f:
+              data = f.read()
+          try:
+              text = data.decode('ascii')
+          except UnicodeDecodeError:
+              fail('診断が ASCII の JSON ではありません')
+          if text and not text.endswith('\n'):
+              fail('診断の最後の行が途中で切れています')
+          records = []
+          for number, line in enumerate(text.split('\n')[:-1], 1):
+              try:
+                  record = json.loads(line)
+              except ValueError:
+                  fail('診断の %d 行目が JSON ではありません' % number)
+              ok = (isinstance(record, dict) and isinstance(record.get('path'), str) and record['path'] != ''
+                    and type(record.get('line')) is int and record['line'] >= 0
+                    and type(record.get('column')) is int and record['column'] >= 0
+                    and record.get('level') in ('error', 'warning') and isinstance(record.get('message'), str))
+              if not ok:
+                  fail('診断の %d 行目の形が違います' % number)
+              records.append(record)
+          errors = sum(1 for r in records if r['level'] == 'error')
+          if rc == 1 and errors == 0:
+              fail('終了コード 1 なのに error の診断がありません')
+          if rc == 0 and errors != 0:
+              fail('終了コード 0 なのに error の診断があります')
+
+
+          def shown(s):
+              return json.dumps(s) if any(ord(c) < 0x20 or ord(c) == 0x7f for c in s) else s
+
+
+          lines = []
+          diagnostics = []
+          for r in records:
+              message = '[%s] %s' % (r['level'], r['message'])
+              line = '%s:%d:%d: %s' % (shown(r['path']), r['line'], r['column'], shown(message))
+              lines.append(line)
+              diagnostics.append({'message': message, 'original_output': line,
+                                  'location': {'path': r['path'],
+                                               'range': {'start': {'line': r['line'], 'column': r['column']}}}})
+          with open(rdjson, 'w', encoding='utf-8') as f:
+              json.dump({'diagnostics': diagnostics}, f)
+          sys.stdout.write(''.join(line + '\n' for line in lines))
+          PY
+          log="${RUNNER_TEMP}/yamllint.log"
+          : > "${log}"
+          conv_rc=0
+          conv_err=""
+          if [ "${rc}" -eq 0 ] || [ "${rc}" -eq 1 ]; then
+            conv_err=$(python -I -c "${convert}" "${out}" "${rc}" "${rdjson}" 2>&1 > "${log}") || conv_rc=$?
+          fi
+
+          # markdownlint ジョブと同じく、変換器の理由も stop-commands の内側に出し、改行で終わらない出力の後には
+          # 改行を足す（終わりの行を必ず行頭に置く）
+          show() {
+            cat -- "$1"
+            # 最後のバイトを 16 進で比べる（$(...) は NUL を捨てるので、文字で比べると NUL で終わるファイルを見逃す）
+            if [ -s "$1" ] && [ "$(tail -c 1 -- "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
+          }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- yamllint diagnostics -----"
           echo "::stop-commands::${marker}"
-          cat "${out}"
+          show "${log}"
+          if [ "${conv_rc}" -ne 0 ]; then
+            show "${out}"
+            printf '診断の JSON を読めない理由: %s\n' "${conv_err}"
+          fi
+          show "${err}"
           echo "::${marker}::"
           echo "-------------------------------"
 
           # ---- 「lint ツール自体の失敗」を fail-open させないためのガード ----
-          # yamllint は使い方の誤り（rc=2）・対象パス不在（rc=255）を違反検出（rc=1）と
-          # 区別するが、念のため診断行の有無でも判定する。reviewdog モード
-          # （特に fail-level: none）で「何も報告せず緑」になるのを防ぐ
-          if [ "${rc}" -gt 1 ] || { [ "${rc}" -ne 0 ] && ! grep -qE ':[0-9]+[: ]' "${out}"; }; then
-            echo "::error::yamllint の実行に失敗しました（設定ファイル・対象パス・引数を確認してください）"
+          # markdownlint ジョブと同じ基準（終了コードの意味・stderr・診断の JSON）で、違反と実行の失敗を分ける。
+          # yamllint の終了コードは 0（error なし）・1（error あり）。--strict を渡さないので warning では 2 にならない
+          # （https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings）。
+          # それ以外は失敗（2 は引数の誤り、255 は設定の誤り・読めないファイル、3 は上の差し替えができない版）なので、
+          # 出力によらず失敗にする。0 と 1 も、stderr が空で、stdout のすべての行が上の検査を通るときだけ
+          # 成功・違反とみなす（Python の未捕捉の例外も 1 で終わり、それまでの診断が stdout に残る）
+          case "${rc}" in
+            0 | 1) ;;
+            *)
+              echo "::error::yamllint の実行に失敗しました（違反の終了コード 1 ではありません。設定ファイル・対象パス・引数を確認してください）"
+              echo "終了コード: ${rc}"
+              exit 1
+              ;;
+          esac
+          if [ -s "${err}" ]; then
+            echo "::error::yamllint の実行に失敗しました（stderr に出力があります。設定ファイル・対象パス・引数を確認してください）"
+            echo "終了コード: ${rc}"
+            exit 1
+          fi
+          # 理由はログの stop-commands の内側に出した（ここには出さない）
+          if [ "${conv_rc}" -ne 0 ]; then
+            echo "::error::yamllint の実行に失敗しました（診断の JSON を読めません。理由は上のログにあります。設定ファイル・対象パス・引数を確認してください）"
             echo "終了コード: ${rc}"
             exit 1
           fi
@@ -1096,13 +1404,13 @@ jobs:
           fi
 
           reviewdog \
-            -efm='%f:%l:%c: %m' \
+            -f=rdjson \
             -name='yamllint' \
             -reporter="${RD_REPORTER}" \
             -filter-mode="${RD_FILTER_MODE}" \
             -level="${RD_LEVEL}" \
             -fail-level="${RD_FAIL_LEVEL}" \
-            < "${out}"
+            < "${rdjson}"
 
   # ==========================================================================
   # commitlint（Conventional Commits 検証）

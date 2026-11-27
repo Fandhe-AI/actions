@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # lint-docs.yml の markdownlint ジョブの changed-only を、workflow から取り出した run をそのまま実行して検査する。
-# 使い方: test.sh <検査対象の bash> <lint-docs.yml> [<markdownlint-cli を導入した npm の prefix>]
-# prefix を渡さないときは、実物の markdownlint と照合する検査を飛ばす（件数は skip に出す）。
+# 使い方: test.sh <検査対象の bash> <lint-docs.yml> [<markdownlint-cli を導入した npm の prefix> [<yamllint を導入した python>]]
+# prefix・python を渡さないときは、実物の markdownlint・yamllint と照合する検査を飛ばす（件数は skip に出す）。
+# 偽の linter の検査にも node（markdownlint の診断の JSON の検査）と python3（yamllint の差し替え）を使う。
 # shellcheck disable=SC2016,SC2088 # 展開させない文字列（偽コマンドの本文とテストの入力）を単一引用符で書く
 set -uo pipefail
 SUT_BASH=$1
 WORKFLOW=$(cd "$(dirname -- "$2")" && pwd)/$(basename -- "$2")
 PREFIX=${3:-}
-VERSION=none
+YL_PYTHON=${4:-}
+VERSION=none YL_VERSION=none
 if [ -n "$PREFIX" ]; then
   PREFIX=$(cd "$PREFIX" && pwd) || exit 2
   VERSION=$("$PREFIX/node_modules/.bin/markdownlint" --version) || exit 2
 fi
+if [ -n "$YL_PYTHON" ]; then
+  YL_VERSION=$("$YL_PYTHON" -I -c 'from yamllint import APP_VERSION; print(APP_VERSION)') || exit 2
+fi
+command -v node > /dev/null 2>&1 || { echo "node が無い" >&2; exit 2; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/lint-docs-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 ROOT=$(cd "$ROOT" && pwd -P) || exit 2
@@ -61,6 +67,7 @@ extract "Resolve checkout depth" 1 run > "$ROOT/steps/depth.sh"
 extract "Resolve checkout depth" 2 run > "$ROOT/steps/depth-yamllint.sh"
 extract "Detect changed files" 1 run > "$ROOT/steps/detect.sh"
 extract "Run markdownlint" 1 run > "$ROOT/steps/run.sh"
+extract "Run yamllint" 1 run > "$ROOT/steps/yamllint.sh"
 # UTF-8 の判定の正規表現を、python3 の厳密な decode を正解として、ランダムなバイト列の名前で照合する
 utf8_unit() {
   local re names valid got
@@ -114,7 +121,7 @@ PYTHON
   expect "UTF-8 の判定で不正なもの" "$(LC_ALL=C grep -aEvxc -- "${UTF8_RE}" "$names")" \
     "$(($(wc -l < "$names") - $(wc -l < "$valid")))"
 }
-for f in depth depth-yamllint detect run; do
+for f in depth depth-yamllint detect run yamllint; do
   [ -s "$ROOT/steps/$f.sh" ] || { echo "$f の run を取り出せない" >&2; exit 2; }
   case "$(cat "$ROOT/steps/$f.sh")" in
     *'${{'*) ng "$f の run に式が直接書かれている" ;;
@@ -305,15 +312,17 @@ lint_set() { # mode ignore-file
     RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none step run 2>&1)
   LINT_RC=$?
   SET="" LINT_OK=0
-  if [ -f "$tmp/markdownlint.out" ]; then
-    SET=$(sed -n -E 's/:[0-9]+(:[0-9]+)? error MD.*//p' "$tmp/markdownlint.out" | LC_ALL=C sort -u)
-    # 0 は診断なしで成功、1 は診断が 1 件以上あり、すべての行が診断のときだけ、集合を比べてよい
-    # （異常終了は診断の無いまま 1 になるか、診断でない行が混ざる）
-    case "$LINT_RC" in
-      0) [ -s "$tmp/markdownlint.out" ] || LINT_OK=1 ;;
-      1) if [ -n "$SET" ] && ! LC_ALL=C grep -qvE '^.+:[0-9]+(:[0-9]+)? error MD[0-9]{3}/' "$tmp/markdownlint.out"; then
-           LINT_OK=1
-         fi ;;
+  # 0 は診断なしで成功、1 は error の診断が 1 件以上あるときだけ、集合を比べてよい。stderr があれば異常終了
+  # （検査するファイルが無いときは診断のファイルを作らない）
+  if [ -f "$tmp/markdownlint.err" ] && [ ! -s "$tmp/markdownlint.err" ]; then
+    SET=$(node -e 'const fs = require("fs"); const f = process.argv[1];
+      const t = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "";
+      for (const r of t.trim() === "" ? [] : JSON.parse(t)) if (r.severity !== "warning") console.log(r.fileName);' \
+      "$tmp/markdownlint.json" | LC_ALL=C sort -u) || SET=unreadable
+    case "$LINT_RC:$SET" in
+      *:unreadable) ;;
+      0:) LINT_OK=1 ;;
+      1:?*) LINT_OK=1 ;;
     esac
   fi
 }
@@ -362,17 +371,19 @@ same_as_full() { # 名前 判定の mode
   detect; expect "$1: 判定" "$MODE" "$2"
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
   lint_set "" ""
-  if [ ! -f "$ROOT/lint.$n/markdownlint.out" ]; then
+  if [ ! -f "$ROOT/lint.$n/markdownlint.err" ]; then
     ng "$1: 全件の検査が markdownlint の実行まで届かない: $LINT_LOG"
     return 0
   fi
-  rc=$LINT_RC out=$(cat "$ROOT/lint.$n/markdownlint.out")
+  rc=$LINT_RC out=$(lint_out)
   FULL_RC=$rc
   lint_set "$MODE" "$IGNORE"
-  [ -f "$ROOT/lint.$n/markdownlint.out" ] || ng "$1: 差分の検査が markdownlint の実行まで届かない: $LINT_LOG"
+  [ -f "$ROOT/lint.$n/markdownlint.err" ] || ng "$1: 差分の検査が markdownlint の実行まで届かない: $LINT_LOG"
   expect "$1: 終了コード" "$LINT_RC" "$rc"
-  expect "$1: 診断" "$(cat "$ROOT/lint.$n/markdownlint.out")" "$out"
+  expect "$1: 診断" "$(lint_out)" "$out"
 }
+# 実行した markdownlint の stderr と診断の JSON
+lint_out() { cat "$ROOT/lint.$n/markdownlint.err" "$ROOT/lint.$n/markdownlint.json" 2> /dev/null; }
 full_rc() { # 名前 全件の終了コードの期待値（前提の確認）
   if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
   expect "$1: 全件の終了コード" "$FULL_RC" "$2"
@@ -1065,9 +1076,36 @@ if [ "$1" = --stdin ]; then
   [ -z "${LD_SAMPLE_ERR:-}" ] || printf '%s\n' "$LD_SAMPLE_ERR" >&2
   exit "${LD_SAMPLE_RC:-0}"
 fi
-printf '\n' >> "$LD_REC"
-echo stdout-line
-[ "${LD_STUB_RC:-1}" = 0 ] || echo 'a.md:1 error MD000' >&2
+# --help の使い方の表示（LD_STUB_HELP_RC で終了コード、LD_STUB_HELP があればその内容）
+usage='Usage: markdownlint [options] [files|directories|globs...]'
+if [ "$1" = --help ]; then
+  printf ' warnings=%s\n' "${NODE_NO_WARNINGS:-on}" >> "$LD_REC"
+  printf '%s\n' "${LD_STUB_HELP-$usage}"
+  exit "${LD_STUB_HELP_RC:-0}"
+fi
+printf ' warnings=%s\n' "${NODE_NO_WARNINGS:-on}" >> "$LD_REC"
+# stdout は LD_STUB_STDOUT（help なら使い方の表示、空なら何も出さない）か stdout-line
+case "${LD_STUB_STDOUT-stdout-line}" in
+  help) printf '%s\n' "$usage" ;;
+  '') ;;
+  *) printf '%s\n' "${LD_STUB_STDOUT-stdout-line}" ;;
+esac
+# --json --output <ファイル> のファイルに、LD_STUB_JSON（none ならファイルを作らない）か、既定の診断
+# （終了コードが 0 なら空）を書く。LD_STUB_ERR があれば stderr に出す
+json=
+[ "$1 $2" != "--json --output" ] || json=$3
+if [ -n "$json" ]; then
+  if [ -n "${LD_STUB_JSON+x}" ]; then
+    [ "$LD_STUB_JSON" = none ] || printf '%s' "$LD_STUB_JSON" > "$json"
+  elif [ "${LD_STUB_RC:-1}" != 0 ]; then
+    echo '[{"fileName":"a.md","lineNumber":1,"ruleNames":["MD000"],"ruleDescription":"x","severity":"error"}]' > "$json"
+  else
+    : > "$json"
+  fi
+fi
+[ -z "${LD_STUB_ERR:-}" ] || printf '%s\n' "$LD_STUB_ERR" >&2
+# LD_STUB_ERR_NUL があれば、NUL で終わる stderr を出す（環境変数には NUL を入れられないため）
+[ -z "${LD_STUB_ERR_NUL:-}" ] || printf '%s\0' "$LD_STUB_ERR_NUL" >&2
 exit "${LD_STUB_RC:-1}"
 BIN
 chmod +x "$3/node_modules/.bin/markdownlint"
@@ -1083,19 +1121,23 @@ command_of() { # mode ignore-file
   rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
   LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'**/*.md\n docs/*.md ' \
     CHANGED_MODE=$1 CHANGED_IGNORE_FILE=$2 USE_REVIEWDOG=${3:-false} EVENT_NAME=${4:-pull_request} HEAD_REPO=${6:-o/r} \
-    BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true RD_REPORTER=${5:-local} RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none step run 2>&1)
+    BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true RD_REPORTER=${5:-local} RD_FILTER_MODE=added RD_LEVEL=warning \
+    RD_FAIL_LEVEL=${LD_FAIL_LEVEL:-none} LC_ALL=$SUT_LC step run 2>&1)
   RC=$?
 }
 NPM_LINE="npm [install] [--prefix] [$ROOT/run-temp/markdownlint-cli] [--no-save] [--no-audit] [--no-fund] [markdownlint-cli@1.2.3]"
+# 診断は JSON でファイルに書かせる
+MD_OPTS="[--json] [--output] [$ROOT/run-temp/markdownlint.json]"
 BEFORE="$NPM_LINE
-markdownlint [**/*.md] [docs/*.md]"
+markdownlint $MD_OPTS [**/*.md] [docs/*.md] warnings=1"
 # 設定の確認の対象になるファイルを置いた場所で動かす（.yaml と .yml は無い）
 mkdir "$ROOT/cmd" && cd "$ROOT/cmd" && : > .markdownlint.jsonc && : > .markdownlint.json && : > .markdownlintrc || exit 2
 PROBE="$NPM_LINE
 markdownlint [--stdin] stdin=SAMPLE warnings=1
 markdownlint [--stdin] [-c] [.markdownlint.jsonc] stdin=0 warnings=on
 markdownlint [--stdin] [-c] [.markdownlint.json] stdin=0 warnings=on"
-GLOB_ARGS="[**/*.md] [docs/*.md]"
+# 検査の実行は Node の警告を止めて起動する（warnings=1）
+GLOB_ARGS="[**/*.md] [docs/*.md] warnings=1"
 rec() { sed -E 's/stdin=([1-9]|[1-9][0-9]+) /stdin=SAMPLE /' "$REC"; }
 : > "$ROOT/ig"
 # changed-only を指定しないと mode は空。full・想定外の値（以前の none を含む）・ignore が無いときも同じコマンドになる
@@ -1108,11 +1150,11 @@ done
 command_of changed "$ROOT/no-such"; expect "ignore が無ければ全件" "$(cat "$REC")" "$BEFORE"
 command_of changed ""; expect "ignore が空なら全件" "$(cat "$REC")" "$BEFORE"
 command_of changed "$ROOT/ig"; expect "changed のコマンド" "$(rec)" "$PROBE
-markdownlint [--ignore-path=$ROOT/ig] $GLOB_ARGS"
+markdownlint $MD_OPTS [--ignore-path=$ROOT/ig] $GLOB_ARGS"
 expect "changed の終了コード" "$RC" 1
 if [ ! -e "$ROOT/ig" ]; then ok; else ng "使い終わった ignore ファイルが残った"; fi
 case "$LOG" in
-  *stdout-line* | *stdin-out* | *config-err* | *全件を検査します*) ng "changed のログ: $LOG" ;;
+  *stdin-out* | *config-err* | *全件を検査します*) ng "changed のログ: $LOG" ;;
   *'a.md:1 error MD000'*) ok ;;
   *) ng "changed の診断が出ない: $LOG" ;;
 esac
@@ -1130,11 +1172,11 @@ probe() { # 名前 差分か全件か（環境変数は呼び出し側）
   : > "$ROOT/ig"; command_of changed "$ROOT/ig"
   if [ "$2" = changed ]; then
     expect "$1" "$(rec)" "$PROBE
-markdownlint [--ignore-path=$ROOT/ig] $GLOB_ARGS"
+markdownlint $MD_OPTS [--ignore-path=$ROOT/ig] $GLOB_ARGS"
     case "$LOG" in *全件を検査します*) ng "$1 のログ" ;; *) ok ;; esac
   else
     expect "$1" "$(rec)" "$PROBE
-markdownlint $GLOB_ARGS"
+markdownlint $MD_OPTS $GLOB_ARGS"
     case "$LOG" in *全件を検査します*stdout-line*'a.md:1 error MD000'*) ok ;; *) ng "$1 のログ: $LOG" ;; esac
   fi
   expect "$1 の終了コード" "$RC" 1
@@ -1181,12 +1223,393 @@ for reporter in local github-pr-review github-pr-check github-check; do
   expect "差分の reviewdog（${reporter}）" "$(grep '^reviewdog' "$REC")" "$WANT_RD"
   expect "差分の reviewdog の終了コード（${reporter}）" "$RC:$WANT_RC" 7:7
   expect "差分のログ（${reporter}）" "$(marker_free)" "$WANT_LOG"
-  case "$WANT_RD" in *"[-reporter=$reporter]"*'stdin=[]') ok ;; *) ng "全件で違反なしの reviewdog: $WANT_RD" ;; esac
+  case "$WANT_RD" in *"[-reporter=$reporter]"*'stdin=[{"diagnostics":[]}]') ok ;; *) ng "全件で違反なしの reviewdog: $WANT_RD" ;; esac
 done
 LD_STUB_RC=0 command_of full "" true pull_request local f/r; WANT_LOG=$(marker_free); expect "fork の全件" "$RC:$(grep -c '^reviewdog' "$REC")" 0:0
 : > "$ROOT/ig"; LD_STUB_RC=0 command_of changed "$ROOT/ig" true pull_request local f/r; expect "fork の差分" "$RC:$(grep -c '^reviewdog' "$REC")" 0:0
 expect "fork の差分のログ" "$(marker_free)" "$WANT_LOG"
 
-printf 'bash=%s pass=%s fail=%s skip=%s markdownlint=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$pass" "$fail" "$skip" \
-  "$VERSION"
+# --- linter の実行の失敗（終了コードの意味・stderr・診断の JSON）。reviewdog: false・true・fork のフォールバック
+# （fail-level: none）のどれでも失敗する（reviewdog は解析できない行を報告しないので、渡すと緑になる）
+mkdir -p "$ROOT/yl-stub" "$ROOT/yl-fake/yamllint" || exit 2
+cp "$ROOT/npm-stub/reviewdog" "$ROOT/yl-stub/reviewdog" || exit 2
+# python は、pip の導入を記録だけして成功し、それ以外は実物の python3 で、偽の yamllint パッケージを import させる
+REAL_PY=$(command -v python3 || true)
+cat > "$ROOT/yl-stub/python" << STUB
+#!/bin/sh
+if [ "\$1" = -m ]; then
+  { printf 'python'; printf ' [%s]' "\$@"; printf '\n'; } >> "\$LD_REC"
+  exit 0
+fi
+PYTHONPATH=$ROOT/yl-fake exec "$REAL_PY" "\$@"
+STUB
+# 偽の yamllint.cli。LD_YL_PROBLEMS（[パス, 行, 桁, 重大度, メッセージ] の JSON の配列）を Format.parsable で
+# 1 件 1 行に出し、LD_YL_OUT（そのまま stdout へ）・LD_YL_ERR（stderr へ）を出して LD_YL_RC で終わる。
+# LD_YL_NO_FORMAT があれば Format を持たない版を模す
+: > "$ROOT/yl-fake/yamllint/__init__.py"
+cat > "$ROOT/yl-fake/yamllint/cli.py" << 'PY'
+import json
+import os
+import sys
+
+
+class Format:
+    @staticmethod
+    def parsable(problem, filename):
+        return 'unpatched'
+
+
+if os.environ.get('LD_YL_NO_FORMAT'):
+    del Format
+
+
+class Problem:
+    def __init__(self, line, column, level, message):
+        self.line, self.column, self.level, self.message = line, column, level, message
+
+
+def run(argv=None):
+    with open(os.environ['LD_REC'], 'a') as f:
+        f.write('yamllint' + ''.join(' [%s]' % a for a in argv) + ' warnings=%s path0=%s\n'
+                % (os.environ.get('PYTHONWARNINGS', 'on'), sys.path[0] if sys.path else ''))
+    for path, line, column, level, message in json.loads(os.environ.get('LD_YL_PROBLEMS') or '[]'):
+        print(Format.parsable(Problem(line, column, level, message), path))
+    sys.stdout.write(os.environ.get('LD_YL_OUT', ''))
+    sys.stderr.write(os.environ.get('LD_YL_ERR', ''))
+    if os.environ.get('LD_YL_ERR_NUL'):  # NUL で終わる stderr（環境変数には NUL を入れられないため）
+        sys.stderr.write(os.environ['LD_YL_ERR_NUL'] + '\0')
+    sys.exit(int(os.environ.get('LD_YL_RC', '0')))
+PY
+chmod +x "$ROOT/yl-stub/python"
+yl_of() { # reviewdog head-repo
+  REC=$ROOT/rec RT=$ROOT/run-temp
+  rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
+  LOG=$(PATH=${YL_PATH:-$ROOT/yl-stub}:$PATH LD_REC=$REC RUNNER_TEMP=$RT YAMLLINT_VERSION=1.2.3 YAMLLINT_TARGETS=${YL_TARGETS:-$'.\n docs '} \
+    YAMLLINT_CONFIG=${YL_CONFIG:-} USE_REVIEWDOG=$1 EVENT_NAME=pull_request HEAD_REPO=$2 BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true \
+    RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=${LD_FAIL_LEVEL:-none} LC_ALL=$SUT_LC step yamllint 2>&1)
+  RC=$?
+}
+# 名前 終了コード 期待 [失敗のときの終了コード | 成功のとき reviewdog に渡る rdjson に含まれるもの]
+# markdownlint は LD_STUB_JSON・LD_STUB_ERR、yamllint は LD_YL_PROBLEMS・LD_YL_OUT・LD_YL_ERR を呼び出し側で渡す
+guard() { # linter 名前 終了コード fail か pass 失敗の終了コード か rdjson の断片
+  local linter=$1 rc=$3 want=$4 rd use head label
+  if [ "$linter" = yamllint ] && [ -z "$REAL_PY" ]; then skip=$((skip + 1)); return 0; fi
+  for rd in false true fork; do
+    use=$rd head=o/r
+    [ "$rd" != fork ] || use=true head=f/r
+    if [ "$linter" = markdownlint ]; then
+      LD_STUB_RC=$rc command_of full "" "$use" pull_request local "$head"
+    else
+      LD_YL_RC=$rc yl_of "$use" "$head"
+    fi
+    label="$linter: $2（reviewdog=${rd}）"
+    if [ "$want" = fail ]; then
+      expect "$label の終了コード" "$RC" "$5"
+      case "$LOG" in *"::error::$linter の実行に失敗しました"*) ok ;; *) ng "$label: 失敗と判定しない: $LOG" ;; esac
+      expect "$label: reviewdog を呼ばない" "$(grep -c '^reviewdog' "$REC")" 0
+    else
+      case "$LOG" in *"の実行に失敗しました"*) ng "$label: 失敗と判定した: $LOG" ;; *) ok ;; esac
+      case "$rd" in
+        false) expect "$label の終了コード" "$RC" "$rc" ;;
+        true)
+          expect "$label の終了コード" "$RC" 7
+          case "$(grep '^reviewdog' "$REC")" in
+            *'[-f=rdjson]'*"stdin=[{\"diagnostics\":"*"$5"*) ok ;;
+            *) ng "$label: reviewdog に診断が渡らない（期待 $5）: $(cat "$REC")" ;;
+          esac
+          ;;
+        fork) expect "$label の終了コード" "$RC:$(grep -c '^reviewdog' "$REC")" 0:0 ;;
+      esac
+    fi
+  done
+}
+# 実物の出力を短くしたもの（値の誤りの設定で落ちたときのスタックトレース）。`helpers.cjs:369:7` は以前の判定を通った
+TRACE=$'SyntaxError: Invalid regular expression: /(/i: Unterminated group\n    at new RegExp (<anonymous>)\n    at frontMatterHasTitle (/opt/n/node_modules/markdownlint/helpers/helpers.cjs:369:7)'
+# 0.47.0 以降の形（severity あり）と、それより前の形（severity 無し）
+MD_ERR='{"fileName":"a.md","lineNumber":1,"ruleNames":["MD018","no-missing-space-atx"],"ruleDescription":"No space after hash on atx style heading","ruleInformation":"https://x.invalid/md018","errorDetail":null,"errorContext":"#bad","errorRange":[1,3],"fixInfo":null,"severity":"error"}'
+MD_WARN='{"fileName":"a.md","lineNumber":1,"ruleNames":["MD041","first-line-heading","first-line-h1"],"ruleDescription":"First line in a file should be a top-level heading","ruleInformation":null,"errorDetail":null,"errorContext":null,"errorRange":null,"fixInfo":null,"severity":"warning"}'
+MD_OLD='{"fileName":"a.md","lineNumber":2,"ruleNames":["MD018","no-missing-space-atx"],"ruleDescription":"No space after hash on atx style heading","errorDetail":null,"errorContext":"#bad","errorRange":[1,3],"fixInfo":null}'
+# 名前に改行を含むもの・UTF-16 として不正な名前（対になっていないサロゲート）
+MD_NL='{"fileName":"d/new\nline.md","lineNumber":2,"ruleNames":["MD018","no-missing-space-atx"],"ruleDescription":"No space after hash on atx style heading","errorDetail":null,"errorContext":"#bad","errorRange":[1,3],"fixInfo":null}'
+MD_U16='{"fileName":"\udcff\u8aac.md","lineNumber":1,"ruleNames":["MD018"],"ruleDescription":"x"}'
+MD_DIAG="[$MD_ERR,$MD_WARN]"
+# 終了コード 1 以外の非 0 は、出力によらず失敗（終了コードはそのまま）
+LD_STUB_JSON=none LD_STUB_ERR=$TRACE guard markdownlint "スタックトレースで終了コード 4" 4 fail 4
+LD_STUB_JSON=$MD_DIAG guard markdownlint "診断の JSON で終了コード 4" 4 fail 4
+LD_STUB_JSON=none guard markdownlint "出力なしで終了コード 4" 4 fail 4
+for rc in 2 3 127; do LD_STUB_JSON=$MD_DIAG guard markdownlint "診断の JSON で終了コード $rc" "$rc" fail "$rc"; done
+# stderr に何かあれば失敗（診断の JSON が正しくても）
+LD_STUB_JSON=$MD_DIAG LD_STUB_ERR=$TRACE guard markdownlint "終了コード 1 で診断と stderr のスタックトレース" 1 fail 1
+LD_STUB_JSON=none LD_STUB_ERR=$TRACE guard markdownlint "終了コード 1 でスタックトレースだけ" 1 fail 1
+LD_STUB_JSON=$MD_DIAG LD_STUB_ERR="Cannot read or parse config file 'x.yaml': Unable to parse" \
+  guard markdownlint "終了コード 1 で設定を読めない旨と診断" 1 fail 1
+LD_STUB_JSON='' LD_STUB_ERR="Cannot read or parse config file 'x.yaml': Unable to parse" \
+  guard markdownlint "終了コード 0 で設定を読めない旨（0.28.1 など）" 0 fail 1
+LD_STUB_JSON=none LD_STUB_ERR="error: unknown option '--json'" guard markdownlint "--json の無い版" 1 fail 1
+# 診断の JSON の形
+LD_STUB_JSON=none guard markdownlint "終了コード 1 でファイルなし" 1 fail 1
+LD_STUB_JSON='' guard markdownlint "終了コード 1 で空のファイル" 1 fail 1
+LD_STUB_JSON='[]' guard markdownlint "終了コード 1 で空の配列" 1 fail 1
+LD_STUB_JSON="[$MD_ERR" guard markdownlint "終了コード 1 で途中で切れた JSON" 1 fail 1
+# 変換器の理由（node の例外の出力も含みうる）は ::stop-commands:: の内側にだけ出る
+inside() { # ログの中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
+  awk -v want="$1" '
+    /^::stop-commands::/ { m = substr($0, 18); on = 1; next }
+    on && $0 == "::" m "::" { on = 0; closed++; next }
+    index($0, want) { if (on) i++; else o++ }
+    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "$LOG"
+}
+LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
+if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
+case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "変換器の失敗の案内: $LOG" ;; esac
+# NUL で終わる stderr の後でも、終わりの行は行頭にある
+LD_STUB_ERR_NUL='tail-of-nul' LD_STUB_RC=1 command_of full "" false
+if inside 'tail-of-nul'; then ok; else ng "NUL で終わる markdownlint の出力: $LOG"; fi
+LD_STUB_JSON="$TRACE" guard markdownlint "終了コード 1 で JSON でないファイル" 1 fail 1
+LD_STUB_JSON="$MD_ERR" guard markdownlint "終了コード 1 で配列でない JSON" 1 fail 1
+for bad in '"fileName":"a.md",' '"fileName":"",' '"lineNumber":1,' '"lineNumber":0,' '"lineNumber":"1",' \
+  '"ruleNames":["MD018","no-missing-space-atx"],' '"ruleNames":[],' '"ruleNames":[1],' '"ruleDescription":"No space after hash on atx style heading",' \
+  '"errorContext":"#bad",' '"errorRange":[1,3],' '"severity":"error"'; do
+  case "$bad" in
+    '"fileName":"a.md",') new='' ;;
+    '"fileName":"",') new='"fileName":"",' bad='"fileName":"a.md",' ;;
+    '"lineNumber":1,') new='' ;;
+    '"lineNumber":0,') new='"lineNumber":0,' bad='"lineNumber":1,' ;;
+    '"lineNumber":"1",') new='"lineNumber":"1",' bad='"lineNumber":1,' ;;
+    '"ruleNames":[],') new='"ruleNames":[],' bad='"ruleNames":["MD018","no-missing-space-atx"],' ;;
+    '"ruleNames":[1],') new='"ruleNames":[1],' bad='"ruleNames":["MD018","no-missing-space-atx"],' ;;
+    '"ruleDescription":'*) new='' ;;
+    '"errorContext":"#bad",') new='"errorContext":1,' ;;
+    '"errorRange":[1,3],') new='"errorRange":[1],' ;;
+    *) new='"severity":"info"' ;;
+  esac
+  element=${MD_ERR/"$bad"/"$new"}
+  [ "$element" != "$MD_ERR" ] || { ng "形の違う要素を作れない: $bad"; continue; }
+  LD_STUB_JSON="[$element]" guard markdownlint "終了コード 1 で形の違う要素（${bad} → ${new}）" 1 fail 1
+done
+LD_STUB_JSON="[$MD_ERR,null]" guard markdownlint "終了コード 1 で null の要素" 1 fail 1
+# 終了コード 0 は warning だけ（重大度の無い旧版の診断は error）
+LD_STUB_JSON="[$MD_ERR]" guard markdownlint "終了コード 0 で error" 0 fail 1
+LD_STUB_JSON="[$MD_OLD]" guard markdownlint "終了コード 0 で重大度の無い診断" 0 fail 1
+# 違反: 0.47.0 以降・旧版（severity 無し）・0.46.0（warning だけでも 1）、名前に改行・UTF-16 として不正な文字
+LD_STUB_JSON=$MD_DIAG guard markdownlint "終了コード 1 の診断" 1 pass \
+  '{"message":"error MD018/no-missing-space-atx No space after hash on atx style heading [Context: \"#bad\"]","location":{"path":"a.md","range":{"start":{"line":1,"column":1}}}'
+LD_STUB_JSON=$MD_DIAG guard markdownlint "warning の診断は桁なし" 1 pass \
+  '"message":"warning MD041/first-line-heading/first-line-h1 First line in a file should be a top-level heading","location":{"path":"a.md","range":{"start":{"line":1}}}'
+LD_STUB_JSON="[$MD_OLD]" guard markdownlint "重大度の無い旧版の診断" 1 pass \
+  '"message":"MD018/no-missing-space-atx No space after hash on atx style heading [Context: \"#bad\"]","location":{"path":"a.md","range":{"start":{"line":2,"column":1}}}'
+LD_STUB_JSON="[$MD_WARN]" guard markdownlint "終了コード 1 で warning だけ（0.46.0）" 1 pass '"path":"a.md"'
+LD_STUB_JSON="[$MD_NL]" guard markdownlint "名前に改行を含む診断" 1 pass '"path":"d/new\nline.md"'
+LD_STUB_JSON="[$MD_U16]" guard markdownlint "UTF-16 として不正な名前" 1 pass \
+  '"path":"'$'\xef\xbf\xbd\xe8\xaa\xac''.md"'
+LD_STUB_JSON='' guard markdownlint "終了コード 0 で空のファイル" 0 pass '[]'
+# 終了コード 0 でファイルが無いのは、検査するファイルが 0 件の分岐（0.49.1 までは --help と同じ使い方を stdout に、
+# 0.50.0 からは `No matching files found` を stderr に出す）と確かめられたときだけ成功
+LD_STUB_JSON=none LD_STUB_STDOUT=help guard markdownlint "終了コード 0 でファイルなし（使い方の表示）" 0 pass '[]'
+LD_STUB_JSON=none LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found' \
+  guard markdownlint "終了コード 0 でファイルなし（No matching files found）" 0 pass '[]'
+LD_STUB_JSON=none guard markdownlint "終了コード 0 でファイルなし（使い方でない stdout）" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT='' guard markdownlint "終了コード 0 でファイルなし（出力なし）" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP='Usage: other' guard markdownlint "終了コード 0 で --help と違う使い方" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP_RC=1 guard markdownlint "終了コード 0 で --help が失敗" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP='' guard markdownlint "終了コード 0 で --help が空" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_ERR='No matching files found' \
+  guard markdownlint "終了コード 0 で使い方と No matching files found" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=x LD_STUB_ERR='No matching files found' guard markdownlint "終了コード 0 で stdout と No matching" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found.' guard markdownlint "終了コード 0 で違う stderr" 0 fail 1
+LD_STUB_JSON='' LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found' guard markdownlint "ファイルがあって No matching" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help guard markdownlint "終了コード 1 でファイルなしと使い方" 1 fail 1
+# - で始まる値（オプション）は、検査するファイルを 0 件にしうる（0 件の成功と見分けられない）ので glob に指定できない
+# （markdownlint を動かさない）。- で始まるファイル名は ./ を付ければ渡せる
+for glob in --help -h -dh --help=x --ignore-path=x.h -c -i '-x.md' - 'docs/-h.md' './-h.md'; do
+  REC=$ROOT/rec RT=$ROOT/run-temp
+  rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
+  LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'*.md\n'"$glob" \
+    CHANGED_MODE='' CHANGED_IGNORE_FILE='' USE_REVIEWDOG=false EVENT_NAME=pull_request HEAD_REPO=o/r BASE_REPO=o/r \
+    RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none LC_ALL=$SUT_LC step run 2>&1)
+  rc=$?
+  case "$glob" in
+    docs/* | ./*) expect "glob の ${glob}（オプションではない）" "$rc:$(grep -c '^markdownlint \[--json' "$REC")" 1:1 ;;
+    *)
+      expect "glob の ${glob}" "$rc:$(grep -c '^markdownlint' "$REC")" 1:0
+      case "$LOG" in *'- で始まる値（オプション）は指定できません'*) ok ;; *) ng "glob の ${glob} のログ: $LOG" ;; esac
+      ;;
+  esac
+done
+LD_STUB_JSON="[$MD_WARN]" guard markdownlint "終了コード 0 で warning" 0 pass '"path":"a.md"'
+# 名前に改行を含む診断は、ログでも 1 件 1 行（JSON の文字列）になる
+LD_STUB_JSON="[$MD_NL]" LD_STUB_RC=1 command_of full "" false
+case "$LOG" in *'"d/new\nline.md":2:1 MD018/no-missing-space-atx'*) ok ;; *) ng "改行を含む名前のログ: $LOG" ;; esac
+# 前の診断のファイルが残っていたら、markdownlint を動かさずに失敗する
+REC=$ROOT/rec RT=$ROOT/run-temp
+rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" && echo '[]' > "$RT/markdownlint.json" || exit 2
+LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS='*.md' CHANGED_MODE='' \
+  CHANGED_IGNORE_FILE='' USE_REVIEWDOG=false EVENT_NAME=pull_request HEAD_REPO=o/r BASE_REPO=o/r RD_REPORTER=local \
+  RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none LC_ALL=$SUT_LC step run 2>&1)
+expect "残った診断のファイル" "$?:$(grep -c '^markdownlint \[--json' "$REC")" 1:0
+case "$LOG" in *'::error::markdownlint の診断のファイルが既にあります'*) ok ;; *) ng "残った診断のファイルのログ: $LOG" ;; esac
+# fork のフォールバックは fail-level を適用する（旧版・改行の名前の違反でも、none なら成功・any なら失敗）
+for json in "[$MD_OLD]" "[$MD_NL]"; do
+  LD_STUB_JSON=$json LD_STUB_RC=1 LD_FAIL_LEVEL=any command_of full "" true pull_request local f/r
+  expect "fork の fail-level: any（${json}）" "$RC:$(grep -c '^reviewdog' "$REC")" 1:0
+done
+
+# yamllint（--strict を渡さないので 0 か 1。それ以外は失敗で、失敗の終了コードは 1）
+YL_DIAG='[["./a.yaml", 1, 1, "warning", "missing document start \"---\" (document-start)"], ["./a.yaml", 2, 1, "error", "duplication of key \"a\" in mapping (key-duplicates)"]]'
+YL_TRACE=$'Traceback (most recent call last):\n  File "/opt/p/bin/yamllint", line 8, in <module>\nre.error: missing ), unterminated subpattern at position 0\n'
+if [ -n "$REAL_PY" ]; then
+  yl_of false o/r
+  expect "yamllint のコマンド" "$(cat "$REC")" "python [-m] [pip] [install] [--quiet] [yamllint==1.2.3]
+yamllint [-f] [parsable] [.] [docs] warnings=ignore path0=$ROOT/yl-fake"
+else
+  skip=$((skip + 1))
+fi
+for rc in 2 255 127; do LD_YL_PROBLEMS=$YL_DIAG guard yamllint "診断の JSON で終了コード $rc" "$rc" fail 1; done
+LD_YL_ERR=$'invalid config: while parsing a flow mapping\n' guard yamllint "設定の誤りで終了コード 255" 255 fail 1
+LD_YL_NO_FORMAT=1 LD_YL_PROBLEMS=$YL_DIAG guard yamllint "Format.parsable の無い版" 1 fail 1
+LD_YL_PROBLEMS=$YL_DIAG LD_YL_ERR=$YL_TRACE guard yamllint "終了コード 1 で診断と Python の例外" 1 fail 1
+LD_YL_ERR=$YL_TRACE guard yamllint "終了コード 1 で Python の例外だけ" 1 fail 1
+LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "warning", "x"]]' LD_YL_ERR=$'x\n' guard yamllint "終了コード 0 で stderr" 0 fail 1
+guard yamllint "終了コード 1 で出力なし" 1 fail 1
+LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "warning", "x"]]' guard yamllint "終了コード 1 で warning だけ" 1 fail 1
+LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "error", "x"]]' guard yamllint "終了コード 0 で error" 0 fail 1
+# 差し替えの効かない出力（parsable のテキストの行）・形の違う JSON
+LD_YL_OUT=$'./a.yaml:1:1: [error] x (y)\n' guard yamllint "終了コード 1 でテキストの診断" 1 fail 1
+LD_YL_PROBLEMS=$YL_DIAG LD_YL_OUT=$'\n' guard yamllint "終了コード 1 で空の行" 1 fail 1
+LD_YL_OUT='{"path": "a", "line": 1, "column": 1, "level": "error", "message": "x"}' guard yamllint "終了コード 1 で最後の行が途中で切れた" 1 fail 1
+if [ -n "$REAL_PY" ]; then
+  LD_YL_OUT=$'not json\n' LD_YL_RC=1 yl_of false o/r
+  if inside '診断の JSON を読めない理由: 診断の 1 行目が JSON ではありません'; then ok; else ng "yamllint の変換器の理由の位置: $LOG"; fi
+  case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "yamllint の変換器の失敗の案内: $LOG" ;; esac
+  # 改行で終わらない stdout・stderr の後でも、終わりの行は行頭にある
+  LD_YL_OUT='tail-of-stdout' LD_YL_ERR='tail-of-stderr' LD_YL_RC=1 yl_of false o/r
+  if inside 'tail-of-stdout' && inside 'tail-of-stderr'; then ok; else ng "改行で終わらない yamllint の出力: $LOG"; fi
+  # NUL で終わる出力の後でも、終わりの行は行頭にある
+  LD_YL_ERR_NUL='tail-of-nul' LD_YL_RC=1 yl_of false o/r
+  if inside 'tail-of-nul'; then ok; else ng "NUL で終わる yamllint の出力: $LOG"; fi
+else
+  skip=$((skip + 1))
+fi
+for bad in '"path": "", "line": 1, "column": 1, "level": "error", "message": "x"' \
+  '"line": 1, "column": 1, "level": "error", "message": "x"' \
+  '"path": "a", "line": -1, "column": 1, "level": "error", "message": "x"' \
+  '"path": "a", "line": true, "column": 1, "level": "error", "message": "x"' \
+  '"path": "a", "line": 1, "column": -1, "level": "error", "message": "x"' \
+  '"path": "a", "line": 1, "column": 1.5, "level": "error", "message": "x"' \
+  '"path": "a", "line": 1, "column": 1, "level": "info", "message": "x"' \
+  '"path": "a", "line": 1, "column": 1, "level": "error", "message": 1' \
+  '"path": "a", "line": 1, "column": 1, "level": "error"'; do
+  LD_YL_OUT="{$bad}"$'\n' guard yamllint "終了コード 1 で形の違う行（${bad}）" 1 fail 1
+done
+LD_YL_OUT=$'["a"]\n' guard yamllint "終了コード 1でオブジェクトでない行" 1 fail 1
+LD_YL_OUT=$'{"path": "\xe8\xaa\xac", "line": 1, "column": 1, "level": "error", "message": "x"}\n' guard yamllint "終了コード 1 で ASCII でない行" 1 fail 1
+# 違反: 名前やメッセージに改行・UTF-8 でない名前（surrogateescape）を含んでも 1 件 1 行で渡る
+LD_YL_PROBLEMS=$YL_DIAG guard yamllint "終了コード 1 の診断" 1 pass \
+  '{"message": "[error] duplication of key \"a\" in mapping (key-duplicates)", "original_output": "./a.yaml:2:1: [error] duplication of key \"a\" in mapping (key-duplicates)", "location": {"path": "./a.yaml", "range": {"start": {"line": 2, "column": 1}}}}'
+LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "duplication of key \"x\ny\" in mapping (key-duplicates)"]]' \
+  guard yamllint "名前とメッセージに改行を含む診断" 1 pass \
+  '"message": "[error] duplication of key \"x\ny\" in mapping (key-duplicates)", "original_output": "\"./d/new\\nline.yaml\":2:1: \"[error] duplication of key \\\"x\\ny\\\" in mapping (key-duplicates)\"", "location": {"path": "./d/new\nline.yaml"'
+LD_YL_PROBLEMS='[["./\udcff\u8aac.yaml", 1, 1, "error", "x"]]' guard yamllint "UTF-8 でない名前" 1 pass '"path": "./\ufffd\ufffd\ufffd\u8aac.yaml"'
+LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "warning", "x"]]' guard yamllint "終了コード 0 で warning" 0 pass '"path": "./a.yaml"'
+# document-end は改行で終わらない 1 行のファイルで行 0 を出す（以前の %l と同じくそのまま渡す）
+LD_YL_PROBLEMS='[["./a.yaml", 0, 1, "error", "missing document end \"...\" (document-end)"]]' guard yamllint "行 0 の診断" 1 pass \
+  '"range": {"start": {"line": 0, "column": 1}}'
+guard yamllint "終了コード 0 で出力なし" 0 pass '[]'
+if [ -n "$REAL_PY" ]; then
+  LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "x"]]' LD_FAIL_LEVEL=any LD_YL_RC=1 yl_of true f/r
+  expect "yamllint の fork の fail-level: any" "$RC:$(grep -c '^reviewdog' "$REC")" 1:0
+  LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "x"]]' LD_YL_RC=1 yl_of false o/r
+  case "$LOG" in *'"./d/new\nline.yaml":2:1: [error] x'*) ok ;; *) ng "改行を含む名前の yamllint のログ: $LOG" ;; esac
+else
+  skip=$((skip + 1))
+fi
+
+# 実物の markdownlint で、実行の失敗が reviewdog: false・true・fork のどれでも失敗になり、違反は渡る
+real_guard() { # 名前 fail か pass 終了コード [reviewdog に渡る rdjson に含まれるもの]
+  local rd use head tmp label
+  if [ -z "$PREFIX" ]; then skip=$((skip + 1)); return 0; fi
+  for rd in false true fork; do
+    use=$rd head=o/r
+    [ "$rd" != fork ] || use=true head=f/r
+    tmp=$ROOT/real.$n.$rd REC=$ROOT/rec label="実物の markdownlint: $1（reviewdog=${rd}）"
+    rm -rf "$tmp" && mkdir -p "$tmp" && : > "$REC" || exit 2
+    LOG=$(PATH=$ROOT/npm-real:$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$tmp MARKDOWNLINT_VERSION=0 MARKDOWNLINT_GLOBS=$GLOBS \
+      CHANGED_MODE='' CHANGED_IGNORE_FILE='' USE_REVIEWDOG=$use EVENT_NAME=pull_request HEAD_REPO=$head BASE_REPO=o/r \
+      REVIEWDOG_SKIP_GIT_FETCH=true RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none LC_ALL=$SUT_LC \
+      step run 2>&1)
+    RC=$?
+    if [ "$2" = fail ]; then
+      expect "$label の終了コード" "$RC" "$3"
+      case "$LOG" in *'::error::markdownlint の実行に失敗しました'*) ok ;; *) ng "$label: 失敗と判定しない: $LOG" ;; esac
+      expect "$label: reviewdog を呼ばない" "$(grep -c '^reviewdog' "$REC")" 0
+      # 以前の判定（診断の形に見える行が 1 つでもあれば違反）なら通ってしまう出力であること（前提の確認）
+      if grep -qE ':[0-9]+[: ]' "$tmp/markdownlint.err" \
+        || { [ -f "$tmp/markdownlint.json" ] && grep -q '"lineNumber"' "$tmp/markdownlint.json"; }; then
+        ok
+      else
+        ng "$label: 以前の判定でも失敗する出力"
+      fi
+    else
+      case "$LOG" in *'の実行に失敗しました'*) ng "$label: 失敗と判定した: $LOG" ;; *) ok ;; esac
+      case "$rd" in
+        false) expect "$label の終了コード" "$RC" "$3" ;;
+        true)
+          expect "$label の終了コード" "$RC" 7
+          case "$(grep '^reviewdog' "$REC")" in
+            *"stdin=[{\"diagnostics\":"*"${4:-}"*) ok ;;
+            *) ng "$label: reviewdog に診断が渡らない（期待 ${4:-}）: $(cat "$REC")" ;;
+          esac
+          ;;
+        fork) expect "$label の終了コード" "$RC" 0 ;;
+      esac
+    fi
+  done
+}
+new_repo; echo '{"MD025":{"front_matter_title":"("}}' > .markdownlint.json; printf -- '---\ntitle: x\n---\n\n# t\n' > docs/fm.md
+real_guard "値の誤りの設定のスタックトレース（終了コード 4）" fail 4
+case "$(cat "$ROOT/real.$n.false/markdownlint.err" 2> /dev/null)" in
+  *SyntaxError*) ok ;;
+  *) [ -z "$PREFIX" ] || ng "値の誤りの設定でスタックトレースが出ない" ;;
+esac
+# --config の読めない設定（0.49.1 は 4 を 1 で上書きする）は、glob にオプションを渡せなくなったので作れない
+# （- で始まる glob の拒否は上で確かめる）。stderr に出力がある失敗は、偽の markdownlint で確かめる
+new_repo; echo '{"MD041": "warning"}' > .markdownlint.json
+real_guard "error と warning の違反" pass 1 '"path":"docs/a.md"'
+new_repo; printf 'x\n#bad\n' > $'docs/new\nline.md'
+real_guard "名前に改行を含むファイルの違反" pass 1 '"path":"docs/new\nline.md"'
+# 検査するファイルが 0 件（Markdown の無いリポジトリ）は、全件のモードでも成功する
+new_repo; GLOBS='no-such-dir/**/*.md'
+real_guard "検査するファイルが 0 件" pass 0 '[]'
+case "$LOG" in *'一致するファイルが 0 件です'*) ok ;; *) [ -z "$PREFIX" ] || ng "0 件のログ: $LOG" ;; esac
+
+# 実物の yamllint（第 4 引数の python に導入したもの）で、差し替えと判定を確かめる
+real_yl() { # 名前 fail か pass 終了コード（実物では使わない） 失敗の終了コード か rdjson に含まれるもの
+  if [ -z "$YL_PYTHON" ]; then skip=$((skip + 1)); return 0; fi
+  YL_PATH=$ROOT/yl-real guard yamllint "実物: $1" "$3" "$2" "${4:-}"
+}
+if [ -n "$YL_PYTHON" ]; then
+  mkdir -p "$ROOT/yl-real" || exit 2
+  cp "$ROOT/npm-stub/reviewdog" "$ROOT/yl-real/reviewdog" || exit 2
+  printf '#!/bin/sh\n[ "$1" != -m ] || exit 0\nexec "%s" "$@"\n' "$YL_PYTHON" > "$ROOT/yl-real/python"
+  chmod +x "$ROOT/yl-real/python"
+fi
+YL_ROOT=$ROOT/yl-repo
+mkdir -p "$YL_ROOT/d" && cd "$YL_ROOT" || exit 2
+printf 'a: 1\na: 2\n' > $'d/new\nline.yaml'
+printf '"x\\ny": 1\n"x\\ny": 2\n' > keys.yaml
+printf -- '---\nok: 1\n' > ok.yaml
+# 検査するリポジトリのファイルを import しない（-c の実行はカレントディレクトリを import の先頭に足す）
+printf 'raise SystemExit(99)\n' > json.py && cp json.py yamllint.py || exit 2
+YL_TARGETS=. real_yl "名前とキーに改行を含む違反" pass 1 '"path": "./d/new\nline.yaml"'
+YL_TARGETS=. real_yl "キーに改行を含む違反" pass 1 '"message": "[error] duplication of key \"x\ny\" in mapping (key-duplicates)"'
+YL_TARGETS=ok.yaml real_yl "違反なし" pass 0 '[]'
+printf 'a: 1' > one.yaml && printf 'extends: default\nrules: {document-end: {present: true}}\n' > document-end.cfg || exit 2
+YL_TARGETS=one.yaml YL_CONFIG=document-end.cfg real_yl "行 0 の違反（document-end）" pass 1 '"range": {"start": {"line": 0, "column": 1}}'
+printf 'rules: {line-length: {max: x}}\n' > bad.cfg
+YL_TARGETS=. YL_CONFIG=bad.cfg real_yl "設定の誤り（終了コード 255）" fail 255 1
+YL_TARGETS=no-such.yaml real_yl "無いファイル（終了コード 255）" fail 255 1
+cd "$ROOT" || exit 2
+
+printf 'bash=%s pass=%s fail=%s skip=%s markdownlint=%s yamllint=%s\n' "$("$SUT_BASH" -c 'echo $BASH_VERSION')" "$pass" "$fail" \
+  "$skip" "$VERSION" "$YL_VERSION"
 [ "$fail" = 0 ]
