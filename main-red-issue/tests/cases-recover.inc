@@ -112,6 +112,15 @@ check "作成者の一覧が縮みと増えで差し引き増える" 0 opened; l
 lookup_setup 300; on_page 2 "$(drop 5200 5200)"
 check "境界の Issue が消えても、後ろの回の起票を同じ観測で見つける" 0 opened; one_create
 eq "ページ" "$(pages)" "page=1 page=2 page=3 page=4 "; eq "つながりを確かめられなかった回数" "$(shrunk)" 1; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+# つながりを一度確かめられなければ、後ろの回でつながりを確かめられても、その観測を「まだ無い」で終えない。1 回目の観測では
+# 起票の反映が遅れて一覧に無く（300 件の同じ bot の Issue だけ）、2 回目の前に境界の Issue（1 回目の最後。5200）が消える。
+# 3 回目・4 回目の前の回の最後は次の回にあり、4 回目で一覧の終わりに届くが、観測し直し、2 回目の観測で起票を見つける
+new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"
+hook issue-create 1 sh "echo '[]' > list.json; jq '$(young 5000 300)' issues.json > x; cat x > issues.json; cp issues.json creator.json"
+hook lookup 2 sh "for f in creator.json issues.json; do jq '$(drop 5200 5200)' \$f > x; cat x > \$f; done"
+hook lookup 5 hide creator.json
+check "つながりを確かめられなかった後に、後ろの回でつながりを確かめても「まだ無い」で終えない" 0 opened
+lookup_ok "page=1 page=2 page=3 page=4 page=1 page=2 page=3 page=4 " 1 "5 10 "
 # つながりを確かめられなくても読み続け、見つけた起票を使う（起票は 601 件目。2 回目の前に 1 回目の範囲で 2 件減る）
 lookup_setup 600; on_page 2 "$(drop 5502 5503)"
 check "つながりを確かめられなくても、後ろの回で起票を見つける" 0 opened; one_create
