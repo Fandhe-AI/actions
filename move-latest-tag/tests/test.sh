@@ -8,6 +8,8 @@
 # 各ケースは期待する呼び出しの並び（引数の完全一致）を expect で宣言し、check が記録と
 # 1 か所で突き合わせる。並びにない呼び出し・順序や引数の違い（空の --method=、余分な引数、
 # 値の欠落、PUT の compare など）は、すべてこの比較で失敗する。
+# 前提: テスト自身の一時領域（ROOT）が丸ごと壊れる場合（容量不足などで ticks・失敗の印・期待値の
+# 書き込みがすべて失敗する）は対象外。準備と stub の生成は、書き込み 1 回（1 コマンド）ごとの終了状態で止める。
 # shellcheck disable=SC2016 # 展開させない差し替え用の script
 set -uo pipefail
 SUT_BASH=$1
@@ -16,9 +18,8 @@ SUT=$SUT_DIR/$(basename -- "$2") || exit 2
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mlt-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 n=0 pass=0 fail=0 EXPECT_MAX=100
-TIP=$(printf 'a%.0s' $(seq 40)) OLD=$(printf 'b%.0s' $(seq 40)) OTHER=$(printf 'c%.0s' $(seq 40))
-# 40 桁でなければ（seq・printf の失敗を含む）テスト全体を止める
-for v in "$TIP" "$OLD" "$OTHER"; do [[ $v =~ ^[0-9a-f]{40}$ ]] || { echo "テスト用の SHA を作れない" >&2; exit 2; }; done
+# テスト用の SHA は固定値（コマンドで生成しないので、生成の失敗を見落とす余地がない）
+TIP=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa OLD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb OTHER=cccccccccccccccccccccccccccccccccccccccc
 
 # 呼び出し 1 件の記録形式。stub（$ROOT/fmt.sh として読み込む）と期待の生成が共有する唯一の関数。
 # 引数の個数と各引数を NUL で終えるので、引数の境界は内容（改行・空文字を含む）に左右されない。
@@ -51,11 +52,11 @@ c_get() { fmt_call api repos/o/r/git/ref/tags/latest --jq .object.sha; }
 c_patch() { fmt_call api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha; }
 c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha; }
 
-# stub_header <ticks のファイル>: stub の先頭（共通）。ROOT のパスを埋め込むので %q で引用する
-# （空白や ; を含んでも壊れない）。fmt.sh を読み込めないときも印を残して失敗する
-stub_header() {
-  printf '#!/bin/bash\nS=${STUB:?}\nTICKS=%q\nMARK2=%q\n' "$1" "$ROOT/rec_fail.$n"
-  printf '. "$S/fmt.sh" || { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }\n'
+# stub_script <ticks のファイル> <本体>: stub の先頭（共通）と本体を 1 回の printf で書く（一部だけ書けた stub を見逃さない。
+# gh の heredoc の本体は、空の本体で書いた後に cat >> で足す）。パスは %q で引用し、fmt.sh を読めないときも印を残して失敗する
+stub_script() {
+  printf '#!/bin/bash\nS=${STUB:?}\nTICKS=%q\nMARK2=%q\n. "$S/fmt.sh" || { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }\n%s\n' \
+    "$1" "$ROOT/rec_fail.$n" "$2"
 }
 
 # new <存在判定の HTTP status> <タグの GET の応答を 1 行ずつ>
@@ -68,15 +69,13 @@ new() {
   echo "$1" > "$S/code" || exit 2
   shift
   printf '%s\n' "$@" > "$S/seq" || exit 2
-  : > "$S/sleeps" || exit 2
-  : > "$S/gets" || exit 2
-  : > "$S/calls" || exit 2
-  : > "$ROOT/ticks.$n" || exit 2 # stub が呼ばれるたびに 1 行足す。記録（calls）とは別の場所・別の経路
+  : > "$S/sleeps" && : > "$S/gets" && : > "$S/calls" || exit 2
+  # stub（gh・sleep）が呼ばれるたびに 1 行足す。記録（calls・sleeps）とは別の場所・別の経路
+  : > "$ROOT/ticks.$n" && : > "$ROOT/sticks.$n" || exit 2
   exp_n=
   cp "$ROOT/fmt.sh" "$S/fmt.sh" || exit 2
-  # 記録の経路の失敗を check へ届けるための道具。ROOT を stub に渡すため、先頭に代入を足す。
-  # 生成する script へ埋め込むパスは、空白や ; を含んでも壊れないよう %q で引用する
-  stub_header "$ROOT/ticks.$n" > "$S/bin/gh" || exit 2
+  # 記録の経路の失敗を check へ届けるための道具（ROOT のパス）を、stub の先頭の代入で渡す
+  stub_script "$ROOT/ticks.$n" '' > "$S/bin/gh" || exit 2
   cat >> "$S/bin/gh" << 'GH' || exit 2
 # check は、印・呼び出し回数（ticks）・記録（calls）を突き合わせるので、検査対象の終了コードや
 # 応答の使い方に頼らない
@@ -117,8 +116,7 @@ case "$method $dest" in
   *) echo '{"message":"not in the allow table"}'; exit 1 ;;
 esac
 GH
-  : > "$ROOT/sticks.$n" || exit 2
-  { stub_header "$ROOT/sticks.$n"; printf 'stub_tick\nstub_append "$S/sleeps" "$1"\n'; } > "$S/bin/sleep" || exit 2
+  stub_script "$ROOT/sticks.$n" 'stub_tick; stub_append "$S/sleeps" "$1"' > "$S/bin/sleep" || exit 2
   chmod +x "$S/bin/gh" "$S/bin/sleep" || exit 2
 }
 # expect <呼び出し名[:回数]>...: 期待する呼び出しの並び。呼び出しが無いときは引数なし。
