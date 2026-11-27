@@ -171,9 +171,11 @@ for job in $JOBS; do
       *"has_cargo == 'true'"* | *"has_deny == 'true'"*) ok ;;
       *) ng "$job: Cargo.toml の有無の条件が無い step: $name" ;;
     esac
-    # 判定の項は 1 回だけ、最後に（足した項以外を変えない）
-    expect "$job: 判定の項は 1 つ: $name" "$(printf '%s\n' "$cond" | grep -o "steps.paths.outputs.run" | grep -c .)" \
-      "$(case "$cond" in steps.cache-save-decision*) echo 0 ;; *) echo 1 ;; esac)"
+    # 判定の項は 1 回だけ、最後に（足した項以外を変えない）。bash 3.2 は $( ) の中の case のパターンの ) を
+    # 閉じ括弧と取り違えるので、期待値は $( ) の外で決める
+    want=1
+    case "$cond" in steps.cache-save-decision*) want=0 ;; esac
+    expect "$job: 判定の項は 1 つ: $name" "$(printf '%s\n' "$cond" | grep -o "steps.paths.outputs.run" | grep -c .)" "$want"
   done < <(printf '%s%s' "$all" "$SEP")
 done
 
