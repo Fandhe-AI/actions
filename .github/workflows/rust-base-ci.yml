@@ -36,6 +36,15 @@ name: Rust base CI (reusable)
 #   RUSTUP_TOOLCHAIN=stable でビルドする必要があるため（deny ジョブのコメント参照）
 # - concurrency は reusable workflow のトップレベルでは機能しないため呼び出し側で設定する
 #   （README のセットアップ例参照）
+# - skip-globs（既定 ''）を指定すると、各ジョブが checkout の直後に changed-paths で判定し、PR の変更が
+#   すべて skip-globs に一致したとき（run=false）だけ判定より後の step を skip する。ジョブは skip せず
+#   success で終わる（必須 check の context を報告し、rust-base-ci-complete の判定も変えない）。判定は
+#   ジョブごとの step で行い、判定用のジョブを needs で受けない（判定のジョブの失敗・skip で後続が skipped に
+#   なり、必須 check を満たしてしまうため）。既定では changed-paths の step は動かず、後続の if に足した
+#   `steps.paths.outputs.run != 'false'` は常に真、checkout の fetch-depth も既定と同じ 1 のまま
+# - affected-mode（既定 off）は test ジョブだけに効く。observe は rust-affected の判定をログに出すだけ、on は
+#   範囲を絞れたときだけ別の step で `--workspace` を cargo-scope に置き換えた cargo test を実行する。
+#   全体実行の step の run は変えない（README の「差分実行」節参照）
 # - cache 有効時（clippy / test ジョブのみ）は `CARGO_INCREMENTAL=0` を設定し incremental
 #   成果物を生成させない（保存後に除外するのではなく生成自体を抑止する）。使い捨て runner
 #   では復元後の差分ビルドで incremental の恩恵が小さいため導入したが、v2（incremental
@@ -150,6 +159,30 @@ on:
         type: number
         required: false
         default: 20
+      skip-globs:
+        description: >-
+          改行区切りの glob（changed-paths の skip-globs）。PR の変更がすべて一致したときだけ、
+          fmt / clippy / test / deny の各ジョブの checkout と判定より後の step を skip する（ジョブは success で終わる）。
+          Rust のビルドとテストが読むパス（*.rs・Cargo.toml・Cargo.lock・.cargo/**・rust-toolchain* など）を入れない。
+          空（既定）なら判定しない（従来どおり全体実行）
+        type: string
+        required: false
+        default: ''
+      always-run-globs:
+        description: >-
+          改行区切りの glob（changed-paths の always-run-globs）。1 件でも一致すれば全体実行にする。
+          skip-globs が空のときは使わない
+        type: string
+        required: false
+        default: ''
+      affected-mode:
+        description: >-
+          test ジョブの範囲の絞り込み（rust-affected）。`off`（既定。判定しない）・`observe`（判定をログに出すだけで
+          コマンドは変えない）・`on`（変更した crate とその逆依存だけをテストする）の完全一致だけを受け付け、
+          それ以外は test ジョブを失敗させる。skip-globs が空なら off として扱う
+        type: string
+        required: false
+        default: 'off'
 
 # reusable workflow のジョブが必要とする最小権限。呼び出し側が付与した権限を絞る方向にしか
 # 働かないため、呼び出し側の `uses:` ジョブ（またはワークフロー）にも contents: read が必要。
@@ -173,6 +206,31 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          # skip-globs を指定した PR だけ 2 にする（changed-paths がテストマージコミットの親を読むため）。
+          # それ以外（既定の skip-globs: '' と push などの PR 以外のイベント）は checkout の既定と同じ 1
+          fetch-depth: ${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      # 変更が skip-globs のパスだけかの判定（changed-paths）。skip-globs が空（既定）なら動かず、outputs.run が
+      # 空のため、後続の step の `steps.paths.outputs.run != 'false'` は常に真になる（従来どおりの評価）。
+      # run が false のときだけ、判定より後の step を skip する（ジョブは skip せず success で終わるため、
+      # 必須 check の context も rust-base-ci-complete の判定も従来どおり報告される）。判定用のジョブを分けて
+      # needs で受けると、判定のジョブの失敗・skip で後続のジョブが skipped になり必須 check を満たしてしまう
+      # （fail-open）ため、各ジョブの step で判定する。この step が失敗したらジョブも失敗する（fail-closed）。
+      # checkout の直後、PR のコードを実行する step より前に置く（changed-paths の信頼境界）
+      - name: 変更が skip-globs のパスだけかを判定
+        id: paths
+        if: inputs.skip-globs != ''
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ inputs.skip-globs }}
+          always-run-globs: ${{ inputs.always-run-globs }}
+
+      - name: skip の通知
+        if: steps.paths.outputs.run == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::notice::変更が skip-globs に一致するパスだけのため cargo fmt --check をスキップしました"
 
       - name: Cargo.toml の有無を判定
         id: detect
@@ -197,13 +255,13 @@ jobs:
       # 可動参照ラベルは使わない）。参照先 action を更新した際は各 SHA を手動で追随させる
       # （README の「SHA の更新方法」参照）。
       - name: Setup Rust toolchain (rustfmt)
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         uses: Fandhe-AI/actions/rust-toolchain-setup@latest
         with:
           components: rustfmt
 
       - name: cargo fmt --check
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -223,6 +281,24 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          # skip-globs を指定した PR だけ 2（fmt ジョブと同一方針）
+          fetch-depth: ${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      # skip-globs の判定（fmt ジョブと同一方針）
+      - name: 変更が skip-globs のパスだけかを判定
+        id: paths
+        if: inputs.skip-globs != ''
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ inputs.skip-globs }}
+          always-run-globs: ${{ inputs.always-run-globs }}
+
+      - name: skip の通知
+        if: steps.paths.outputs.run == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::notice::変更が skip-globs に一致するパスだけのため cargo clippy をスキップしました"
 
       - name: Cargo.toml の有無を判定
         id: detect
@@ -241,14 +317,14 @@ jobs:
         # 同一条件）。incremental ディレクトリの削除ではなく生成自体の抑止であり、以降の
         # ステップ（toolchain setup・cargo clippy）に効く。使い捨て runner では復元後の
         # 差分ビルドの恩恵が小さい一方、キャッシュ blob を肥大化させていたため（#132）。
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
           echo "CARGO_INCREMENTAL=0" >> "${GITHUB_ENV}"
 
       - name: Setup Rust toolchain (clippy)
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         uses: Fandhe-AI/actions/rust-toolchain-setup@latest
         with:
           components: clippy
@@ -259,7 +335,7 @@ jobs:
       # toolchain は rust-toolchain.toml に従うため、Setup Rust toolchain の後に取得する
       - name: rustc の版を取得（cache key 用）
         id: rustc
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -284,7 +360,7 @@ jobs:
         # 復元しないため。対象ジョブは bump 後の最初の run が 1 回だけ cold になる）。
         # 版を bump する場合は clippy / test 両ジョブを同時に更新する
         id: cargo-cache
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -297,7 +373,7 @@ jobs:
             ${{ inputs.cache-key-prefix }}-${{ runner.os }}-clippy-v5-${{ steps.rustc.outputs.hash }}-
 
       - name: cargo clippy --workspace --all-targets --all-features
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -309,7 +385,7 @@ jobs:
       # 失敗ではこのステップ自体が skip され、出力が空のため prune・保存も skip される
       - name: cache を保存するか判定
         id: cache-save-decision
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         env:
           SAVE: ${{ inputs.cache-save && steps.cargo-cache.outputs.cache-hit != 'true' }}
@@ -493,6 +569,24 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          # skip-globs を指定した PR だけ 2（fmt ジョブと同一方針）
+          fetch-depth: ${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      # skip-globs の判定（fmt ジョブと同一方針）
+      - name: 変更が skip-globs のパスだけかを判定
+        id: paths
+        if: inputs.skip-globs != ''
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ inputs.skip-globs }}
+          always-run-globs: ${{ inputs.always-run-globs }}
+
+      - name: skip の通知
+        if: steps.paths.outputs.run == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::notice::変更が skip-globs に一致するパスだけのため cargo test をスキップしました"
 
       - name: Cargo.toml の有無を判定
         id: detect
@@ -506,20 +600,62 @@ jobs:
             echo "::notice::Cargo.toml が無いため cargo test をスキップしました"
           fi
 
+      # affected-mode の検証（fail-closed）。式の `==` / `!=` は大文字小文字を区別しないため、完全一致はここで
+      # bash の case で確かめ、固定の語彙（off / observe / on）だけを output にする。後続はこの output だけを見る。
+      # 既定の off ではこの step は動かず output が空なので、rust-affected も範囲を絞った cargo test も動かない
+      # （`OFF` のように大文字小文字だけが違う off も式の比較で off と同じになり、off として扱われる）。
+      # skip-globs が空なら off として扱う（changed-paths が動かず code-files が無いので、判定しても常に全体実行になる）
+      - name: affected-mode の検証
+        id: affected-mode
+        if: inputs.affected-mode != 'off'
+        env:
+          AFFECTED_MODE: ${{ inputs.affected-mode }}
+          SKIP_GLOBS: ${{ inputs.skip-globs }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${AFFECTED_MODE}" in
+            off | observe | on) mode="${AFFECTED_MODE}" ;;
+            *)
+              # 指定値はログに出さない（workflow command として解釈されうるため）
+              echo "::error::affected-mode が不正です（off / observe / on の完全一致だけを受け付けます）"
+              exit 1
+              ;;
+          esac
+          if [ "${mode}" != off ] && [ -z "${SKIP_GLOBS}" ]; then
+            echo "::notice::skip-globs が空のため affected-mode は off として扱います"
+            mode=off
+          fi
+          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+
       - name: インクリメンタルコンパイルを無効化（cache 有効時のみ）
         # cache: true のときだけ CARGO_INCREMENTAL=0 を設定する（Restore cargo cache と
         # 同一条件）。incremental ディレクトリの削除ではなく生成自体の抑止であり、以降の
         # ステップ（toolchain setup・cargo test）に効く。使い捨て runner では復元後の
         # 差分ビルドの恩恵が小さい一方、キャッシュ blob を肥大化させていたため（#132）。
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
           echo "CARGO_INCREMENTAL=0" >> "${GITHUB_ENV}"
 
       - name: Setup Rust toolchain
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         uses: Fandhe-AI/actions/rust-toolchain-setup@latest
+
+      # 変更した crate とその逆依存の判定（rust-affected）。affected-mode が observe / on のときだけ動く。
+      # rust-affected の前提に合わせ、rust-toolchain-setup の後（既定の toolchain が要る）、cache の restore と
+      # cargo test（PR のコードを実行する step）より前に置く。manifest-path と feature-args は下の cargo test と
+      # 同じもの（呼び出し側の契約）。判定できないときは cargo-scope が空で、全体実行の step が動く
+      - name: 変更した crate とその逆依存を判定
+        id: affected
+        if: (steps.affected-mode.outputs.mode == 'observe' || steps.affected-mode.outputs.mode == 'on') && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
+        uses: Fandhe-AI/actions/rust-affected@latest
+        with:
+          code-files: ${{ steps.paths.outputs.code-files }}
+          mode: ${{ steps.affected-mode.outputs.mode }}
+          manifest-path: Cargo.toml
+          feature-args: --all-features
 
       # target の成果物は rustc の版ごとに別物になるため、key に rustc の版（`rustc -vV` の release・commit-hash）を入れる。
       # 入れないと runner イメージの更新で stable の rustc が変わった後も旧 rustc の blob に
@@ -527,7 +663,7 @@ jobs:
       # toolchain は rust-toolchain.toml に従うため、Setup Rust toolchain の後に取得する
       - name: rustc の版を取得（cache key 用）
         id: rustc
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -552,7 +688,7 @@ jobs:
         # 復元しないため。対象ジョブは bump 後の最初の run が 1 回だけ cold になる）。
         # 版を bump する場合は clippy / test 両ジョブを同時に更新する
         id: cargo-cache
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -564,12 +700,40 @@ jobs:
           restore-keys: |
             ${{ inputs.cache-key-prefix }}-${{ runner.os }}-test-v5-${{ steps.rustc.outputs.hash }}-
 
+      # 全体実行（従来のコマンドのまま）。範囲を絞れたとき（cargo-scope が空でない）だけ下の step が代わりに動き、
+      # 2 つの step の if は cargo-scope の空・非空で排他になる。affected-mode が off・observe のとき、判定できない
+      # とき、rust-affected が動かないとき（output が空）は、この step が動く
       - name: cargo test --workspace --all-features
-        if: steps.detect.outputs.has_cargo == 'true'
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false' && steps.affected.outputs.cargo-scope == ''
         shell: bash
         run: |
           set -euo pipefail
           cargo test --workspace --all-features
+
+      # affected-mode: on で範囲を絞れたときの cargo test。上の全体実行のコマンドの --workspace だけを cargo-scope
+      # （-p a -p b）に置き換え、rust-affected の呼び出し側の契約に合わせて --locked と、判定と同じ
+      # --manifest-path を付ける（パッケージの選択は --workspace だけで、名前付きの target も --exclude も
+      # 使っていないので、置き換えてよい形）。rust-affected の出力は信じきらず、mode と形を確かめ直し、
+      # 違えば失敗させる（範囲を広げて続けることはしない）
+      - name: cargo test（変更した crate とその逆依存）
+        if: steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false' && steps.affected.outputs.cargo-scope != ''
+        env:
+          AFFECTED_MODE: ${{ steps.affected-mode.outputs.mode }}
+          CARGO_SCOPE: ${{ steps.affected.outputs.cargo-scope }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${AFFECTED_MODE}" != on ]; then
+            echo "::error::affected-mode が on でないのに cargo-scope が空ではありません"
+            exit 1
+          fi
+          scope_re='^-p [A-Za-z0-9_][A-Za-z0-9_-]*( -p [A-Za-z0-9_][A-Za-z0-9_-]*)*$'
+          if ! [[ "${CARGO_SCOPE}" =~ ${scope_re} ]]; then
+            echo "::error::cargo-scope の形が想定と違います"
+            exit 1
+          fi
+          read -r -a scope <<< "${CARGO_SCOPE}"
+          cargo test --locked --manifest-path Cargo.toml "${scope[@]}" --all-features
 
       # 保存するかの判定。下の prune と Save cargo cache はこの出力だけを条件にし、判定を
       # 2 か所に書かない。`cache-save: false`（PR で restore のみ）と primary key への
@@ -577,7 +741,7 @@ jobs:
       # 失敗ではこのステップ自体が skip され、出力が空のため prune・保存も skip される
       - name: cache を保存するか判定
         id: cache-save-decision
-        if: inputs.cache && steps.detect.outputs.has_cargo == 'true'
+        if: inputs.cache && steps.detect.outputs.has_cargo == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         env:
           SAVE: ${{ inputs.cache-save && steps.cargo-cache.outputs.cache-hit != 'true' }}
@@ -762,6 +926,24 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          # skip-globs を指定した PR だけ 2（fmt ジョブと同一方針）
+          fetch-depth: ${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      # skip-globs の判定（fmt ジョブと同一方針）
+      - name: 変更が skip-globs のパスだけかを判定
+        id: paths
+        if: inputs.skip-globs != ''
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ inputs.skip-globs }}
+          always-run-globs: ${{ inputs.always-run-globs }}
+
+      - name: skip の通知
+        if: steps.paths.outputs.run == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::notice::変更が skip-globs に一致するパスだけのため cargo deny check をスキップしました"
 
       # deny-checks の入力検証（fail-closed）。空白区切りトークンを閉じた whitelist と
       # 厳密一致で照合し、許容外の値は実行前に失敗させる。検証済みトークンのみを配列へ
@@ -815,7 +997,7 @@ jobs:
 
       - name: Restore cargo cache
         id: cargo-cache
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -827,7 +1009,7 @@ jobs:
             ${{ inputs.cache-key-prefix }}-${{ runner.os }}-deny-
 
       - name: Setup Rust toolchain
-        if: steps.detect.outputs.has_deny == 'true'
+        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         uses: Fandhe-AI/actions/rust-toolchain-setup@latest
 
       # cargo-deny のバイナリ cache。導入（下の Ensure cargo-deny）は毎回ソースビルドで約 85 秒
@@ -839,7 +1021,7 @@ jobs:
       # 続いて毎回ソースビルドに戻るのを避けるため
       - name: cargo-deny cache key の決定
         id: deny-bin-key
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -851,7 +1033,7 @@ jobs:
 
       - name: Restore cargo-deny binary
         id: deny-bin
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
@@ -871,7 +1053,7 @@ jobs:
       # （$GITHUB_ENV へは書かないので stable が後続ステップへ漏れない）。
       # stable は常に最新安定版であり MSRV 1.88.0 を満たす。
       - name: Ensure cargo-deny (build with dedicated stable toolchain)
-        if: steps.detect.outputs.has_deny == 'true'
+        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         env:
           VERSION: ${{ inputs.cargo-deny-version }}
         shell: bash
@@ -922,7 +1104,7 @@ jobs:
 
       # 導入直後に保存する（後段の cargo deny check が失敗しても、導入済みのバイナリは再利用できる）
       - name: Save cargo-deny binary
-        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.deny-bin.outputs.cache-hit != 'true'
+        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.deny-bin.outputs.cache-hit != 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
@@ -931,7 +1113,7 @@ jobs:
       # --locked で Cargo.lock の意図しない書き換え・runner 汚染を防止する。
       # CHECKS は直前ステップで whitelist 検証済みのトークン列（意図的に非クォート展開）。
       - name: cargo deny check
-        if: steps.detect.outputs.has_deny == 'true'
+        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
         env:
           CHECKS: ${{ steps.validate.outputs.checks }}
         shell: bash
@@ -943,7 +1125,7 @@ jobs:
       # 保存は restore と同じ path・primary key で行う。exact hit（cache-hit == 'true'）では
       # 内容が同じため保存しない。条件に status 関数を含めないので、前段の失敗時は保存しない
       - name: Save cargo cache
-        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' && steps.paths.outputs.run != 'false'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

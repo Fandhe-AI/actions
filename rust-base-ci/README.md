@@ -25,6 +25,9 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
   cargo 実行ステップ直後・cache 保存前に workspace メンバー成果物を prune する
   （詳細は「cache の構成」節）。保存は `cache-save` 入力で止められ、main だけで保存して
   PR は restore のみにできる（保存しない run では prune も省く）
+- 差分実行はオプトイン（`skip-globs` / `affected-mode`。既定では動かず、実行するコマンドも従来と同じ）。
+  PR の変更が skip してよいパスだけなら各ジョブの cargo の step を skip し（ジョブは `success`）、
+  `affected-mode: 'on'` なら `test` を変更した crate とその逆依存に絞る（「差分実行」節）
 
 ## ジョブ構成
 
@@ -32,9 +35,12 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
 |---|---|---|
 | `fmt` | `cargo fmt --all --check` | `Cargo.toml` が存在する |
 | `clippy` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | `Cargo.toml` が存在する |
-| `test` | `cargo test --workspace --all-features` | `Cargo.toml` が存在する |
+| `test` | `cargo test --workspace --all-features`（`affected-mode: 'on'` で範囲を絞れたときだけ `cargo test --locked --manifest-path Cargo.toml -p <crate>... --all-features`） | `Cargo.toml` が存在する |
 | `deny` | `cargo deny --locked check <deny-checks>` | `Cargo.toml` と `deny.toml` が存在する |
 | `rust-base-ci-complete` | 上記 4 ジョブが全て `success` であることを fail-closed 判定 | 常に実行（`always()`） |
+
+`skip-globs` を指定した PR で変更がすべて skip 対象のときは、`fmt` / `clippy` / `test` / `deny` の
+cargo の step（toolchain のセットアップ・cache を含む）を skip し、ジョブは `success` で終わる（「差分実行」節）。
 
 ジョブ単位の有効/無効入力は設けていない。ジョブを `skipped` にすると
 `rust-base-ci-complete` の fail-closed 判定（`result != success` で失敗）に引っかかるため。
@@ -156,10 +162,109 @@ with:
 | `clippy-timeout-minutes` | - | `30` | `clippy` ジョブの timeout（分） |
 | `test-timeout-minutes` | - | `30` | `test` ジョブの timeout（分） |
 | `deny-timeout-minutes` | - | `20` | `deny` ジョブの timeout（分） |
+| `skip-globs` | - | `''` | 改行区切りの glob（[`changed-paths`](../changed-paths/) の `skip-globs`）。PR の変更がすべて一致したときだけ、`fmt` / `clippy` / `test` / `deny` の cargo の step を skip する（ジョブは `success`）。Rust のビルドとテストが読むパスを入れない。空なら判定しない（「差分実行」節） |
+| `always-run-globs` | - | `''` | 改行区切りの glob（`changed-paths` の `always-run-globs`）。1 件でも一致すれば全体実行。`skip-globs` が空のときは使わない |
+| `affected-mode` | - | `off` | `test` ジョブの範囲の絞り込み（[`rust-affected`](../rust-affected/)）。`off`（判定しない）・`observe`（判定をログに出すだけ）・`on`（範囲を絞れたときだけ `--workspace` を `-p` の並びに置き換える）。完全一致だけを受け付け、それ以外は `test` ジョブを失敗させる。`skip-globs` が空なら `off` として扱う。YAML では `'on'` のように引用符で囲む |
 
 コマンドの自由記述入力（`fmt-args` / `clippy-args` 等）は意図的に設けていない。移行元
 2 リポジトリでコマンドに差分が無く、`run:` 内での非クォート展開（単語分割）という
 シェル注入面だけが増えるため。
+
+`rust-affected` の `extra-edges` / `sibling-roots` に当たる入力（`affected-extra-edges` /
+`affected-sibling-roots`）は設けていない。`rust-affected` 側でこの 2 つの入力の意味を保留にしており
+（#314、`rust-affected/README.md` の「全体実行になる条件」）、使う repo が出るまで作らないため。
+
+## 差分実行（`skip-globs` / `affected-mode`）
+
+既定（`skip-globs: ''`・`affected-mode: off`）では `changed-paths` も `rust-affected` も動かず、
+実行するコマンドと各 step の実行条件は従来と同じ（checkout の `fetch-depth` も既定と同じ 1）。
+
+### skip（`skip-globs` / `always-run-globs`）
+
+`skip-globs` を指定すると、`fmt` / `clippy` / `test` / `deny` の各ジョブが checkout の直後に
+`changed-paths` で判定し、`run` が `false` のとき（PR の変更がすべて `skip-globs` に一致）だけ、判定より後の
+step（toolchain のセットアップ・cache・cargo）を skip して、固定の文言の `::notice::` を出す。
+
+- **ジョブは skip しない**。各ジョブが `success` で終わるので、必須 check の context は報告され、
+  `rust-base-ci-complete` の判定も変わらない。判定用のジョブを分けて `needs` で受ける形にしないのは、
+  判定のジョブが失敗・skip したときに後続のジョブが `skipped` になり、必須 check では `skipped` が
+  成功扱いになる（fail-open）ため。判定はジョブごとの step で行い、`changed-paths` の step が失敗したら
+  そのジョブも失敗する（fail-closed）
+- **判定できないときは全体実行**（`changed-paths` の仕様）。push・`merge_group`・schedule など PR 以外の
+  イベントは常に全体実行なので、main への push では全検査が動く。`skip-globs` を指定した PR の run だけ
+  checkout を `fetch-depth: 2` にする（`changed-paths` がテストマージコミットの親を読むため）。
+  `persist-credentials: false` は変えない
+- `Cargo.toml` / `deny.toml` の有無の判定（不在なら success のまま skip）は従来どおり残る
+- 費用: `changed-paths` は git だけで動き API は呼ばないが、4 ジョブがそれぞれ depth 2 の checkout と、
+  追跡しているファイルすべての作業ツリーとの照合（大きな repo では数秒）を行う
+
+呼び出し側の条件（`changed-paths/README.md` と `rust-affected/README.md` の要約。詳細は各 README）:
+
+- **`skip-globs` に Rust のビルドとテストが読むパスを入れない**: どの階層の `*.rs`（`build.rs` を含む）・
+  `Cargo.toml`・`Cargo.lock`・`.cargo/**`・`rust-toolchain`・`rust-toolchain.toml`、テストやビルドが読む
+  ファイル（fixture・`include_str!` で読むもの）、`deny.toml`、`rustfmt.toml`・`clippy.toml` など。
+  変更がすべて一致すると全ジョブが skip され、`rust-affected` の検査も働かない
+- **必須 check にするなら base への追従を必須にする**（ruleset の strict か merge queue。merge queue なら
+  `on` に `merge_group:` を足す）。必須にするブランチは 1 本にし、`on.pull_request.branches` も同じ 1 本に
+  絞る（`changed-paths/README.md` のセットアップ 3 と注意事項の「PR の向き先」）
+- **`deny` も skip する**: skip 対象のパスだけの PR では `cargo deny check`（advisories を含む）も動かない。
+  `Cargo.lock` は skip 対象に入れない前提なので依存は変わらないが、advisory DB の更新で新たに見つかる
+  advisory はその PR では検出せず、main の全体実行で見つける
+- 判定は「うっかり全体を skip する事故を防ぐ」もので、PR の作成者は workflow や glob を書き換えられる
+  （`changed-paths/README.md` の「信頼境界」）
+
+### 範囲の絞り込み（`affected-mode`）
+
+`test` ジョブだけに効く。`observe` / `on` のとき、`rust-toolchain-setup` の後・cache の restore と
+`cargo test` より前に `rust-affected` を `manifest-path: Cargo.toml`・`feature-args: --all-features` で
+呼ぶ（`cargo test` と同じ manifest と feature の引数。呼び出し側の契約）。
+
+| `affected-mode` | 実行するコマンド |
+|---|---|
+| `off`（既定） | `rust-affected` を動かさず、`cargo test --workspace --all-features` |
+| `observe` | 判定をログ（`rust-affected: reason=... observed-scope=[...]`）に出すだけで、`cargo test --workspace --all-features` |
+| `on` | 範囲を絞れたとき（`cargo-scope` が空でない）だけ `cargo test --locked --manifest-path Cargo.toml -p a -p b --all-features`。判定できないとき（`cargo-scope` が空）は `cargo test --workspace --all-features` |
+| それ以外 | `test` ジョブを失敗させる（`On`・前後の空白・空を含む） |
+
+- 全体実行の step のコマンドは変えず、範囲を絞れたときだけ別の step が代わりに動く（2 つの step の
+  実行条件は `cargo-scope` の空・非空で排他）
+- 範囲を絞った step は、`--workspace` を `cargo-scope` に置き換えたうえで、`rust-affected` の前提に合わせて
+  `--locked` と、判定と同じ `--manifest-path Cargo.toml` を付ける。全体実行のコマンドには `--locked` が無いので、
+  `Cargo.lock` が古い repo では、範囲を絞った run だけが失敗する（`Cargo.lock` を更新して直す）
+- 置き換えてよい形（パッケージの選択が `--workspace` だけで、`--exclude`・`-p`・`--all`・名前付きの target を
+  使わない）であることは、本 workflow の `cargo test` のコマンドで満たしている
+- 不正な値を全体実行にせず失敗させるのは、`deny-checks` と同じく入力の誤りを明示エラーにするため
+  （`affected-mode: On` の誤りが黙って全体実行のまま残らないように）。ただし式の比較は大文字小文字を
+  区別しないので、`OFF` のように大文字小文字だけが違う `off` は `off` として扱われる
+- `skip-globs` が空なら `off` として扱う（`changed-paths` が動かず変更の一覧が無いので、判定しても
+  常に全体実行になる）。このとき `::notice::` を出す
+- `rust-affected` の判定は、PR 以外のイベント・jq が無い runner・Windows・既定の toolchain（`rustup default`）が
+  無い runner などでは常に全体実行になる（`rust-affected/README.md` の前提条件）
+- **main の全体実行が前提**: 範囲の外での回帰（範囲の外の依存の feature の差・依存グラフに現れない入力など）は
+  main の push の全体実行で見つける（マージの後）。main の全体実行が無い repo では `on` にしない。
+  `observe` で `observed-scope` の妥当さを確かめてから `on` にする（`rust-affected/README.md` のセットアップ 2・3）
+- `cache: true` と併用する場合、範囲を絞った run の `target` も保存対象になる。PR から保存しないよう
+  `cache-save: ${{ github.ref == 'refs/heads/main' }}` を渡す（「保存を main に限る」節）
+
+```yaml
+jobs:
+  rust-ci:
+    permissions:
+      contents: read
+    uses: Fandhe-AI/actions/.github/workflows/rust-base-ci.yml@latest
+    with:
+      runner-label: self-hosted
+      # Rust のビルドとテストが読むパスを入れない（repo ごとに git grep で確かめる）
+      skip-globs: |
+        .claude/**
+        .agents/**
+        CLAUDE.md
+        AGENTS.md
+      always-run-globs: |
+        .claude/hooks/**
+      # まず observe で判定を確かめ、妥当なら 'on' にする（引用符で囲む）
+      affected-mode: 'observe'
+```
 
 ## cache の構成
 
@@ -318,6 +423,24 @@ gh api repos/actions/cache/git/ref/tags/v6.1.0 --jq '.object'
 # .object.type が "tag"（annotated tag）の場合はもう 1 段 dereference する
 gh api repos/actions/cache/git/tags/<tag-object-sha> --jq '.object.sha'
 ```
+
+## テスト
+
+`skip-globs` / `affected-mode` の部分は `rust-base-ci/tests/test.sh` で検査する。式（`if:` と `${{ }}`）は手元で
+評価できないので、新しい step の実行条件が既定の input で必ず偽になる形か、既存の step に足した条件が既定で
+必ず真になる形（skip された step の output は空）かを構造で確かめ、新しい step の `run` は取り出して偽の `cargo` で
+実行する。`rust-base-ci/` か本 workflow を変更した PR と main への push では、`.github/workflows/rust-base-ci-test.yml` が
+ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する（必須チェックにはしない）。手元では次のように実行する。
+3 つ目の引数に変更前の workflow を渡すと、新しい step と足した条件・`fetch-depth` を外した残りが変更前と
+1 字も違わないこと（既定の input で実行する内容が同じこと）も確かめる。
+
+```bash
+bash rust-base-ci/tests/test.sh "$(command -v bash)" .github/workflows/rust-base-ci.yml
+git show <変更前の commit>:.github/workflows/rust-base-ci.yml > /tmp/rust-base-ci.base.yml
+bash rust-base-ci/tests/test.sh "$(command -v bash)" .github/workflows/rust-base-ci.yml /tmp/rust-base-ci.base.yml
+```
+
+step が実際に skip されてジョブが `success` で終わることは、GitHub の上で呼び出し側から動かして確かめる。
 
 ## 注意事項
 
