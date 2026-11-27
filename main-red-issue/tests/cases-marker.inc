@@ -34,10 +34,11 @@ for s in "${shapes[@]}"; do
   check "単体取得: $name の目印は管理対象にしない" 0 nothing-to-close; no_write
   new completed failure; labeled; issue 1 "$set_body"; jq "map(.body = \"$M\\n$K_U\\nx\")" "$STUB/issues.json" > "$STUB/list.json" || exit 2
   check "単体取得（赤）: $name の目印は管理対象にしない" 0 opened; eq "書き込み" "$(writes)" issue-create
-  # 作成者の一覧: 起票を断られた後に探すとき、この起動の目印があっても、自分の起票とみなさない（close しない）
+  # 作成者の一覧: 起票を断られた後に探すとき、この起動の目印があっても、自分の起票とみなさない（close しない。断られた起票は
+  # 起票し直さないので、見つからないまま失敗する）
   new completed failure; labeled; issue 1 "| .labels = [] $set_body"; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-  check "作成者の一覧: $name の目印を自分の起票とみなさない" 0 opened; eq "起票し直す" "$(op_count issue-create)" 2
-  eq "触らない" "$(open_numbers)" "1 2"
+  check "作成者の一覧: $name の目印を自分の起票とみなさない" 1 ""; one_create; eq "見つけない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 0
+  eq "触らない" "$(open_numbers)" "1"
 done
 
 # --- 起動の目印（run の ID と試行）が先頭のメタデータに無いか、似た形のもの。管理の目印と種別の目印は先頭にある
@@ -57,8 +58,8 @@ for s in "${by_shapes[@]}"; do
   name=${s%%:*} body=${s#*:}
   # 作成者の一覧: 自分の起票とみなさない
   new completed failure; labeled; issue 1 "| .labels = [] | .body = \"$body\""; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-  check "作成者の一覧: 起動の目印が$name なら自分の起票とみなさない" 0 opened; eq "起票し直す" "$(op_count issue-create)" 2
-  eq "触らない" "$(open_numbers)" "1 2"
+  check "作成者の一覧: 起動の目印が$name なら自分の起票とみなさない" 1 ""; one_create; eq "見つけない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 0
+  eq "触らない" "$(open_numbers)" "1"
 done
 # 単体取得: この起動の起票（ラベルが付かなかったもの）の本文で、起動の目印が先頭のメタデータから外れたら、ラベルの
 # 付かなかった起票とみなさない（close しない）。本文の起動の目印の行を、それぞれの形に置き換える
