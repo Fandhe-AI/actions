@@ -52,8 +52,8 @@ c_get() { fmt_call api repos/o/r/git/ref/tags/latest --jq .object.sha; }
 c_patch() { fmt_call api --method PATCH repos/o/r/git/refs/tags/latest -f "sha=$TIP" -F force=true --jq .object.sha; }
 c_post() { fmt_call api --method POST repos/o/r/git/refs -f ref=refs/tags/latest -f "sha=$TIP" --jq .object.sha; }
 
-# stub_script <ticks のファイル> <本体>: stub の先頭（共通）と本体を 1 回の printf で書く（一部だけ書けた stub を
-# 見逃さない）。パスは %q で引用する（空白や ; を含んでも壊れない）。fmt.sh を読み込めないときも印を残して失敗する
+# stub_script <ticks のファイル> <本体>: stub の先頭（共通）と本体を 1 回の printf で書く（一部だけ書けた stub を見逃さない。
+# gh の heredoc の本体は、空の本体で書いた後に cat >> で足す）。パスは %q で引用し、fmt.sh を読めないときも印を残して失敗する
 stub_script() {
   printf '#!/bin/bash\nS=${STUB:?}\nTICKS=%q\nMARK2=%q\n. "$S/fmt.sh" || { : > "$S/rec_fail"; : > "$MARK2"; exit 1; }\n%s\n' \
     "$1" "$ROOT/rec_fail.$n" "$2"
