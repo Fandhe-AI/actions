@@ -1361,10 +1361,10 @@ inside() { # ログの中で、stop-commands の内側に $1 を含む行があ�
 }
 LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
 if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
+case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "変換器の失敗の案内: $LOG" ;; esac
 # NUL で終わる stderr の後でも、終わりの行は行頭にある
 LD_STUB_ERR_NUL='tail-of-nul' LD_STUB_RC=1 command_of full "" false
 if inside 'tail-of-nul'; then ok; else ng "NUL で終わる markdownlint の出力: $LOG"; fi
-case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "変換器の失敗の案内: $LOG" ;; esac
 LD_STUB_JSON="$TRACE" guard markdownlint "終了コード 1 で JSON でないファイル" 1 fail 1
 LD_STUB_JSON="$MD_ERR" guard markdownlint "終了コード 1 で配列でない JSON" 1 fail 1
 for bad in '"fileName":"a.md",' '"fileName":"",' '"lineNumber":1,' '"lineNumber":0,' '"lineNumber":"1",' \
@@ -1571,8 +1571,8 @@ case "$(cat "$ROOT/real.$n.false/markdownlint.err" 2> /dev/null)" in
   *SyntaxError*) ok ;;
   *) [ -z "$PREFIX" ] || ng "値の誤りの設定でスタックトレースが出ない" ;;
 esac
-new_repo; printf 'a: [\n' > bad.yaml; GLOBS=$'--config\nbad.yaml\n**/*.md'
-real_guard "--config の読めない設定と違反（終了コード 1）" fail 1
+# --config の読めない設定（0.49.1 は 4 を 1 で上書きする）は、glob にオプションを渡せなくなったので作れない
+# （- で始まる glob の拒否は上で確かめる）。stderr に出力がある失敗は、偽の markdownlint で確かめる
 new_repo; echo '{"MD041": "warning"}' > .markdownlint.json
 real_guard "error と warning の違反" pass 1 '"path":"docs/a.md"'
 new_repo; printf 'x\n#bad\n' > $'docs/new\nline.md'
