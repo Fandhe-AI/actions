@@ -7,14 +7,17 @@
 # フィクスチャはリポジトリに置かない（置くと、その action.yml や workflow を本物の検証が拾う）。
 # 一覧の照合は here-string で渡す（pipefail の下で grep -q が先に終わると、書き手の SIGPIPE で結果が揺れる）
 set -uo pipefail
-SUT=$(cd "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
-HERE=$(cd "$(dirname -- "$0")" && pwd)
-SCRIPTS=$(cd "$HERE/.." && pwd)
+# パスの解決は validate-repo.sh と同じく CDPATH に左右されない形にし、失敗したら準備の段階で止める
+SUT=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd) || exit 2
+SUT=$SUT/$(basename -- "$1")
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
+SCRIPTS=$(CDPATH='' cd -- "$HERE/.." && pwd) || exit 2
 REAL=${2:-}
-[ -z "$REAL" ] || REAL=$(cd "$REAL" && pwd) || exit 2
-ROOT0=$(mktemp -d "${TMPDIR:-/tmp}/cm-test.XXXXXX") || exit 2
+[ -z "$REAL" ] || REAL=$(CDPATH='' cd -- "$REAL" && pwd) || exit 2
+TEMP_BASE=$(CDPATH='' cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd) || exit 2
+ROOT0=$(mktemp -d "${TEMP_BASE%/}/cm-test.XXXXXX") || exit 2
 trap 'rm -rf "$ROOT0"' EXIT
-ROOT=$(cd "$ROOT0" && pwd -P) || exit 2
+ROOT=$(CDPATH='' cd -- "$ROOT0" && pwd -P) || exit 2
 # 写しを置く一時ディレクトリが git の中だと検証器が失敗にするので、外の ROOT に向ける
 mkdir -p "$ROOT/tmp" || exit 2
 export TMPDIR=$ROOT/tmp
