@@ -12,10 +12,24 @@
 | workflow の式・権限など | actionlint（版と SHA-256 を固定。対象の設定は読まず、shellcheck / pyflakes は使わない） |
 | `Fandhe-AI/actions/<path>@latest` の形式と参照先 | `scripts/check-manifests.py`（前後の空白と、パスの英数字・`.`・`_`・`-`・`/` 以外の文字を拒否し、workflow は `workflow_call` の宣言まで確認） |
 | workflow の job が `./` で参照する workflow | 同上。パスの文字・存在・`workflow_call` の宣言を確認する |
+| 再利用 workflow の呼び出しの循環と上限 | 同上。上の 2 つの検査を通った workflow の参照（テンプレートからの `@latest` を含む）を、参照先のリポジトリ相対パスでつないだグラフにする。循環（自己参照を含む）、10 段を超える入れ子、50 種を超える呼び出しを失敗にする（数え方は下記） |
 | symlink を辿らせないこと | 同上。運用ディレクトリの中に閉じる相対リンク（`..` は先頭だけ）だけを許し、それ以外は読む前に失敗にする |
 | commit の中身を検査すること | workflow の取得の step が `.git/info/attributes` で `.gitattributes` の変換（改行、`ident`、`filter`、`working-tree-encoding`）を無効にする |
 | 通常ファイルだけを読むこと | `scripts/check-manifests.py`。manifest は開いた後に種類を確かめ、FIFO やデバイスなら読まずに失敗にする。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない |
 | 大きさ | 同上。1 件 512 KiB、合計 4 MiB、500 件、alias を展開した大きさ（ノード数と文字数の和）1 Mi を超えると失敗にする |
+
+### 呼び出しの数え方
+
+GitHub の上限に合わせる（[Reusing workflow configurations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations) の「Limitations of reusable workflows」と、[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) の「Nesting reusable workflows」）。
+
+- 循環: 「Loops in the workflow tree are not permitted.」。`./` と `Fandhe-AI/actions/.github/workflows/<file>@latest` は、同じファイルを指せば同じ workflow として扱う（`@latest` は検証するマージ結果の内容で評価する）。同じ workflow を複数の job や workflow から呼ぶ形は循環にしない。
+- 段数: 最上位の呼び出し元を 1 段目として、10 段まで（「the top-level caller workflow and up to nine levels of reusable workflows」）。
+- 種類数: 最上位の呼び出し元から辿れる再利用 workflow を、最上位を除いて 1 種ずつ数え、50 種まで（「This limit includes any trees of nested reusable workflows」）。
+- `workflow_call` を宣言する workflow は利用側から呼ばれうるので、利用側の呼び出し元を 1 段、自分を 1 種として足す。
+
+循環があるときは、そのエラーで失敗するので段数と種類数は見ない。
+
+検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する）。フィクスチャは一時ディレクトリに作る。
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
@@ -34,6 +48,8 @@
 - composite 以外の action の `main` / `image` の参照先と、空の `steps`。
 - `.YML` のような大文字の拡張子の workflow と、`Jobs:` と書いた template。
 - 検証後に `main` が進んだときの組み合わせは検証器では見ない。`main-protection` の strict で、最新の `main` とのマージ結果の検証を必須にして防ぐ（初回の有効化の手順 1）。
+- 利用側の中の入れ子（利用側の再利用 workflow から本リポジトリの workflow を呼ぶ形）、第三者の再利用 workflow、テンプレートの job の `./`（利用側の workflow を指す）による段数と種類数。数えるのは本リポジトリの workflow とテンプレートから辿れる範囲だけで、利用側の呼び出し元は 1 段として数える。
+- 本リポジトリの workflow を `@latest` 以外（SHA やほかのタグ）で呼ぶ参照の循環。`@latest` 以外の自己参照は形式も検査しない（上記）。
 - `latest` タグの直接の操作。`move-latest-tag.yml` の動作は変えていない。
 
 ## 既知の誤検知
@@ -45,6 +61,7 @@
 - `@latest` の自己参照のパスの末尾の `/`、`//`、`\`、`.`。runner は受け付けるものがあるが、一覧の表記どおりに書く。
 - 参照される action のディレクトリ名や workflow のファイル名に、英数字・`.`・`_`・`-` 以外の文字（空白、`+`、日本語など）があるもの。名前を変える。
 - alias を多用し、展開した大きさが上限を超えるもの。
+- 利用側から呼ばれない workflow でも、`workflow_call` を宣言していれば利用側の呼び出し元を 1 段・自分を 1 種として数えるので、上限の 1 つ手前で止まることがある。
 
 ## 初回の有効化
 

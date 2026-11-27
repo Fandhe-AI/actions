@@ -7,6 +7,7 @@
 2. workflow の式・権限など: actionlint（対象の設定を読まない。shellcheck / pyflakes は使わない）
 3. `Fandhe-AI/actions/<path>@latest` の形式、参照先の存在と workflow_call の宣言
 4. workflow の job が `./` で参照する workflow の存在と workflow_call の宣言
+5. 3 と 4 の workflow の参照の循環（自己参照を含む）と、GitHub の段数・種類数の上限
 
 symlink は運用ディレクトリの中に閉じる相対リンクだけを許し、それ以外は読む前に失敗にする。
 対象のファイルは read_regular だけが読む。外部ツールには読み取った内容の写しだけを渡し、対象を開かせない。
@@ -53,6 +54,10 @@ MAX_FILES = 500
 MAX_EXPANDED = 2 * MAX_FILE_BYTES
 MAX_PRINTED_ERRORS = 200
 MAX_ERROR_CHARS = 2000
+# GitHub の再利用 workflow の上限（docs.github.com の reusing workflows の limitations）。段数は最上位の
+# 呼び出し元を含み、種類数は最上位の呼び出し元を含まない
+MAX_WORKFLOW_LEVELS = 10
+MAX_UNIQUE_WORKFLOWS = 50
 # actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
 # actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml と
@@ -252,18 +257,23 @@ def is_self_ref(use):
 
 
 def check_workflow_target(rel, use, target, docs, workflows):
+    """参照先を検査し、呼び出しのグラフの辺にしてよい（検査を通った）かを返す。"""
     if target is not None and not PATH_RE.fullmatch(target):
         err(rel, f"参照のパスに使えない文字がある: {use!r}")
     elif target not in workflows:
         err(rel, f"参照先が無い: {use}")
     elif not declares_workflow_call(docs[target]):
         err(rel, f"参照先が workflow_call を宣言していない: {use}")
+    else:
+        return True
+    return False
 
 
-def check_refs(docs, actions, workflows):
+def check_refs(docs, actions, workflows, calls):
     """参照先を、列挙済みのリポジトリ相対パスとの完全一致だけで判定する（ファイルシステムで解決しない）。
 
     絶対パス、`..`・`.`・`//` を含む表記、末尾の `/` は一覧に無いので失敗になる。
+    検査を通った workflow の参照は、参照元から参照先のリポジトリ相対パスへの辺として calls に足す。
     """
     count = 0
     seen = set()
@@ -275,7 +285,8 @@ def check_refs(docs, actions, workflows):
             # job の `./` は同じ commit の workflow を指す。step の `./` は実行時の checkout、テンプレートの
             # `./` は利用側を指すので、どちらも見ない
             if kind == "workflow" and use.startswith("./") and rel in workflows:
-                check_workflow_target(rel, use, use[2:], docs, workflows)
+                if check_workflow_target(rel, use, use[2:], docs, workflows):
+                    calls.setdefault(rel, set()).add(use[2:])
                 continue
             if not is_self_ref(use):
                 continue
@@ -284,12 +295,77 @@ def check_refs(docs, actions, workflows):
             if not match:
                 err(rel, f"参照の形式が不正（余分な @ や、パスに使えない文字）: {use!r}")
             elif kind == "workflow":
-                check_workflow_target(rel, use, match.group("path"), docs, workflows)
+                if check_workflow_target(rel, use, match.group("path"), docs, workflows):
+                    calls.setdefault(rel, set()).add(match.group("path"))
             else:
                 prefix = "" if match.group("path") is None else match.group("path") + "/"
                 if not any(prefix + name in actions for name in MANIFEST_NAMES):
                     err(rel, f"参照先が無い: {use}")
     return count
+
+
+def walk_calls(nodes, calls):
+    """呼び出しのグラフを深さ優先に辿り、循環と、呼び出し先が先に来る頂点の順を返す。
+
+    循環は頂点の列（先頭と末尾が同じ）で、見つけた順に返す。再帰の深さに左右されないよう、明示した
+    スタックで辿る。辿っている途中（灰）の頂点への辺が循環で、辿り終えた（黒）頂点への辺は合流（同じ
+    workflow を複数から呼ぶ形）なので循環にしない。
+    """
+    state = {}  # 無し = 未訪問、False = 辿っている途中、True = 辿り終えた
+    cycles, order = [], []
+    for start in sorted(nodes):
+        if start in state:
+            continue
+        state[start] = False
+        path = [start]
+        stack = [iter(sorted(calls.get(start, ())))]
+        while stack:
+            node = next(stack[-1], None)
+            if node is None:
+                done = path.pop()
+                state[done] = True
+                order.append(done)
+                stack.pop()
+            elif node not in state:
+                state[node] = False
+                path.append(node)
+                stack.append(iter(sorted(calls.get(node, ()))))
+            elif state[node] is False:
+                cycles.append(path[path.index(node):] + [node])
+    return cycles, order
+
+
+def check_calls(docs, nodes, calls):
+    """再利用 workflow の呼び出しの循環と、GitHub の上限（段数・種類数）を検査する。
+
+    段数は最上位の呼び出し元を 1 段目として数える。workflow_call を宣言する workflow は利用側から
+    呼ばれうるので、利用側の呼び出し元を 1 段・自分を種類数の 1 種として足す（利用側の中の入れ子は見えない）。
+    """
+    edges = sum(len(targets) for targets in calls.values())
+    cycles, order = walk_calls(nodes, calls)
+    for cycle in cycles:
+        err(cycle[0], f"再利用 workflow の呼び出しが循環している: {' → '.join(cycle)}")
+    if cycles:  # 循環があると段数が決まらない。循環のエラーで失敗しているので、上限は見ない
+        return edges, None
+    # 呼び出し先から先に決める。chain は最も長い呼び出しの列、reach は呼び出しうる workflow。
+    # 呼び出し先が未計算なら（循環を見落としていれば）KeyError で止まり、検証の失敗になる
+    chain, reach = {}, {}
+    for node in order:
+        targets = sorted(calls.get(node, ()))
+        chain[node] = [node] + max((chain[t] for t in targets), key=len, default=[])
+        reach[node] = set(targets).union(*(reach[t] for t in targets))
+    deepest = 0
+    for rel in sorted(chain):
+        external = declares_workflow_call(docs[rel])
+        levels = len(chain[rel]) + external
+        deepest = max(deepest, levels)
+        shown = ' → '.join((["（利用側）"] if external else []) + chain[rel])
+        if levels > MAX_WORKFLOW_LEVELS:
+            err(rel, f"再利用 workflow の呼び出しが {levels} 段になる（上限 {MAX_WORKFLOW_LEVELS} 段）: {shown}")
+        unique = len(reach[rel] | ({rel} if external else set()))
+        if unique > MAX_UNIQUE_WORKFLOWS:
+            err(rel, f"呼び出す再利用 workflow が {unique} 種になる（上限 {MAX_UNIQUE_WORKFLOWS} 種）")
+    return edges, deepest
 
 
 def run_tool(argv, cwd):
@@ -369,7 +445,10 @@ def validate(root, actionlint, snapshot):
             ):
                 err("actionlint", "workflow の検査に失敗した")
 
-    print(f"@latest 参照: {check_refs(docs, set(actions), set(workflows))} 種", flush=True)
+    calls = {}
+    print(f"@latest 参照: {check_refs(docs, set(actions), set(workflows), calls)} 種", flush=True)
+    edges, deepest = check_calls(docs, workflows + templates, calls)
+    print(f"workflow の呼び出し: {edges} 本 / 最大 {'-' if deepest is None else deepest} 段", flush=True)
 
 
 def main():

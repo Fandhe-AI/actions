@@ -1,0 +1,46 @@
+name: validate-manifests test
+
+# manifest の検証器（scripts/check-manifests.py）の再利用 workflow の呼び出しの検査（循環・段数・種類数）を、
+# 一時ディレクトリに作った checkout で検査する回帰テスト（scripts/tests/test.sh）。本リポジトリの
+# checkout が通ることも確かめる。検査が効かなくなる回帰は、利用側が起動できない workflow を `latest` へ通すので止める。
+# 依存の lock は Python 3.12 用なので、validate-manifests.yml と同じ ubuntu-24.04 に固定する。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
+# （scripts/ に触れない PR では報告されず、必須にするとマージできなくなる）。
+# 本番の検証は ruleset が固定する validate-manifests.yml で、この workflow はその代わりにならない。
+
+on:
+  pull_request:
+    paths:
+      - scripts/**
+      - .github/workflows/validate-manifests-test.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/**
+      - .github/workflows/validate-manifests-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-manifests-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: validate-manifests test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Run validator tests
+        shell: bash
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          bash scripts/tests/test.sh scripts/check-manifests.py "${WORKSPACE}"
