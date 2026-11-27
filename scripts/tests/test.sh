@@ -7,6 +7,35 @@
 # フィクスチャはリポジトリに置かない（置くと、その action.yml や workflow を本物の検証が拾う）。
 # 一覧の照合は here-string で渡す（pipefail の下で grep -q が先に終わると、書き手の SIGPIPE で結果が揺れる）
 set -uo pipefail
+# 診断は PR 由来のファイル名や YAML を含むので、Actions では workflow command として解釈させない。
+# 検証器（check-manifests.py）と同じく、stderr も stdout へまとめて到着順をずらさず、出力の全体を
+# ランダムなトークンの stop-commands の内側に置き、外側には固定の文言だけを出す。検査対象の検証器は
+# GITHUB_ACTIONS を外して起動し、その出力（LOG）は say だけが出す
+exec 2>&1
+IN_ACTIONS=0
+[ "${GITHUB_ACTIONS:-}" = true ] && IN_ACTIONS=1
+unset GITHUB_ACTIONS
+TOKEN='' ROOT0=''
+finish() {
+  local rc=$?
+  [ -z "$ROOT0" ] || rm -rf "$ROOT0"
+  [ -z "$TOKEN" ] || printf '::%s::\n' "$TOKEN"
+  if [ "$rc" != 0 ]; then
+    if [ "$IN_ACTIONS" = 1 ]; then
+      echo "::error::検証器のテストが失敗した。詳細はこの step のログを確認する"
+    else
+      echo "検証器のテストが失敗した"
+    fi
+  fi
+  exit "$rc"
+}
+trap finish EXIT
+if [ "$IN_ACTIONS" = 1 ]; then
+  TOKEN=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))') || exit 2
+  [[ "$TOKEN" =~ ^[0-9a-f]{32}$ ]] || exit 2
+  printf '::stop-commands::%s\n' "$TOKEN"
+fi
+say() { printf '%s\n' "$@"; }
 # パスの解決は validate-repo.sh と同じく CDPATH に左右されない形にし、失敗したら準備の段階で止める
 SUT=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd) || exit 2
 SUT=$SUT/$(basename -- "$1")
@@ -16,12 +45,10 @@ REAL=${2:-}
 [ -z "$REAL" ] || REAL=$(CDPATH='' cd -- "$REAL" && pwd) || exit 2
 TEMP_BASE=$(CDPATH='' cd -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" && pwd) || exit 2
 ROOT0=$(mktemp -d "${TEMP_BASE%/}/cm-test.XXXXXX") || exit 2
-trap 'rm -rf "$ROOT0"' EXIT
 ROOT=$(CDPATH='' cd -- "$ROOT0" && pwd -P) || exit 2
 # 写しを置く一時ディレクトリが git の中だと検証器が失敗にするので、外の ROOT に向ける
 mkdir -p "$ROOT/tmp" || exit 2
 export TMPDIR=$ROOT/tmp
-unset GITHUB_ACTIONS
 
 # 準備の失敗は検査の失敗と区別できないので、その場でテスト全体を止める
 ACTIONLINT=$(bash "$SCRIPTS/ensure-actionlint.sh" "$ROOT") || exit 2
@@ -69,7 +96,7 @@ report() { # name ok
     pass=$((pass + 1))
   else
     fail=$((fail + 1))
-    printf 'FAIL %s: rc=%s\n%s\n' "$1" "$RC" "$LOG"
+    say "FAIL $1: rc=$RC" "$LOG"
   fi
 }
 
@@ -186,6 +213,35 @@ for i in $(seq 1 25); do reusable "l$i.yml" ./$W/shared.yml ./$W/m"$i".yml; reus
 reusable shared.yml; toplevel h.yml "${uses[@]}"
 expect_error "入れ子の先も 1 種ずつ数える" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
 
+# --- 循環が出力の上限より多い
+# h と l1〜l210 が互いを呼ぶ。診断は err() の上限の 200 件と、打ち切りの 1 行だけになる
+new_repo; uses=()
+for i in $(seq 1 210); do reusable "l$i.yml" ./$W/h.yml; uses+=("./$W/l$i.yml"); done
+reusable h.yml "${uses[@]}"
+run_sut "$F"
+ok=1
+[ "$RC" = 1 ] || ok=0
+[ "$(grep -c "^error: .*: $CYCLE: " <<< "$LOG")" = 200 ] || ok=0
+[ "$(grep -cx 'error: 以降の診断は省略する' <<< "$LOG")" = 1 ] || ok=0
+report "循環の診断は上限で打ち切る" "$ok"
+# 診断に使う経路は、打ち切りの件数を 1 件超える分だけ持ち、循環の数は全件を数える
+LOG=$("$ROOT/venv/bin/python" -I - "$SUT" 2>&1 << 'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("check_manifests", sys.argv[1])
+cm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cm)
+calls = {"h": {f"l{i}" for i in range(1000)}}
+calls.update({f"l{i}": {"h"} for i in range(1000)})
+found, cycles, order = cm.walk_calls(set(calls), calls)
+print(found, len(cycles), cm.MAX_PRINTED_ERRORS + 1, len(order))
+PY
+)
+RC=$?
+[ "$RC" = 0 ] && [ "$LOG" = "1000 201 201 1001" ] && ok=1 || ok=0
+report "循環の経路は上限の件数だけ持つ" "$ok"
+
 # --- 本物の checkout
 if [ -n "$REAL" ]; then
   run_sut "$REAL"
@@ -195,5 +251,5 @@ if [ -n "$REAL" ]; then
   report "本物の checkout" "$ok"
 fi
 
-printf 'pass=%s fail=%s\n' "$pass" "$fail"
+say "pass=$pass fail=$fail"
 [ "$fail" = 0 ]

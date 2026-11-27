@@ -304,35 +304,40 @@ def check_refs(docs, actions, workflows, calls):
     return count
 
 
-def walk_calls(nodes, calls):
-    """呼び出しのグラフを深さ優先に辿り、循環と、呼び出し先が先に来る頂点の順を返す。
+def walk_calls(nodes, calls, keep=MAX_PRINTED_ERRORS + 1):
+    """呼び出しのグラフを深さ優先に辿り、循環の数と、診断に使う循環と、呼び出し先が先に来る頂点の順を返す。
 
-    循環は頂点の列（先頭と末尾が同じ）で、見つけた順に返す。再帰の深さに左右されないよう、明示した
+    循環は頂点の列（先頭と末尾が同じ）で、見つけた順に keep 件だけ持つ（err() が出力を打ち切る件数を
+    1 件超えれば、打ち切りの表示まで同じになる）。数は全件を数える。再帰の深さに左右されないよう、明示した
     スタックで辿る。辿っている途中（灰）の頂点への辺が循環で、辿り終えた（黒）頂点への辺は合流（同じ
     workflow を複数から呼ぶ形）なので循環にしない。
     """
-    state = {}  # 無し = 未訪問、False = 辿っている途中、True = 辿り終えた
-    cycles, order = [], []
+    done = set()
+    on_path = {}  # 辿っている途中の頂点と、path の中の位置
+    found, cycles, order = 0, [], []
     for start in sorted(nodes):
-        if start in state:
+        if start in done:
             continue
-        state[start] = False
+        on_path[start] = 0
         path = [start]
         stack = [iter(sorted(calls.get(start, ())))]
         while stack:
             node = next(stack[-1], None)
             if node is None:
-                done = path.pop()
-                state[done] = True
-                order.append(done)
+                finished = path.pop()
+                del on_path[finished]
+                done.add(finished)
+                order.append(finished)
                 stack.pop()
-            elif node not in state:
-                state[node] = False
+            elif node in on_path:
+                found += 1
+                if len(cycles) < keep:
+                    cycles.append(path[on_path[node]:] + [node])
+            elif node not in done:
+                on_path[node] = len(path)
                 path.append(node)
                 stack.append(iter(sorted(calls.get(node, ()))))
-            elif state[node] is False:
-                cycles.append(path[path.index(node):] + [node])
-    return cycles, order
+    return found, cycles, order
 
 
 def check_calls(docs, nodes, calls):
@@ -342,10 +347,13 @@ def check_calls(docs, nodes, calls):
     呼ばれうるので、利用側の呼び出し元を 1 段・自分を種類数の 1 種として足す（利用側の中の入れ子は見えない）。
     """
     edges = sum(len(targets) for targets in calls.values())
-    cycles, order = walk_calls(nodes, calls)
+    found, cycles, order = walk_calls(nodes, calls)
+    # 失敗は最初の循環で決まる。診断は持っている分だけ出し、出力の打ち切りは err() の表示に任せる
     for cycle in cycles:
         err(cycle[0], f"再利用 workflow の呼び出しが循環している: {' → '.join(cycle)}")
-    if cycles:  # 循環があると段数が決まらない。循環のエラーで失敗しているので、上限は見ない
+    if found:  # 循環があると段数が決まらない。循環のエラーで失敗しているので、上限は見ない
+        if not cycles:  # 経路を 1 件も持たなくても、循環を見つけたことで失敗にする
+            err(".", "再利用 workflow の呼び出しが循環している")
         return edges, None
     # 呼び出し先から先に決める。chain は最も長い呼び出しの列、reach は呼び出しうる workflow。
     # 呼び出し先が未計算なら（循環を見落としていれば）KeyError で止まり、検証の失敗になる
