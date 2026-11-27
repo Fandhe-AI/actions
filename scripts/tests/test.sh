@@ -220,7 +220,8 @@ nest() {
   done
   # 0 件のとき何も作らないよう、seq は使わない（BSD の seq 1 0 は 1 と 0 を出す）
   for ((i = 1; i <= tails; i++)); do reusable "t$i.yml"; below+=("./$W/t$i.yml"); done
-  reusable shared.yml "${below[@]}"; toplevel h.yml "${uses[@]}"
+  # bash 3.2 の set -u は空の配列の展開を未定義とみなすので、空のときは何も展開しない
+  reusable shared.yml ${below[@]+"${below[@]}"}; toplevel h.yml "${uses[@]}"
 }
 # 共有先とその下を経路ごとに重ねて数えると、ちょうど 50 種のこの形が上限を超える
 nest 24 1
@@ -242,7 +243,8 @@ ok=1
 [ "$(grep -cx 'error: 以降の診断は省略する' <<< "$LOG")" = 1 ] || ok=0
 report "循環の診断は上限で打ち切る" "$ok"
 # 診断に使う経路は、打ち切りの件数を 1 件超える分だけ持ち、循環の数は全件を数える
-LOG=$("$ROOT/venv/bin/python" -I - "$SUT" 2>&1 << 'PY'
+# -B: 検証器の import で、検査する checkout に __pycache__ を書かない
+LOG=$("$ROOT/venv/bin/python" -I -B - "$SUT" 2>&1 << 'PY'
 import importlib.util
 import sys
 
