@@ -23,6 +23,7 @@ jobs:
       skip-globs: |
         verify255/**
         **/*.md
+        .claude/**
       affected-mode: 'on'
   diff-macos:
     uses: ./.github/workflows/rust-base-ci.yml
@@ -31,6 +32,7 @@ jobs:
       skip-globs: |
         verify255/**
         **/*.md
+        .claude/**
       affected-mode: 'on'
   diff-windows:
     uses: ./.github/workflows/rust-base-ci.yml
@@ -39,4 +41,5 @@ jobs:
       skip-globs: |
         verify255/**
         **/*.md
+        .claude/**
       affected-mode: 'on'
