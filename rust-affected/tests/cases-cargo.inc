@@ -91,6 +91,17 @@ lock
 changed b/src/lib.rs; scoped "cargo: exclude した path 依存を経由する逆依存" "-p a -p b -p d -p u" 4/5
 changed ext/src/lib.rs; full "cargo: exclude した path 依存の変更" unmapped-path
 
+# --- repo の中の別の workspace（cargo-fuzz の fuzz/ など）。その中の変更は全体実行にする（sibling-roots は未実装）
+workspace '"a", "z"'
+krate a a; krate z z
+krate fuzz fuzzpkg "$(dep dependencies a ../a)"$'\n[workspace]'
+lock
+changed a/src/lib.rs; scoped "cargo: 別の workspace は member でない" "-p a" 1/2
+changed fuzz/src/lib.rs; full "cargo: 別の workspace の中の変更" unmapped-path
+changed a/src/lib.rs fuzz/src/lib.rs; full "cargo: 別の workspace の中の変更（member の変更と一緒）" unmapped-path
+changed fuzz/Cargo.toml; full "cargo: 別の workspace の Cargo.toml" manifest-changed
+changed fuzz/Cargo.lock; full "cargo: 別の workspace の Cargo.lock" build-config-changed
+
 # --- package の dir の外にある target
 workspace '"a", "b", "c", "z"'
 krate a a $'[[test]]\nname = "t"\npath = "../shared/t.rs"'
