@@ -210,9 +210,24 @@ expect_pass "利用側から 1 + 49 種は通る" "workflow の呼び出し: 49 
 fan reusable 50
 expect_error "利用側から 1 + 50 種は失敗する" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
 # 入れ子の先も数え、同じ workflow は 1 種と数える
-new_repo; uses=()
-for i in $(seq 1 25); do reusable "l$i.yml" ./$W/shared.yml ./$W/m"$i".yml; reusable "m$i.yml" ./$W/shared.yml; uses+=("./$W/l$i.yml"); done
-reusable shared.yml; toplevel h.yml "${uses[@]}"
+# nest <経路の組の数> <共有先の下の数>: 最上位の h が l1〜lN を呼び、各 li は shared と mi を、mi は shared を
+# 呼ぶ（shared へ 2N 本の経路があるダイヤモンド形）。shared は t1〜tK を呼ぶ。重複を除くと 2N + 1 + K 種になる
+nest() {
+  local pairs=$1 tails=$2 i uses=() below=()
+  new_repo
+  for i in $(seq 1 "$pairs"); do
+    reusable "l$i.yml" ./$W/shared.yml "./$W/m$i.yml"; reusable "m$i.yml" ./$W/shared.yml; uses+=("./$W/l$i.yml")
+  done
+  # 0 件のとき何も作らないよう、seq は使わない（BSD の seq 1 0 は 1 と 0 を出す）
+  for ((i = 1; i <= tails; i++)); do reusable "t$i.yml"; below+=("./$W/t$i.yml"); done
+  reusable shared.yml "${below[@]}"; toplevel h.yml "${uses[@]}"
+}
+# 共有先とその下を経路ごとに重ねて数えると、ちょうど 50 種のこの形が上限を超える
+nest 24 1
+expect_pass "共有先を含めて 50 種は通る" "workflow の呼び出し: 97 本 / 最大 5 段"
+nest 24 2
+expect_error "共有先を含めて 51 種は失敗する" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
+nest 25 0
 expect_error "入れ子の先も 1 種ずつ数える" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
 
 # --- 循環が出力の上限より多い

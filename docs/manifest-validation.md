@@ -29,7 +29,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 
 循環があるときは、そのエラーで失敗するので段数と種類数は見ない。
 
-検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する）。フィクスチャは一時ディレクトリに作る。
+検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する。必須チェックではないので、固定先を切り替える前に「検証器の更新」の手順 3 で新しい SHA の版を実行する）。フィクスチャは一時ディレクトリに作る。
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
@@ -98,6 +98,16 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
    ```
 
    `runs:` を消した `action.yml` を置いた checkout と、`action.yml` を FIFO に置き換えた checkout の両方で、待ち続けずに 0 以外で終わることも確かめる。`validate-manifests.yml` の取得の step はこの手順では動かないので、差分があるときは手順 2 で特に確認する。
+
+   循環と上限の超過を拒否することは、新しい SHA の回帰テストで確かめる。回帰テストの workflow（`validate-manifests-test.yml`）は必須チェックではないので、PR で通ったことを根拠にしない。同じ環境で次を実行する（ネットワークが要る。`TMPDIR` を git のリポジトリの外に置く）。
+
+   ```bash
+   bash <新しい SHA の checkout>/scripts/tests/test.sh \
+     <新しい SHA の checkout>/scripts/check-manifests.py <main の checkout>
+   echo "exit=$?"
+   ```
+
+   最後の行が `pass=<件数> fail=0`、終了コードが 0 であることを確かめる。`FAIL` の行が 1 件でもあるか、0 以外で終われば固定先を更新しない。テストも新しい SHA の版なので、循環・段数・種類数のケースを消したり弱めたりしていないことを、手順 2 の `scripts/tests/` の差分で確かめる。
 4. ruleset の今の `sha` を控え、マージ commit へ更新する。
 5. 次の PR で `validate manifests` が通ることを確認する。検証器の不具合で通らなければ、`sha` を控えた値に戻す。
 
