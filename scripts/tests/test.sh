@@ -12,9 +12,9 @@ HERE=$(cd "$(dirname -- "$0")" && pwd)
 SCRIPTS=$(cd "$HERE/.." && pwd)
 REAL=${2:-}
 [ -z "$REAL" ] || REAL=$(cd "$REAL" && pwd) || exit 2
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/cm-test.XXXXXX") || exit 2
-trap 'rm -rf "$ROOT"' EXIT
-ROOT=$(cd "$ROOT" && pwd -P) || exit 2
+ROOT0=$(mktemp -d "${TMPDIR:-/tmp}/cm-test.XXXXXX") || exit 2
+trap 'rm -rf "$ROOT0"' EXIT
+ROOT=$(cd "$ROOT0" && pwd -P) || exit 2
 # 写しを置く一時ディレクトリが git の中だと検証器が失敗にするので、外の ROOT に向ける
 mkdir -p "$ROOT/tmp" || exit 2
 export TMPDIR=$ROOT/tmp
