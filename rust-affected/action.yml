@@ -1,0 +1,59 @@
+name: Rust Affected
+description: PR で変更した crate とその逆依存だけを cargo test の範囲にする（判定できないときは全体実行に倒す）
+
+inputs:
+  code-files:
+    description: 'changed-paths の code-files（1 行 1 パスの一覧ファイル）。空なら全体実行'
+    required: true
+  mode:
+    description: '`observe`（判定を observed-scope に出すだけで cargo-scope は常に空）か `on`（cargo-scope に出す）。それ以外は全体実行'
+    required: false
+    default: 'observe'
+  manifest-path:
+    description: '対象の workspace の Cargo.toml（リポジトリの中）'
+    required: false
+    default: 'Cargo.toml'
+  max-percent:
+    description: '影響を受ける crate がこの割合（%。0〜100 の整数）以上なら全体実行'
+    required: false
+    default: '70'
+  feature-args:
+    description: 'cargo test に渡す feature の引数をそのまま。空か `--all-features` のときだけ範囲を絞る'
+    required: false
+    default: ''
+
+outputs:
+  cargo-scope:
+    description: '`-p a -p b` の形。空なら `--workspace`（mode が on のときだけ値が入る）'
+    value: ${{ steps.affected.outputs.cargo-scope }}
+  observed-scope:
+    description: 'mode によらない判定の scope（空は全体実行）'
+    value: ${{ steps.affected.outputs.observed-scope }}
+  reason:
+    description: '判定の理由（固定の語彙。ファイル名を含まない）'
+    value: ${{ steps.affected.outputs.reason }}
+  affected-count:
+    description: '再テストする crate の数（求める前に全体実行と決めたときは空）'
+    value: ${{ steps.affected.outputs.affected-count }}
+  member-count:
+    description: 'workspace の member の数（同上）'
+    value: ${{ steps.affected.outputs.member-count }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect affected crates
+      id: affected
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        CODE_FILES: ${{ inputs.code-files }}
+        MANIFEST_PATH: ${{ inputs.manifest-path }}
+        MAX_PERCENT: ${{ inputs.max-percent }}
+        FEATURE_ARGS: ${{ inputs.feature-args }}
+        EVENT_NAME: ${{ github.event_name }}
+        EXPECTED_SHA: ${{ github.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/action.sh"

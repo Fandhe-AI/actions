@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # affected.sh を検査する。使い方: test.sh <検査対象の bash> <affected.sh>
 # cases-json.inc・cases-lock.inc・cases-feature.inc は偽の cargo が返す固定の JSON、cases-cargo.inc は実際の cargo workspace を使う（--offline）。
+# cases-action.inc は同じディレクトリの action.sh（action.yml の本体）と README.md・action.yml を検査する。
 # cargo の無い環境では RUST_AFFECTED_TEST_NO_CARGO=1 を明示したときだけ後者を省く（黙って省かない）。
 set -uo pipefail
 SUT_BASH=$(command -v -- "$1") || exit 2
@@ -32,7 +33,7 @@ n=0 pass=0 fail=0 skipped=0 HIST_N=0 SKIP_LOG=""
 # 各検査ファイルで定義した検査の総数（環境によらない値。検査を足したら同じだけ足す）。各検査は、走る（ok か ng）か、
 # 理由をつけて skip で飛ばすかのどちらかで、その合計がこの数と一致しなければテスト全体を失敗にする。読み込みが途中で
 # 止まったときと、検査を理由なしに飛ばしたとき（環境で走らない分岐を skip で数えていないときを含む）に件数が合わなくなる
-TOTAL_JSON=976 TOTAL_LOCK=189 TOTAL_FEATURE=63 TOTAL_CARGO=138
+TOTAL_JSON=976 TOTAL_LOCK=189 TOTAL_FEATURE=63 TOTAL_ACTION=215 TOTAL_CARGO=143
 ok() { pass=$((pass + 1)); }
 ng() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 # 環境で走らない検査を、件数と理由をつけて飛ばす。理由は「飛ばした理由ごとの件数」の集計のキーになる
@@ -171,6 +172,8 @@ load() { # 名前 総数
 load cases-json "$TOTAL_JSON"
 load cases-lock "$TOTAL_LOCK"
 load cases-feature "$TOTAL_FEATURE"
+# action.sh の検査（cases-json.inc の json_repo を使う）
+load cases-action "$TOTAL_ACTION"
 if [ "$NO_CARGO" = 1 ]; then
   SKIP_LOG=""
   skip "$TOTAL_CARGO" "cargo が無い（RUST_AFFECTED_TEST_NO_CARGO=1）" "cargo を使う検査（cases-cargo）"
@@ -178,7 +181,7 @@ if [ "$NO_CARGO" = 1 ]; then
 else
   load cases-cargo "$TOTAL_CARGO"
 fi
-[ "$((pass + fail + skipped))" = "$((TOTAL_JSON + TOTAL_LOCK + TOTAL_FEATURE + TOTAL_CARGO))" ] || {
+[ "$((pass + fail + skipped))" = "$((TOTAL_JSON + TOTAL_LOCK + TOTAL_FEATURE + TOTAL_ACTION + TOTAL_CARGO))" ] || {
   echo "検査の件数が定義と合わない: 全体 $((pass + fail + skipped))" >&2
   exit 2
 }

@@ -39,6 +39,8 @@
 #     skip-globs で除外された変更も、manifest・Cargo.lock・toolchain・cargo と git の設定（build-config-changed など）、
 #     symlink と submodule（special-file）、Rust のソース（*.rs。skipped-source）なら全体実行にする。それ以外の除外された
 #     変更（文書など）はテストが読まないという skip-globs の宣言を信頼する（include_str! で読む README などは対象外）。
+#     ただしこれは呼ばれたときだけ働く。変更がすべて skip-globs に一致すると changed-paths が run=false を返し、
+#     この script は呼ばれない。skip-globs に Rust のビルドとテストが読むパスを入れないのは呼び出し側の契約（README）。
 #     submodule の中の symlink と、追跡していない symlink（target と manifest のパスの途中を除く）は見ない。
 #     member（workspace のルートの package を含む。target の外も含む）の中の symlink と submodule は、その member を
 #     再テストする（通常ファイルを指す symlink は、そのファイルが変わったときだけ。ディレクトリを指すもの・指す先の
@@ -80,12 +82,12 @@
 #     有効にする構成では、(1) その feature の下でだけ落ちる別の member のテストが、その member だけの変更では通り、
 #     (2) その feature に頼って feature を宣言していない member は、--workspace ではビルドできても -p ではできない。
 #     外部の crate の feature は --no-deps では求められず、member だけ揃えても保証にならないので対象にしない。PR は範囲を
-#     絞り main は常に全体実行する運用（main の全体実行が拾う）と、各 member が `-p` 単独でビルドできることを前提にする。
-#     main の全体実行が無い repo では使わない。cargo の resolver.feature-unification = "workspace" は揃える手段だが、
-#     安定版（1.100）では無視される
+#     絞り main は常に全体実行する運用（main の全体実行が見つける。push の後なので、見つかるのはマージの後）と、
+#     各 member が `-p` 単独でビルドできることを前提にする。main の全体実行が無い repo では使わない。cargo の
+#     resolver.feature-unification = "workspace" は揃える手段だが、安定版（1.100）では無視される
 #   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
 #     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
-#   - 呼び出し側の cargo test の --config による差し替えと、ignore されたファイル（設定を含む）。#254 の契約で禁じる
+#   - 呼び出し側の cargo test の --config による差し替えと、ignore されたファイル（設定を含む）。README の「呼び出し側の契約」で禁じる
 #   - Windows（cargo が返すパスの形が違うので metadata-invalid などになり、常に全体実行）
 set -euo pipefail
 export LC_ALL=C
