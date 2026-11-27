@@ -1104,6 +1104,8 @@ if [ -n "$json" ]; then
   fi
 fi
 [ -z "${LD_STUB_ERR:-}" ] || printf '%s\n' "$LD_STUB_ERR" >&2
+# LD_STUB_ERR_NUL があれば、NUL で終わる stderr を出す（環境変数には NUL を入れられないため）
+[ -z "${LD_STUB_ERR_NUL:-}" ] || printf '%s\0' "$LD_STUB_ERR_NUL" >&2
 exit "${LD_STUB_RC:-1}"
 BIN
 chmod +x "$3/node_modules/.bin/markdownlint"
@@ -1274,6 +1276,8 @@ def run(argv=None):
         print(Format.parsable(Problem(line, column, level, message), path))
     sys.stdout.write(os.environ.get('LD_YL_OUT', ''))
     sys.stderr.write(os.environ.get('LD_YL_ERR', ''))
+    if os.environ.get('LD_YL_ERR_NUL'):  # NUL で終わる stderr（環境変数には NUL を入れられないため）
+        sys.stderr.write(os.environ['LD_YL_ERR_NUL'] + '\0')
     sys.exit(int(os.environ.get('LD_YL_RC', '0')))
 PY
 chmod +x "$ROOT/yl-stub/python"
@@ -1357,6 +1361,9 @@ inside() { # ログの中で、stop-commands の内側に $1 を含む行があ�
 }
 LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
 if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
+# NUL で終わる stderr の後でも、終わりの行は行頭にある
+LD_STUB_ERR_NUL='tail-of-nul' LD_STUB_RC=1 command_of full "" false
+if inside 'tail-of-nul'; then ok; else ng "NUL で終わる markdownlint の出力: $LOG"; fi
 case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "変換器の失敗の案内: $LOG" ;; esac
 LD_STUB_JSON="$TRACE" guard markdownlint "終了コード 1 で JSON でないファイル" 1 fail 1
 LD_STUB_JSON="$MD_ERR" guard markdownlint "終了コード 1 で配列でない JSON" 1 fail 1
@@ -1412,8 +1419,9 @@ LD_STUB_JSON=none LD_STUB_STDOUT=x LD_STUB_ERR='No matching files found' guard m
 LD_STUB_JSON=none LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found.' guard markdownlint "終了コード 0 で違う stderr" 0 fail 1
 LD_STUB_JSON='' LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found' guard markdownlint "ファイルがあって No matching" 0 fail 1
 LD_STUB_JSON=none LD_STUB_STDOUT=help guard markdownlint "終了コード 1 でファイルなしと使い方" 1 fail 1
-# 使い方の表示のオプションは、0 件と見分けられないので glob に指定できない（markdownlint を動かさない）
-for glob in --help -h -dh --help=x 'docs/-h.md' --ignore-path=x.h; do
+# - で始まる値（オプション）は、検査するファイルを 0 件にしうる（0 件の成功と見分けられない）ので glob に指定できない
+# （markdownlint を動かさない）。- で始まるファイル名は ./ を付ければ渡せる
+for glob in --help -h -dh --help=x --ignore-path=x.h -c -i '-x.md' - 'docs/-h.md' './-h.md'; do
   REC=$ROOT/rec RT=$ROOT/run-temp
   rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
   LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'*.md\n'"$glob" \
@@ -1421,10 +1429,10 @@ for glob in --help -h -dh --help=x 'docs/-h.md' --ignore-path=x.h; do
     RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none LC_ALL=$SUT_LC step run 2>&1)
   rc=$?
   case "$glob" in
-    docs/* | --ignore-path=*) expect "glob の ${glob}（使い方の表示ではない）" "$rc:$(grep -c '^markdownlint \[--json' "$REC")" 1:1 ;;
+    docs/* | ./*) expect "glob の ${glob}（オプションではない）" "$rc:$(grep -c '^markdownlint \[--json' "$REC")" 1:1 ;;
     *)
       expect "glob の ${glob}" "$rc:$(grep -c '^markdownlint' "$REC")" 1:0
-      case "$LOG" in *'使い方の表示のオプション'*) ok ;; *) ng "glob の ${glob} のログ: $LOG" ;; esac
+      case "$LOG" in *'- で始まる値（オプション）は指定できません'*) ok ;; *) ng "glob の ${glob} のログ: $LOG" ;; esac
       ;;
   esac
 done
@@ -1476,6 +1484,9 @@ if [ -n "$REAL_PY" ]; then
   # 改行で終わらない stdout・stderr の後でも、終わりの行は行頭にある
   LD_YL_OUT='tail-of-stdout' LD_YL_ERR='tail-of-stderr' LD_YL_RC=1 yl_of false o/r
   if inside 'tail-of-stdout' && inside 'tail-of-stderr'; then ok; else ng "改行で終わらない yamllint の出力: $LOG"; fi
+  # NUL で終わる出力の後でも、終わりの行は行頭にある
+  LD_YL_ERR_NUL='tail-of-nul' LD_YL_RC=1 yl_of false o/r
+  if inside 'tail-of-nul'; then ok; else ng "NUL で終わる yamllint の出力: $LOG"; fi
 else
   skip=$((skip + 1))
 fi

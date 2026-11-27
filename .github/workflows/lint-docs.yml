@@ -790,14 +790,14 @@ jobs:
             echo "::error::markdownlint-globs が空です"
             exit 1
           fi
-          # 使い方の表示（--help・-h を含む短いオプションの並び）は、下で「検査するファイルが 0 件」と見分けられないので扱わない
+          # glob はオプションとして markdownlint に渡さない。使い方の表示（--help・-h）や、後ろの glob を値として
+          # 受け取るオプション（-c・-i など）は、検査するファイルを 0 件にし、下で「検査するファイルが 0 件」の成功と
+          # 見分けられないため。- で始まるファイル名は ./ を付けて書く
           for glob in "${globs[@]}"; do
             case "${glob}" in
-              --help | --help=* | -*h*)
-                if [[ "${glob}" == --help* ]] || [[ "${glob}" =~ ^-[A-Za-z]+$ ]]; then
-                  echo "::error::markdownlint-globs に使い方の表示のオプション（--help・-h）は指定できません"
-                  exit 1
-                fi
+              -*)
+                echo "::error::markdownlint-globs に - で始まる値（オプション）は指定できません。- で始まるファイル名は ./ を付けて書いてください"
+                exit 1
                 ;;
             esac
           done
@@ -986,7 +986,8 @@ jobs:
           # （::<marker>::）が必ず行頭に来るようにする（同じ行に続くと、そこで workflow command が再開されない）
           show() {
             cat -- "$1"
-            if [ -s "$1" ] && [ -n "$(tail -c 1 -- "$1")" ]; then echo; fi
+            # 最後のバイトを 16 進で比べる（$(...) は NUL を捨てるので、文字で比べると NUL で終わるファイルを見逃す）
+            if [ -s "$1" ] && [ "$(tail -c 1 -- "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
           }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- markdownlint diagnostics -----"
@@ -1352,7 +1353,8 @@ jobs:
           # 改行を足す（終わりの行を必ず行頭に置く）
           show() {
             cat -- "$1"
-            if [ -s "$1" ] && [ -n "$(tail -c 1 -- "$1")" ]; then echo; fi
+            # 最後のバイトを 16 進で比べる（$(...) は NUL を捨てるので、文字で比べると NUL で終わるファイルを見逃す）
+            if [ -s "$1" ] && [ "$(tail -c 1 -- "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
           }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- yamllint diagnostics -----"

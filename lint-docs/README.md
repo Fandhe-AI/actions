@@ -159,7 +159,7 @@ jobs:
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
 | `markdownlint-version` | - | `0.49.1` | markdownlint-cli の固定バージョン。**0.28.1 以上**（診断を `--json` で読むため。それより前の版は実行の失敗になる。後述） |
-| `markdownlint-globs` | - | `**/*.md` | 検査対象の glob（**改行区切りで複数指定可**）。除外は `.markdownlintignore` |
+| `markdownlint-globs` | - | `**/*.md` | 検査対象の glob（**改行区切りで複数指定可**）。除外は `.markdownlintignore`。`-` で始まる値（オプション）は指定できない（`-` で始まるファイル名は `./` を付ける。後述） |
 | `changed-only` | - | `false` | `true` にすると、`pull_request` では PR で変更したファイルだけを **markdownlint** で検査する（他の lint には効かない。後述） |
 | `editorconfig-checker-version` | - | `v3.8.0` | editorconfig-checker 本体の release タグ |
 | `yamllint-version` | - | `1.38.0` | yamllint の固定バージョン（`yamllint.cli` に `Format.parsable` と `run` がある版。後述） |
@@ -278,8 +278,10 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   `No matching files found` だけであることを確かめる（0.28.1〜0.50.1 の実物で確かめた）。どちらでもなく
   診断のファイルが無ければ失敗にする。glob・ignore の展開を markdownlint の外で同じに再現するのは、版ごとに実装が
   違って確実でないので行わない。changed-only で対象が 0 件のときも markdownlint を起動して同じく確かめる
-  （`--json`・`--output` を受け付ける版かも同時に確かめられる）。0 件と見分けられないので、`markdownlint-globs` に
-  使い方の表示のオプション（`--help`・`-h` を含む短いオプションの並び）は指定できない
+  （`--json`・`--output` を受け付ける版かも同時に確かめられる）。`markdownlint-globs` に `-` で始まる値（オプション）は
+  指定できない（エラーで止める）。使い方の表示（`--help`・`-h`）や、後ろの glob を値として受け取るオプション
+  （`-c`・`-i` など）は、検査するファイルを 0 件にし、0 件の成功と見分けられないため。`-` で始まるファイル名は
+  `./-x.md` のように `./` を付けて書く。
   JSON の検査と rdjson への変換は、markdownlint ジョブは `node`、yamllint ジョブは `python` で行う（`jq` を前提にしない）。
   yamllint の `python -c` は、検査するリポジトリのファイルを import しないよう、カレントディレクトリを import の先頭から外す。
   editorconfig-checker と commitlint は終了コードをそのままジョブの成否にする（出力から成否を決めないので、同じ取り違えは起きない）
