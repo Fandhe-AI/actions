@@ -695,6 +695,9 @@ jobs:
         with:
           reviewdog_version: ${{ inputs.reviewdog-version }}
 
+      # linter の step にはトークンを渡さない。markdownlint-cli は検査するリポジトリの設定（.markdownlint.cjs・
+      # customRules など）の JavaScript を実行し、そのコードは同じプロセスの環境変数を読めるため。reviewdog には、
+      # この step が成功したときだけ動く次の step から、$RUNNER_TEMP のファイルで診断を渡す
       - name: Run markdownlint
         env:
           MARKDOWNLINT_VERSION: ${{ inputs.markdownlint-version }}
@@ -707,16 +710,23 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
           RD_REPORTER: ${{ inputs.reviewdog-reporter }}
-          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
           RD_LEVEL: ${{ inputs.reviewdog-level }}
           RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
-          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 巨大 PR の git フォールバックで reviewdog が git fetch しない（資格情報が無く失敗する）。
-          # 必要なコミットは checkout の fetch-depth で取得済み
-          REVIEWDOG_SKIP_GIT_FETCH: 'true'
         shell: bash
         run: |
           set -euo pipefail
+
+          # ---- reviewdog の step への受け渡し ----
+          # この step が最後まで成功したときだけ、受け渡しのファイル（report と rdjson の cksum、または fork の
+          # フォールバックの skip）を書く。前の内容が残っていると、この step が途中で失敗しても次の step が古い
+          # 診断を渡しうるので、何かする前に消す
+          rdjson="${RUNNER_TEMP}/markdownlint.rdjson"
+          handoff="${RUNNER_TEMP}/markdownlint.handoff"
+          rm -f -- "${handoff}" "${rdjson}" 2> /dev/null || true
+          if [ -e "${handoff}" ] || [ -L "${handoff}" ] || [ -e "${rdjson}" ] || [ -L "${rdjson}" ]; then
+            echo "::error::reviewdog に渡すファイルを消せません"
+            exit 1
+          fi
 
           # ---- reviewdog 利用可否の判定（lint 実行前に fail-fast） ----
           use_rd=0
@@ -855,7 +865,6 @@ jobs:
           json="${RUNNER_TEMP}/markdownlint.json"
           err="${RUNNER_TEMP}/markdownlint.err"
           stdout="${RUNNER_TEMP}/markdownlint.stdout"
-          rdjson="${RUNNER_TEMP}/markdownlint.rdjson"
           # 前の内容が残っていると、markdownlint が書かなかったときに取り違えるので、無いことを確かめる
           if [ -e "${json}" ] || [ -L "${json}" ]; then
             echo "::error::markdownlint の診断のファイルが既にあります"
@@ -1042,12 +1051,61 @@ jobs:
           if [ "${use_rd}" -eq 0 ]; then
             # reviewdog フォールバック時のみ fail-level を尊重する。
             # reviewdog: false（素の lint モード）では fail-level は無関係なので rc をそのまま返す
+            status="${rc}"
             if [ "${rd_fallback}" -eq 1 ] && [ "${rd_should_fail}" -eq 0 ]; then
-              exit 0
+              status=0
             fi
-            exit "${rc}"
+            # fork のフォールバックで成功するときだけ、reviewdog の step に「報告しない」ことを渡す
+            if [ "${rd_fallback}" -eq 1 ] && [ "${status}" -eq 0 ]; then
+              printf 'skip\n' > "${handoff}"
+            fi
+            exit "${status}"
           fi
 
+          # reviewdog の step に渡す。rdjson の cksum（CRC と大きさ）で、渡した後に欠けたり変わったりしていないことを
+          # 次の step で確かめる
+          sum=$(cksum < "${rdjson}")
+          printf 'report %s\n' "${sum}" > "${handoff}"
+
+      # トークンを持つのはこの step だけ。前の step が成功したときだけ動き（if に状態の関数を書かないので
+      # success() が付く）、受け渡しのファイルが無い・形が違う・rdjson が渡したときと違うときは失敗する
+      - name: Report markdownlint to reviewdog
+        if: inputs.reviewdog
+        env:
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 巨大 PR の git フォールバックで reviewdog が git fetch しない（資格情報が無く失敗する）。
+          # 必要なコミットは checkout の fetch-depth で取得済み
+          REVIEWDOG_SKIP_GIT_FETCH: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rdjson="${RUNNER_TEMP}/markdownlint.rdjson"
+          handoff="${RUNNER_TEMP}/markdownlint.handoff"
+          line=""
+          if [ -f "${handoff}" ] && [ ! -L "${handoff}" ]; then
+            IFS= read -r line < "${handoff}" || line=""
+          fi
+          case "${line}" in
+            # fork のフォールバック（理由は前の step の notice に出した）
+            skip) exit 0 ;;
+            "report "*) ;;
+            *)
+              echo "::error::markdownlint の step から reviewdog に渡す診断を受け取れません"
+              exit 1
+              ;;
+          esac
+          sum=""
+          if [ -f "${rdjson}" ] && [ ! -L "${rdjson}" ]; then
+            sum=$(cksum < "${rdjson}")
+          fi
+          if [ "report ${sum}" != "${line}" ]; then
+            echo "::error::reviewdog に渡す markdownlint の診断が、前の step で書いたものと違います"
+            exit 1
+          fi
           # reviewdog をステップ最後のコマンドにして終了コードを伝播させる
           # （`|| true` で握り潰すと報告失敗がパスに見えてしまう）。rdjson はパスを JSON の文字列で持つので、
           # 名前に改行を含むファイルの診断も 1 件として渡る
@@ -1136,6 +1194,8 @@ jobs:
         with:
           reviewdog_version: ${{ inputs.reviewdog-version }}
 
+      # markdownlint ジョブと同じく、linter の step にはトークンを渡さない（検査するリポジトリのファイルを読む
+      # step に資格情報を見せる必要は無い）。診断は $RUNNER_TEMP のファイルで次の step に渡す
       - name: Run yamllint
         env:
           YAMLLINT_VERSION: ${{ inputs.yamllint-version }}
@@ -1146,16 +1206,20 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
           RD_REPORTER: ${{ inputs.reviewdog-reporter }}
-          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
           RD_LEVEL: ${{ inputs.reviewdog-level }}
           RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
-          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 巨大 PR の git フォールバックで reviewdog が git fetch しない（資格情報が無く失敗する）。
-          # 必要なコミットは checkout の fetch-depth で取得済み
-          REVIEWDOG_SKIP_GIT_FETCH: 'true'
         shell: bash
         run: |
           set -euo pipefail
+
+          # ---- reviewdog の step への受け渡し（markdownlint ジョブと同じ） ----
+          rdjson="${RUNNER_TEMP}/yamllint.rdjson"
+          handoff="${RUNNER_TEMP}/yamllint.handoff"
+          rm -f -- "${handoff}" "${rdjson}" 2> /dev/null || true
+          if [ -e "${handoff}" ] || [ -L "${handoff}" ] || [ -e "${rdjson}" ] || [ -L "${rdjson}" ]; then
+            echo "::error::reviewdog に渡すファイルを消せません"
+            exit 1
+          fi
 
           # ---- reviewdog 利用可否の判定（lint 実行前に fail-fast） ----
           use_rd=0
@@ -1270,7 +1334,6 @@ jobs:
           PY
           out="${RUNNER_TEMP}/yamllint.out"
           err="${RUNNER_TEMP}/yamllint.err"
-          rdjson="${RUNNER_TEMP}/yamllint.rdjson"
           set +e
           # Python の警告は stderr に出て実行の失敗とみなされるので出さない
           PYTHONWARNINGS=ignore python -c "${driver}" -f parsable "${config_args[@]+"${config_args[@]}"}" "${targets[@]}" \
@@ -1397,12 +1460,56 @@ jobs:
 
           if [ "${use_rd}" -eq 0 ]; then
             # reviewdog フォールバック時のみ fail-level を尊重する
+            status="${rc}"
             if [ "${rd_fallback}" -eq 1 ] && [ "${rd_should_fail}" -eq 0 ]; then
-              exit 0
+              status=0
             fi
-            exit "${rc}"
+            if [ "${rd_fallback}" -eq 1 ] && [ "${status}" -eq 0 ]; then
+              printf 'skip\n' > "${handoff}"
+            fi
+            exit "${status}"
           fi
 
+          sum=$(cksum < "${rdjson}")
+          printf 'report %s\n' "${sum}" > "${handoff}"
+
+      # markdownlint ジョブと同じく、トークンを持つのはこの step だけ（前の step が成功したときだけ動く）
+      - name: Report yamllint to reviewdog
+        if: inputs.reviewdog
+        env:
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 巨大 PR の git フォールバックで reviewdog が git fetch しない（資格情報が無く失敗する）。
+          # 必要なコミットは checkout の fetch-depth で取得済み
+          REVIEWDOG_SKIP_GIT_FETCH: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rdjson="${RUNNER_TEMP}/yamllint.rdjson"
+          handoff="${RUNNER_TEMP}/yamllint.handoff"
+          line=""
+          if [ -f "${handoff}" ] && [ ! -L "${handoff}" ]; then
+            IFS= read -r line < "${handoff}" || line=""
+          fi
+          case "${line}" in
+            skip) exit 0 ;;
+            "report "*) ;;
+            *)
+              echo "::error::yamllint の step から reviewdog に渡す診断を受け取れません"
+              exit 1
+              ;;
+          esac
+          sum=""
+          if [ -f "${rdjson}" ] && [ ! -L "${rdjson}" ]; then
+            sum=$(cksum < "${rdjson}")
+          fi
+          if [ "report ${sum}" != "${line}" ]; then
+            echo "::error::reviewdog に渡す yamllint の診断が、前の step で書いたものと違います"
+            exit 1
+          fi
           reviewdog \
             -f=rdjson \
             -name='yamllint' \

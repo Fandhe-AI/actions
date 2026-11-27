@@ -193,6 +193,9 @@ echo "${sha}"
 `changed-only` の判定と markdownlint の実行は `lint-docs/tests/test.sh` で、`lint-docs.yml` から取り出した `run` の
 まま、実際の git 履歴を使った一時リポジトリに対して検査する。markdownlint と yamllint の実行の失敗の判定（終了コード・
 stderr・診断の JSON）も、同じく取り出した `run` を偽の linter・reviewdog で動かして検査する（`node` と `python3` を使う）。
+linter を動かす step と reviewdog の step は、ジョブと同じに順に動かす（前の step が成功し、`reviewdog: true` のときだけ
+後の step を動かす）。トークン（`secrets.*`・`github.token`）を参照するのが reviewdog の step だけであること、前の step が
+失敗した・受け渡しのファイルが欠けた・変わったときに reviewdog の step が成功しないことも確かめる。
 `lint-docs/` と `lint-docs.yml` を変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の
 markdownlint-cli と yamllint を導入して ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
@@ -207,7 +210,7 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
 ```
 
 第 3 引数（npm の prefix）・第 4 引数（yamllint を導入した python）を省くと、**実物の markdownlint・yamllint と照合する
-検査は skip になる**（最後の行の `skip=` に件数が出る）。`markdownlint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
+検査は skip になる**（最後の行の `skip=` に件数が出る）。`markdownlint`・`yamllint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
 
 ## 注意事項
 
@@ -220,6 +223,19 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   条件付き宣言ができないため、呼び出し側の付与をそのまま継承する設計）。
   権限要件が無条件に決まる `editorconfig` / `commitlint` ジョブは `contents: read` を明示する
 - 呼び出し側の `uses:` ジョブに `contents: read` は常に必要（checkout のため）
+- **トークン（`GITHUB_TOKEN`）を渡すのは reviewdog の step（`Report markdownlint to reviewdog` /
+  `Report yamllint to reviewdog`）だけ。** linter を動かす step（`Run markdownlint` / `Run yamllint`）の env には
+  渡さない。markdownlint-cli は検査するリポジトリの設定（`.markdownlint.cjs`・`customRules` など）の JavaScript を
+  実行し、そのコードは同じプロセスの環境変数を読めるため。診断は `$RUNNER_TEMP` のファイルで受け渡す
+  - linter の step は、何かする前に前の受け渡しのファイルを消し、最後まで成功したときだけ、reviewdog に渡す rdjson の
+    `cksum`（CRC と大きさ）を書いた受け渡しのファイル（fork のフォールバックで成功したときは `skip`）を書く
+  - reviewdog の step は `if: inputs.reviewdog` だけで動く（状態の関数を書かないので、前の step が失敗すれば skip され、
+    ジョブは前の step の失敗で終わる）。受け渡しのファイルが無い・形が違う・rdjson の `cksum` が違うときは reviewdog を
+    呼ばずに失敗し、`skip` なら何もせず成功する
+  - 塞ぐのは「linter のプロセスの環境にトークンを置かない」ことまで。検査するリポジトリのコードは、同じ runner の
+    同じユーザーで動くので、同じジョブの後の step に影響を残しうる（残ったプロセス・環境ファイルなど）。同じリポジトリの
+    PR の `reviewdog: true` で、そのコードが書き込みのできるトークンを得る経路を完全には塞げない点は変更前と同じ
+    （PR の作者は workflow 自体も書き換えられることが多い。fork の PR のトークンは読み取り専用）
 
 ### イベント制約
 
@@ -242,8 +258,9 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   （reviewdog へ渡すだけでログに出さないと「理由の見えない赤」になるため）
 - linter 出力は `::stop-commands::` で挟んで流すため、リポジトリ内のファイル名や内容に
   `::error::` 等が含まれても workflow command として解釈されない
-- reviewdog はステップ最後のコマンドとして実行し、終了コードを伝播させる
-  （`|| true` で握り潰さないため、403 等の報告失敗がパスに見えることはない）
+- reviewdog は reviewdog の step の最後のコマンドとして実行し、終了コードを伝播させる
+  （`|| true` で握り潰さないため、403 等の報告失敗がパスに見えることはない）。linter の step は、reviewdog に
+  渡すとき（同じリポジトリの PR の `reviewdog: true`）は判定を通れば成功で終わり、ジョブの成否は reviewdog の step で決まる
 - reviewdog 無効時は linter の終了コードがそのままジョブの成否になる
 - **巨大 PR（diff が 300 ファイル超で GitHub API が 406 を返す PR）でも reviewdog が失敗しない。**
   reviewdog は git CLI へフォールバックして merge-base と PR head を `git fetch` するが、
