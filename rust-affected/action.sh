@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # action.yml の本体。同じディレクトリの affected.sh の判定を、mode に従って $GITHUB_OUTPUT へ書く。
-# affected.sh の出力は信頼せず形を確かめ直し、0 以外で終わるか形が違えば全体実行（空の cargo-scope）にする。
+# affected.sh の出力は信頼せず形（crate 名の昇順と重複の無さを含む）を確かめ直し、0 以外で終わるか形が違えば
+# 全体実行（空の cargo-scope）にする。
 # bash 3.2 互換。
 #
 # 入力（環境変数）:
@@ -43,7 +44,7 @@ is_affected_reason() {
 
 # affected.sh の出力を確かめて scope・reason・affected・members に入れる。形が違えば 1
 parse() {
-  local out=$1 words=()
+  local out=$1 words=() i
   [[ "${out}" =~ ${LINES_RE} ]] || return 1
   scope=${BASH_REMATCH[1]} reason=${BASH_REMATCH[2]} affected=${BASH_REMATCH[3]} members=${BASH_REMATCH[4]}
   is_affected_reason "${reason}" || return 1
@@ -58,6 +59,10 @@ parse() {
     [[ "${scope}" =~ ${SCOPE_RE} ]] && [ -n "${affected}" ] || return 1
     read -r -a words <<< "${scope}" || return 1
     [ "$((${#words[@]} / 2))" = "${affected}" ] || return 1
+    # crate 名は昇順（LC_ALL=C のバイト順で狭義単調増加）。重複と順序の乱れは形の誤り
+    for ((i = 3; i < ${#words[@]}; i += 2)); do
+      [[ "${words[i - 2]}" < "${words[i]}" ]] || return 1
+    done
   else
     [ -z "${scope}" ] || return 1
   fi

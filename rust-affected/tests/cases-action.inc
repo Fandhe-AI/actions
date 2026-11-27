@@ -107,6 +107,18 @@ stub_bad "scope の改行" 0 $'scope=-p a\n-p b\nreason=scoped\naffected-count=1
 stub_bad "crate の数と affected-count が違う" 0 "$(L4 '-p a -p b' scoped 1 3)"
 stub_bad "crate の数と affected-count が違う（多い）" 0 "$(L4 '-p a' scoped 2 3)"
 stub_bad "affected-count が member-count を超える" 0 "$(L4 '-p a -p b' scoped 2 1)"
+# crate 名は昇順（LC_ALL=C のバイト順で狭義単調増加）。重複と順序の乱れは全体実行。件数は crate の数と合わせる
+stub_bad "crate の重複" 0 "$(L4 '-p a -p a' scoped 2 3)"
+stub_bad "離れた crate の重複" 0 "$(L4 '-p a -p b -p a' scoped 3 4)"
+stub_bad "逆順" 0 "$(L4 '-p b -p a' scoped 2 3)"
+stub_bad "途中の逆順" 0 "$(L4 '-p a -p c -p b' scoped 3 4)"
+stub_bad "小文字を大文字より前に置く" 0 "$(L4 '-p a -p B' scoped 2 3)"
+stub_bad "_ を - より前に置く" 0 "$(L4 '-p a_b -p a-b' scoped 2 3)"
+stub_bad "長い名前を前に置く" 0 "$(L4 '-p a-b -p a' scoped 2 3)"
+stub_bad "数字を大文字より後に置く" 0 "$(L4 '-p B -p 1' scoped 2 3)"
+stub "バイト順の昇順" 0 "$(L4 '-p 1 -p B -p _x -p a -p a-b -p a_b' scoped 6 7)" \
+  '-p 1 -p B -p _x -p a -p a-b -p a_b' '-p 1 -p B -p _x -p a -p a-b -p a_b' scoped 6 7
+stub "大文字は小文字より前" 0 "$(L4 '-p B -p a' scoped 2 3)" '-p B -p a' '-p B -p a' scoped 2 3
 stub_bad "件数が片方だけ（affected）" 0 "$(L4 '' max-percent 2 '')"
 stub_bad "件数が片方だけ（member）" 0 "$(L4 '' max-percent '' 2)"
 stub_bad "scoped で件数が無い" 0 "$(L4 '-p a' scoped '' '')"
@@ -184,6 +196,10 @@ mkdir -p "$ROOT/failcargo" && printf '#!/bin/sh\nexit 101\n' > "$ROOT/failcargo/
 TEST_PATH=$ROOT/failcargo:$REAL_PATH; act_full "cargo の失敗" metadata-failed; TEST_PATH=$FAKE:$REAL_PATH
 rm -f "$RA_TEST_JSON.ran"; AMODE=bogus; act "mode の誤り" "" "" invalid-mode "" ""; AMODE=on
 if [ -e "$RA_TEST_JSON.ran" ]; then ng "mode の誤りで cargo を起動した"; else ok; fi
+# 実際の判定が出す並び（cases-json の「名前の順序はバイト順」）を、action.sh の昇順の検査がそのまま通す
+json_repo B:B: a:a:n\>B _x:_x:n\>B 1:1:n\>B 'a-b:a-b:n>B' 'a_b:a_b:n>B' z:z:
+changed B/src/lib.rs
+act "実際の判定の並び（バイト順）" '-p 1 -p B -p _x -p a -p a-b -p a_b' '-p 1 -p B -p _x -p a -p a-b -p a_b' scoped 6 7
 
 # --- changed-paths の code-files をそのまま受け取る（テストマージコミットの HEAD^1..HEAD）
 json_repo a:a: 'b:b:n>a' z:z:
