@@ -158,11 +158,11 @@ jobs:
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `markdownlint-version` | - | `0.49.1` | markdownlint-cli の固定バージョン |
+| `markdownlint-version` | - | `0.49.1` | markdownlint-cli の固定バージョン。**0.28.1 以上**（診断を `--json` で読むため。それより前の版は実行の失敗になる。後述） |
 | `markdownlint-globs` | - | `**/*.md` | 検査対象の glob（**改行区切りで複数指定可**）。除外は `.markdownlintignore` |
 | `changed-only` | - | `false` | `true` にすると、`pull_request` では PR で変更したファイルだけを **markdownlint** で検査する（他の lint には効かない。後述） |
 | `editorconfig-checker-version` | - | `v3.8.0` | editorconfig-checker 本体の release タグ |
-| `yamllint-version` | - | `1.38.0` | yamllint の固定バージョン |
+| `yamllint-version` | - | `1.38.0` | yamllint の固定バージョン（`yamllint.cli` に `Format.parsable` と `run` がある版。後述） |
 | `yamllint-targets` | - | `.` | 検査対象パス（**改行区切りで複数指定可**） |
 | `yamllint-config` | - | （空） | `-c` に渡す設定ファイル。空なら yamllint の自動探索に任せる |
 | `commitlint-version` | - | `21.2.1` | `@commitlint/cli` の固定バージョン |
@@ -191,21 +191,23 @@ echo "${sha}"
 ## テスト
 
 `changed-only` の判定と markdownlint の実行は `lint-docs/tests/test.sh` で、`lint-docs.yml` から取り出した `run` の
-まま、実際の git 履歴を使った一時リポジトリに対して検査する。markdownlint と yamllint の実行の失敗の判定（終了コードと
-出力の形）も、同じく取り出した `run` を偽の linter・reviewdog で動かして検査する。`lint-docs/` と `lint-docs.yml` を
-変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の markdownlint-cli を導入して ubuntu（bash 5）と
-macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
+まま、実際の git 履歴を使った一時リポジトリに対して検査する。markdownlint と yamllint の実行の失敗の判定（終了コード・
+stderr・診断の JSON）も、同じく取り出した `run` を偽の linter・reviewdog で動かして検査する（`node` と `python3` を使う）。
+`lint-docs/` と `lint-docs.yml` を変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の
+markdownlint-cli と yamllint を導入して ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
 ```bash
-# markdownlint-version の既定の版を workflow から読み、一時ディレクトリに導入する
-version=$(awk '/^      markdownlint-version:$/ { on = 1 } on && /^        default:/ { print $2; exit }' .github/workflows/lint-docs.yml)
+# markdownlint-version・yamllint-version の既定の版を workflow から読み、一時ディレクトリに導入する
+default() { awk -v name="      $1:" '$0 == name { on = 1 } on && /^        default:/ { print $2; exit }' .github/workflows/lint-docs.yml; }
 prefix=$(mktemp -d)
-npm install --prefix "${prefix}" --no-save --no-audit --no-fund --ignore-scripts "markdownlint-cli@${version}"
-bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.yml "${prefix}"
+npm install --prefix "${prefix}" --no-save --no-audit --no-fund --ignore-scripts "markdownlint-cli@$(default markdownlint-version)"
+venv=$(mktemp -d)
+python3 -m venv "${venv}" && "${venv}/bin/python" -m pip install --quiet "yamllint==$(default yamllint-version)"
+bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.yml "${prefix}" "${venv}/bin/python"
 ```
 
-第 3 引数（npm の prefix）を省くと、**実物の markdownlint と照合する検査は skip になる**（最後の行の `skip=` に件数が
-出る）。`markdownlint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
+第 3 引数（npm の prefix）・第 4 引数（yamllint を導入した python）を省くと、**実物の markdownlint・yamllint と照合する
+検査は skip になる**（最後の行の `skip=` に件数が出る）。`markdownlint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
 
 ## 注意事項
 
@@ -253,19 +255,32 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
 - **linter 自体の実行失敗（設定ファイル不正・引数誤り等）は fail-open させない。**
   reviewdog は解析できない行を報告しないので、失敗の出力をそのまま渡すと、`reviewdog-fail-level: none` や
   fork のフォールバックでは「何も報告されないまま緑」になる。そこで markdownlint と yamllint は、reviewdog の
-  有無にかかわらず、終了コードの意味と出力の形で違反と実行の失敗を分ける
+  有無にかかわらず、診断を**構造化した JSON**で受け取り、終了コードの意味・stderr・JSON の形で違反と実行の失敗を
+  分ける。テキストの行で読まないので、名前に改行を含むファイル（yamllint では改行を含むキーのメッセージも）の
+  診断も 1 件として扱い、通常の違反どおり reviewdog に渡す（fork のフォールバックでは `reviewdog-fail-level` を
+  適用する）。reviewdog には `-f=rdjson` で渡し、重大度は載せない（以前の errorformat と同じく、`-fail-level` の
+  扱いを変えない）
 
-  | linter | 違反とみなす終了コード | それ以外の終了コード | 終了コード 1 でも失敗にするもの |
+  | linter | 診断の受け取り方 | 成功・違反とみなすもの | 出力によらず失敗にするもの |
   |---|---|---|---|
-  | markdownlint-cli | `1`（error あり）。`0` は成功（warning はありうる） | `2`（`-o` に書けない）・`3`（`-r` を読めない）・`4`（設定の誤りなど）は、出力によらず失敗（終了コードはそのまま）。[README](https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes) | 空でない出力のすべての行が `パス:行[:桁] error\|warning ルール名 …` の形で、`error` の行が 1 件以上ある、のでなければ失敗（`--config` の読めない設定は `4` を `1` で上書きする。Node の起動の失敗・未捕捉の例外も `1`） |
-  | yamllint | `1`（error あり。`--strict` を渡さないので warning は `0`） | `2`（引数の誤り）・`255`（設定の誤り・読めないファイル）などは、出力によらず失敗（終了コード 1）。[文書](https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings) | 空でない出力のすべての行が `パス:行:桁: [error\|warning] …` の形で、`[error]` の行が 1 件以上ある、のでなければ失敗（Python の未捕捉の例外も `1` で、それまでの診断が出力に残る） |
+  | markdownlint-cli | `--json --output <ファイル>`（スタックトレースや設定を読めない旨は stderr に出て、ファイルと混ざらない） | stderr が空で、`0` はファイルが無い（検査するファイルが無い）か空か warning だけの配列、`1` は 1 件以上の配列（0.46.0 は warning だけでも `1`）。各要素は `fileName`・`lineNumber`・`ruleNames`・`ruleDescription` を持つ。`severity` は 0.46.0 からで、無い旧版は warning を持たないので、すべて error とみなす | `0`・`1` 以外（`2`: `-o` に書けない・`3`: `-r` を読めない・`4`: 設定の誤りなど。終了コードはそのまま。[README](https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes)）、stderr に出力がある（`--config` の読めない設定は 0.49.1 などで `4` を `1` で上書きし、0.28.1 などは `0` のまま stderr にだけ書く。Node の起動の失敗・未捕捉の例外も `1`）、ファイルが JSON の配列でない・要素の形が違う、`1` で診断が無い、`0` で error がある |
+  | yamllint | `yamllint.cli` の CLI（設定の探索・ignore・終了コードはそのまま）を、`-f parsable` の 1 件を整形する `Format.parsable` だけを 1 行の JSON（ASCII）に差し替えて動かす。例外や設定の誤りは stderr に出る | stderr が空で、stdout のすべての行が `path`・`line`・`column`・`level`・`message` を持つ JSON で、`1` は error が 1 件以上、`0` は error なし（`--strict` を渡さないので warning は `0`） | `0`・`1` 以外（`2`: 引数の誤り・`255`: 設定の誤り・読めないファイル・`3`: `Format.parsable` の無い版。終了コード 1。[文書](https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings)）、stderr に出力がある（Python の未捕捉の例外も `1`）、JSON でない行がある |
 
-  どちらも、Node・Python 自身の警告は出力に混ざらないよう止める（`NODE_NO_WARNINGS=1`・`PYTHONWARNINGS=ignore`）。
-  名前に改行を含むファイルの診断は形が崩れるので、違反でも失敗になる。editorconfig-checker と commitlint は
-  終了コードをそのままジョブの成否にする（出力から成否を決めないので、同じ取り違えは起きない）
-- **診断の形を確かめたのは、`markdownlint-version` の既定の版（0.49.1）と yamllint の既定の版（1.38.0）だけ。**
-  markdownlint-cli は 0.47.0 から診断に重大度（`error` / `warning`）を付ける。それより前の版を指定すると、
-  通常の違反でも診断の形でないとみなして失敗する
+  どちらも、Node・Python 自身の警告は stderr に出て失敗になるので止める（`NODE_NO_WARNINGS=1`・`PYTHONWARNINGS=ignore`）。
+  ログには、JSON から作った 1 件 1 行の診断（制御文字を含むパス・メッセージは JSON の文字列にする）と stderr を出す。
+  JSON の検査と rdjson への変換は、markdownlint ジョブは `node`、yamllint ジョブは `python` で行う（`jq` を前提にしない）。
+  yamllint の `python -c` は、検査するリポジトリのファイルを import しないよう、カレントディレクトリを import の先頭から外す。
+  editorconfig-checker と commitlint は終了コードをそのままジョブの成否にする（出力から成否を決めないので、同じ取り違えは起きない）
+- **`markdownlint-version` は 0.28.1 以上が必要。** `--json` は 0.28.0 からで、0.28.0 は依存の欠落（`rc`）で起動しない。
+  それより前の版を指定すると、`--json` を不明なオプションとして stderr に書いて終わるので、違反の有無によらず
+  実行の失敗になる（以前は通常の違反を reviewdog に渡せていた）。**移行: `markdownlint-version` を外して既定の版を使うか、
+  0.28.1 以上を指定する。** 診断の JSON・終了コード・stderr は、0.27.1・0.28.1・0.45.0（重大度なし）・0.46.0（warning
+  だけでも `1`）・0.47.0・0.49.1・0.50.1 の実物で、違反・名前に改行を含むファイル・値の誤りの設定・`--config` の読めない
+  設定について確かめた（CI で毎回確かめるのは既定の版だけ）
+- **yamllint は `yamllint.cli` の `Format.parsable` と `run` に依存する。** 1.0.0 から 1.38.0 までの 10 版のソースで、
+  `show_problems` が `-f parsable` の 1 件ごとに `Format.parsable(problem, file)` を呼ぶことを確かめた（実行して確かめたのは
+  既定の版 1.38.0）。`Format.parsable` の無い版では終了コード 3 の実行の失敗になり、差し替えが効かずテキストの行が
+  出る版では JSON でない行として失敗になる
 - **linter が黙って飛ばす誤りは見つけられない。** markdownlint-cli は読めない `.markdownlint.{jsonc,json,yaml,yml}` を
   飛ばして、次の設定か既定のルールで検査する（終了コードも出力も通常の検査と同じ）。この場合は失敗にならない
 
