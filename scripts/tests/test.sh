@@ -179,7 +179,7 @@ fan reusable 50
 expect_error "利用側から 1 + 50 種は失敗する" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
 # 入れ子の先も数え、同じ workflow は 1 種と数える
 new_repo; uses=()
-for i in $(seq 1 25); do reusable "l$i.yml" ./$W/shared.yml ./$W/m$i.yml; reusable "m$i.yml" ./$W/shared.yml; uses+=("./$W/l$i.yml"); done
+for i in $(seq 1 25); do reusable "l$i.yml" ./$W/shared.yml ./$W/m"$i".yml; reusable "m$i.yml" ./$W/shared.yml; uses+=("./$W/l$i.yml"); done
 reusable shared.yml; toplevel h.yml "${uses[@]}"
 expect_error "入れ子の先も 1 種ずつ数える" "error: $W/h.yml: 呼び出す再利用 workflow が 51 種になる（上限 50 種）"
 
