@@ -7,7 +7,8 @@
 #   - 既存の step の if に足した項は、既定で必ず真になる形（`steps.paths.outputs.run != 'false'` など。skip された
 #     step の output は空）だけ
 #   - 3 つ目の引数を渡すと、新しい step を除き、足した項と checkout の fetch-depth を外した残りが、変更前の
-#     workflow の step と 1 字も違わないこと（run・with・env・uses を含む。コメント行と空行は比べない）
+#     workflow の step と 1 字も違わないこと（run・with・env・uses を含む。コメント行と空行は比べない）。deny ジョブは
+#     skip しない（依存の監査に skip の条件を付けない changed-paths の規約）ので、コメントを含めて変更前と完全に同じこと
 # 新しい step の run（affected-mode の検証・範囲を絞った cargo test・通知）は、取り出して偽の cargo で実行する。
 # 実際に step が skip されてジョブが success になることは、GitHub の上で動かして確かめる（このテストの対象外）。
 # shellcheck disable=SC2016 # 展開させない文字列（偽コマンドの本文とテストの入力）を単一引用符で書く
@@ -33,7 +34,8 @@ expect() { # 名前 実際 期待
   if [ "$2" = "$3" ]; then ok; else ng "$1: got=[$2] want=[$3]"; fi
 }
 
-JOBS='fmt clippy test deny'
+# skip-globs が効くジョブ。deny は依存の監査なので skip しない（changed-paths の規約）
+JOBS='fmt clippy test'
 GATE=" && steps.paths.outputs.run != 'false'"
 SCOPE_EQ=" && steps.affected.outputs.cargo-scope == ''"
 DEPTH="          fetch-depth: \${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}"
@@ -106,7 +108,14 @@ while IFS= read -r line; do
 done < <(grep -E '^ +(- )?uses: ' "$WORKFLOW")
 expect "allow-network-install を付けない" "$(grep -v '^[ ]*#' "$WORKFLOW" | grep -c 'allow-network-install')" 0
 
-# ---- 4 つのジョブの構造 ----
+# ---- deny ジョブは skip の判定を持たない ----
+deny_all=$(blocks "$WORKFLOW" deny)
+expect "deny に skip の判定を入れない" \
+  "$(printf '%s' "$deny_all" | grep -c -e 'steps.paths' -e 'changed-paths' -e 'skip-globs' -e 'always-run-globs' -e 'fetch-depth')" 0
+expect "deny の checkout の with は persist-credentials だけ" \
+  "$(printf '%s' "$deny_all" | awk -v RS="$SEP" 'NR == 3' | grep '^          ')" "          persist-credentials: false"
+
+# ---- skip-globs が効く 3 つのジョブの構造 ----
 for job in $JOBS; do
   all=$(blocks "$WORKFLOW" "$job")
   header=$(printf '%s' "$all" | awk -v RS="$SEP" 'NR == 2 { printf "%s", $0; exit }')
@@ -223,6 +232,25 @@ done
 
 # ---- 変更前との比較（既定の input での実行内容が同じ） ----
 if [ -n "$BASELINE" ]; then
+  # deny と集約ジョブは、コメントと空行を含めて変更前と完全に同じ
+  for job in deny rust-base-ci-complete; do
+    # job の直前のコメント（`  # ---` の見出し）から、次の job の見出しの前まで
+    section() {
+      awk -v job="  $2:" '
+        !on && /^  #/ { head = head $0 "\n"; next }
+        !on && $0 == job { on = 1; printf "%s", head; print; next }
+        !on { head = ""; next }
+        /^  #/ || /^  [^ ]/ { exit }
+        { print }
+      ' "$1"
+    }
+    if [ "$(section "$BASELINE" "$job")" = "$(section "$WORKFLOW" "$job")" ] && [ -n "$(section "$WORKFLOW" "$job")" ]; then
+      ok
+    else
+      ng "$job: 変更前と完全に同じでない"
+      diff <(section "$BASELINE" "$job") <(section "$WORKFLOW" "$job") | head -n 40
+    fi
+  done
   for job in $JOBS rust-base-ci-complete; do
     blocks "$BASELINE" "$job" > "$ROOT/base.$job" || exit 2
     # 新しい step を除き、足した項と fetch-depth を外す

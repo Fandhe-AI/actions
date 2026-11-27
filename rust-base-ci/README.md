@@ -26,7 +26,8 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
   （詳細は「cache の構成」節）。保存は `cache-save` 入力で止められ、main だけで保存して
   PR は restore のみにできる（保存しない run では prune も省く）
 - 差分実行はオプトイン（`skip-globs` / `affected-mode`。既定では動かず、実行するコマンドも従来と同じ）。
-  PR の変更が skip してよいパスだけなら各ジョブの cargo の step を skip し（ジョブは `success`）、
+  PR の変更が skip してよいパスだけなら `fmt` / `clippy` / `test` の cargo の step を skip し（ジョブは `success`。
+  `deny` は skip しない）、
   `affected-mode: 'on'` なら `test` を変更した crate とその逆依存に絞る（「差分実行」節）
 
 ## ジョブ構成
@@ -39,8 +40,9 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
 | `deny` | `cargo deny --locked check <deny-checks>` | `Cargo.toml` と `deny.toml` が存在する |
 | `rust-base-ci-complete` | 上記 4 ジョブが全て `success` であることを fail-closed 判定 | 常に実行（`always()`） |
 
-`skip-globs` を指定した PR で変更がすべて skip 対象のときは、`fmt` / `clippy` / `test` / `deny` の
-cargo の step（toolchain のセットアップ・cache を含む）を skip し、ジョブは `success` で終わる（「差分実行」節）。
+`skip-globs` を指定した PR で変更がすべて skip 対象のときは、`fmt` / `clippy` / `test` の
+cargo の step（toolchain のセットアップ・cache を含む）を skip し、ジョブは `success` で終わる。
+`deny` は常に実行する（「差分実行」節）。
 
 ジョブ単位の有効/無効入力は設けていない。ジョブを `skipped` にすると
 `rust-base-ci-complete` の fail-closed 判定（`result != success` で失敗）に引っかかるため。
@@ -162,7 +164,7 @@ with:
 | `clippy-timeout-minutes` | - | `30` | `clippy` ジョブの timeout（分） |
 | `test-timeout-minutes` | - | `30` | `test` ジョブの timeout（分） |
 | `deny-timeout-minutes` | - | `20` | `deny` ジョブの timeout（分） |
-| `skip-globs` | - | `''` | 改行区切りの glob（[`changed-paths`](../changed-paths/) の `skip-globs`）。PR の変更がすべて一致したときだけ、`fmt` / `clippy` / `test` / `deny` の cargo の step を skip する（ジョブは `success`）。Rust のビルドとテストが読むパスを入れない。空なら判定しない（「差分実行」節） |
+| `skip-globs` | - | `''` | 改行区切りの glob（[`changed-paths`](../changed-paths/) の `skip-globs`）。PR の変更がすべて一致したときだけ、`fmt` / `clippy` / `test` の cargo の step を skip する（ジョブは `success`。`deny` は skip しない）。Rust のビルドとテストが読むパスを入れない。空なら判定しない（「差分実行」節） |
 | `always-run-globs` | - | `''` | 改行区切りの glob（`changed-paths` の `always-run-globs`）。1 件でも一致すれば全体実行。`skip-globs` が空のときは使わない |
 | `affected-mode` | - | `off` | `test` ジョブの範囲の絞り込み（[`rust-affected`](../rust-affected/)）。`off`（判定しない）・`observe`（判定をログに出すだけ）・`on`（範囲を絞れたときだけ `--workspace` を `-p` の並びに置き換える）。完全一致だけを受け付け、それ以外は `test` ジョブを失敗させる（大文字小文字だけが違う `off` は `off` として扱う）。`skip-globs` が空なら `off` として扱う。YAML では `'on'` のように引用符で囲む |
 
@@ -181,7 +183,7 @@ with:
 
 ### skip（`skip-globs` / `always-run-globs`）
 
-`skip-globs` を指定すると、`fmt` / `clippy` / `test` / `deny` の各ジョブが checkout の直後に
+`skip-globs` を指定すると、`fmt` / `clippy` / `test` の各ジョブが checkout の直後に
 `changed-paths` で判定し、`run` が `false` のとき（PR の変更がすべて `skip-globs` に一致）だけ、判定より後の
 step（toolchain のセットアップ・cache・cargo）を skip して、固定の文言の `::notice::` を出す。
 
@@ -194,8 +196,11 @@ step（toolchain のセットアップ・cache・cargo）を skip して、固�
   イベントは常に全体実行なので、main への push では全検査が動く。`skip-globs` を指定した PR の run だけ
   checkout を `fetch-depth: 2` にする（`changed-paths` がテストマージコミットの親を読むため）。
   `persist-credentials: false` は変えない
+- **`deny` は skip しない**。依存の監査の step には skip の条件を付けない（`changed-paths/README.md` の注意事項）。
+  advisory は PR の変更と無関係に増えるため、skip 対象のパスだけの PR でも `cargo deny check` を実行する
+  （`deny` ジョブは `skip-globs` の有無によらず従来と同じ）
 - `Cargo.toml` / `deny.toml` の有無の判定（不在なら success のまま skip）は従来どおり残る
-- 費用: `changed-paths` は git だけで動き API は呼ばないが、4 ジョブがそれぞれ depth 2 の checkout と、
+- 費用: `changed-paths` は git だけで動き API は呼ばないが、3 ジョブがそれぞれ depth 2 の checkout と、
   追跡しているファイルすべての作業ツリーとの照合（大きな repo では数秒）を行う
 
 呼び出し側の条件（`changed-paths/README.md` と `rust-affected/README.md` の要約。詳細は各 README）:
@@ -207,9 +212,6 @@ step（toolchain のセットアップ・cache・cargo）を skip して、固�
 - **必須 check にするなら base への追従を必須にする**（ruleset の strict か merge queue。merge queue なら
   `on` に `merge_group:` を足す）。必須にするブランチは 1 本にし、`on.pull_request.branches` も同じ 1 本に
   絞る（`changed-paths/README.md` のセットアップ 3 と注意事項の「PR の向き先」）
-- **`deny` も skip する**: skip 対象のパスだけの PR では `cargo deny check`（advisories を含む）も動かない。
-  `Cargo.lock` は skip 対象に入れない前提なので依存は変わらないが、advisory DB の更新で新たに見つかる
-  advisory はその PR では検出せず、main の全体実行で見つける
 - 判定は「うっかり全体を skip する事故を防ぐ」もので、PR の作成者は workflow や glob を書き換えられる
   （`changed-paths/README.md` の「信頼境界」）
 
@@ -229,8 +231,10 @@ step（toolchain のセットアップ・cache・cargo）を skip して、固�
 - 全体実行の step のコマンドは変えず、範囲を絞れたときだけ別の step が代わりに動く（2 つの step の
   実行条件は `cargo-scope` の空・非空で排他）
 - 範囲を絞った step は、`--workspace` を `cargo-scope` に置き換えたうえで、`rust-affected` の前提に合わせて
-  `--locked` と、判定と同じ `--manifest-path Cargo.toml` を付ける。全体実行のコマンドには `--locked` が無いので、
-  `Cargo.lock` が古い repo では、範囲を絞った run だけが失敗する（`Cargo.lock` を更新して直す）
+  `--locked` と、判定と同じ `--manifest-path Cargo.toml` を付ける
+- **`--locked` は範囲を絞った実行だけに付く**。全体実行のコマンド（既定・main・範囲を絞れなかった PR）は
+  既定の挙動を変えないため `--locked` を足さない。そのため `Cargo.lock` が古い repo では、範囲を絞った PR の
+  実行だけが失敗し、全体実行は通る
 - 置き換えてよい形（パッケージの選択が `--workspace` だけで、`--exclude`・`-p`・`--all`・名前付きの target を
   使わない）であることは、本 workflow の `cargo test` のコマンドで満たしている
 - 不正な値を全体実行にせず失敗させるのは、`deny-checks` と同じく入力の誤りを明示エラーにするため
@@ -241,8 +245,16 @@ step（toolchain のセットアップ・cache・cargo）を skip して、固�
 - `rust-affected` の判定は、PR 以外のイベント・jq が無い runner・Windows・既定の toolchain（`rustup default`）が
   無い runner などでは常に全体実行になる（`rust-affected/README.md` の前提条件）
 - **main の全体実行が前提**: 範囲の外での回帰（範囲の外の依存の feature の差・依存グラフに現れない入力など）は
-  main の push の全体実行で見つける（マージの後）。main の全体実行が無い repo では `on` にしない。
-  `observe` で `observed-scope` の妥当さを確かめてから `on` にする（`rust-affected/README.md` のセットアップ 2・3）
+  main の push の全体実行で見つける（マージの後）。main の全体実行が無い repo では `on` にしない
+
+`on` へ移す手順:
+
+1. `observe` で入れ、PR の run のログで `observed-scope` の妥当さを確かめる（`rust-affected/README.md` の
+   セットアップ 2）
+2. `cargo test --locked --workspace --all-features` が全体で通ることを確かめる（通らなければ `cargo update -w`
+   などで `Cargo.lock` を最新にして commit する）。範囲を絞った実行だけが `--locked` を付けるため、
+   古い `Cargo.lock` のまま `on` にすると、範囲を絞った PR だけが失敗する
+3. `affected-mode: 'on'` にする（戻すときは `'observe'`）
 - `cache: true` と併用する場合、範囲を絞った run の `target` も保存対象になる。PR から保存しないよう
   `cache-save: ${{ github.ref == 'refs/heads/main' }}` を渡す（「保存を main に限る」節）
 
@@ -432,7 +444,8 @@ gh api repos/actions/cache/git/tags/<tag-object-sha> --jq '.object.sha'
 実行する。`rust-base-ci/` か本 workflow を変更した PR と main への push では、`.github/workflows/rust-base-ci-test.yml` が
 ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する（必須チェックにはしない）。手元では次のように実行する。
 3 つ目の引数に変更前の workflow を渡すと、新しい step と足した条件・`fetch-depth` を外した残りが変更前と
-1 字も違わないこと（既定の input で実行する内容が同じこと）も確かめる。
+1 字も違わないこと（既定の input で実行する内容が同じこと）と、`deny` ジョブがコメントを含めて変更前と
+完全に同じことも確かめる。
 
 ```bash
 bash rust-base-ci/tests/test.sh "$(command -v bash)" .github/workflows/rust-base-ci.yml

@@ -36,12 +36,14 @@ name: Rust base CI (reusable)
 #   RUSTUP_TOOLCHAIN=stable でビルドする必要があるため（deny ジョブのコメント参照）
 # - concurrency は reusable workflow のトップレベルでは機能しないため呼び出し側で設定する
 #   （README のセットアップ例参照）
-# - skip-globs（既定 ''）を指定すると、各ジョブが checkout の直後に changed-paths で判定し、PR の変更が
-#   すべて skip-globs に一致したとき（run=false）だけ判定より後の step を skip する。ジョブは skip せず
+# - skip-globs（既定 ''）を指定すると、fmt / clippy / test の各ジョブが checkout の直後に changed-paths で判定し、
+#   PR の変更がすべて skip-globs に一致したとき（run=false）だけ判定より後の step を skip する。ジョブは skip せず
 #   success で終わる（必須 check の context を報告し、rust-base-ci-complete の判定も変えない）。判定は
 #   ジョブごとの step で行い、判定用のジョブを needs で受けない（判定のジョブの失敗・skip で後続が skipped に
 #   なり、必須 check を満たしてしまうため）。既定では changed-paths の step は動かず、後続の if に足した
-#   `steps.paths.outputs.run != 'false'` は常に真、checkout の fetch-depth も既定と同じ 1 のまま
+#   `steps.paths.outputs.run != 'false'` は常に真、checkout の fetch-depth も既定と同じ 1 のまま。
+#   deny ジョブは skip しない（依存の監査には skip の条件を付けない changed-paths の規約に従う。advisory は
+#   PR の変更と無関係に増えるため、skip 対象のパスだけの PR でも cargo deny を実行する）
 # - affected-mode（既定 off）は test ジョブだけに効く。observe は rust-affected の判定をログに出すだけ、on は
 #   範囲を絞れたときだけ別の step で `--workspace` を cargo-scope に置き換えた cargo test を実行する。
 #   全体実行の step の run は変えない（README の「差分実行」節参照）
@@ -162,7 +164,8 @@ on:
       skip-globs:
         description: >-
           改行区切りの glob（changed-paths の skip-globs）。PR の変更がすべて一致したときだけ、
-          fmt / clippy / test / deny の各ジョブの checkout と判定より後の step を skip する（ジョブは success で終わる）。
+          fmt / clippy / test の各ジョブの checkout と判定より後の step を skip する（ジョブは success で終わる。
+          依存の監査の deny ジョブは skip しない）。
           Rust のビルドとテストが読むパス（*.rs・Cargo.toml・Cargo.lock・.cargo/**・rust-toolchain* など）を入れない。
           空（既定）なら判定しない（従来どおり全体実行）
         type: string
@@ -927,24 +930,6 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-          # skip-globs を指定した PR だけ 2（fmt ジョブと同一方針）
-          fetch-depth: ${{ inputs.skip-globs != '' && github.event_name == 'pull_request' && 2 || 1 }}
-
-      # skip-globs の判定（fmt ジョブと同一方針）
-      - name: 変更が skip-globs のパスだけかを判定
-        id: paths
-        if: inputs.skip-globs != ''
-        uses: Fandhe-AI/actions/changed-paths@latest
-        with:
-          skip-globs: ${{ inputs.skip-globs }}
-          always-run-globs: ${{ inputs.always-run-globs }}
-
-      - name: skip の通知
-        if: steps.paths.outputs.run == 'false'
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "::notice::変更が skip-globs に一致するパスだけのため cargo deny check をスキップしました"
 
       # deny-checks の入力検証（fail-closed）。空白区切りトークンを閉じた whitelist と
       # 厳密一致で照合し、許容外の値は実行前に失敗させる。検証済みトークンのみを配列へ
@@ -998,7 +983,7 @@ jobs:
 
       - name: Restore cargo cache
         id: cargo-cache
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1010,7 +995,7 @@ jobs:
             ${{ inputs.cache-key-prefix }}-${{ runner.os }}-deny-
 
       - name: Setup Rust toolchain
-        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: steps.detect.outputs.has_deny == 'true'
         uses: Fandhe-AI/actions/rust-toolchain-setup@latest
 
       # cargo-deny のバイナリ cache。導入（下の Ensure cargo-deny）は毎回ソースビルドで約 85 秒
@@ -1022,7 +1007,7 @@ jobs:
       # 続いて毎回ソースビルドに戻るのを避けるため
       - name: cargo-deny cache key の決定
         id: deny-bin-key
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1034,7 +1019,7 @@ jobs:
 
       - name: Restore cargo-deny binary
         id: deny-bin
-        if: inputs.cache && steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: inputs.cache && steps.detect.outputs.has_deny == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
@@ -1054,7 +1039,7 @@ jobs:
       # （$GITHUB_ENV へは書かないので stable が後続ステップへ漏れない）。
       # stable は常に最新安定版であり MSRV 1.88.0 を満たす。
       - name: Ensure cargo-deny (build with dedicated stable toolchain)
-        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: steps.detect.outputs.has_deny == 'true'
         env:
           VERSION: ${{ inputs.cargo-deny-version }}
         shell: bash
@@ -1105,7 +1090,7 @@ jobs:
 
       # 導入直後に保存する（後段の cargo deny check が失敗しても、導入済みのバイナリは再利用できる）
       - name: Save cargo-deny binary
-        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.deny-bin.outputs.cache-hit != 'true' && steps.paths.outputs.run != 'false'
+        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.deny-bin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
@@ -1114,7 +1099,7 @@ jobs:
       # --locked で Cargo.lock の意図しない書き換え・runner 汚染を防止する。
       # CHECKS は直前ステップで whitelist 検証済みのトークン列（意図的に非クォート展開）。
       - name: cargo deny check
-        if: steps.detect.outputs.has_deny == 'true' && steps.paths.outputs.run != 'false'
+        if: steps.detect.outputs.has_deny == 'true'
         env:
           CHECKS: ${{ steps.validate.outputs.checks }}
         shell: bash
@@ -1126,7 +1111,7 @@ jobs:
       # 保存は restore と同じ path・primary key で行う。exact hit（cache-hit == 'true'）では
       # 内容が同じため保存しない。条件に status 関数を含めないので、前段の失敗時は保存しない
       - name: Save cargo cache
-        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' && steps.paths.outputs.run != 'false'
+        if: inputs.cache && inputs.cache-save && steps.detect.outputs.has_deny == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
