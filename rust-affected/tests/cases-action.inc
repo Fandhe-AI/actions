@@ -126,6 +126,11 @@ for m in '' On ON 'on ' ' on' $'on\n' 'observe,' Observe 'observe ' true false o
   act "mode [$(printf %q "$m")]" "" "" invalid-mode "" "" "$STUB/action.sh"
   if [ -e "$RA_STUB_MARK" ]; then ng "mode [$m]: affected.sh を起動した"; else ok; fi
 done
+# 呼び出し元の BASHOPTS で nocasematch が有効でも、mode の綴りを区別する（cases-json.inc の nocase-bash を使う。
+# BASHOPTS を読むのは bash 4.1 以降で、3.2 では対照と同じ検査になる）
+SAVE_BASH=$SUT_BASH; SUT_BASH=$ROOT/nocase-bash; AMODE=On
+act "mode [On]（BASHOPTS=nocasematch）" "" "" invalid-mode "" "" "$STUB/action.sh"
+SUT_BASH=$SAVE_BASH
 AMODE=on
 rm -f "$RA_STUB_MARK"
 LOG=$(GITHUB_OUTPUT=$ROOT/gho-unset env -u MODE "$SUT_BASH" "$STUB/action.sh" 2>&1); RC=$?

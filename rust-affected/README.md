@@ -210,8 +210,9 @@ workspace の外の path 依存を持つ member は、その先が変わった�
 
 - **`cargo test` の `--config` で設定を差し替えない**。判定は設定ファイルに書いたものだけを読みます
   （`--config` で足した `[patch]` や `rustc-wrapper` は見えません）
-- **ignore されたファイルをテストとビルドの入力にしない**（`.gitignore` などで除外した cargo の設定・生成物を含む）。
-  判定は追跡しているファイルの差分だけを見ます
+- **ignore されたファイル（cargo の設定を含む）でテストとビルドの結果を変えない**。判定は追跡しているファイルの
+  差分だけを見るので、ignore された設定や入力の変化は見えません（`target/` などのビルドの生成物は、前の step が
+  作った環境と同じく信頼する環境として扱います）
 - 環境変数（`RUSTFLAGS`・`RUSTC_WRAPPER`・`CARGO_BUILD_*`・`CARGO_TARGET_<triple>_*` など）と、同じ job の前の step が
   作った環境は信頼する環境として扱い、それがリポジトリの中のファイルを指していても、その変更は判定しません
 - 依存グラフに現れない入力（他の crate のファイルの `include_str!` や `#[path]`、他の crate の fixture や実行ファイルを
