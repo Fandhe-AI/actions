@@ -263,6 +263,11 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   どちらも、Node・Python 自身の警告は出力に混ざらないよう止める（`NODE_NO_WARNINGS=1`・`PYTHONWARNINGS=ignore`）。
   名前に改行を含むファイルの診断は形が崩れるので、違反でも失敗になる。editorconfig-checker と commitlint は
   終了コードをそのままジョブの成否にする（出力から成否を決めないので、同じ取り違えは起きない）
+- **診断の形を確かめたのは、`markdownlint-version` の既定の版（0.49.1）と yamllint の既定の版（1.38.0）だけ。**
+  markdownlint-cli は 0.47.0 から診断に重大度（`error` / `warning`）を付ける。それより前の版を指定すると、
+  通常の違反でも診断の形でないとみなして失敗する
+- **linter が黙って飛ばす誤りは見つけられない。** markdownlint-cli は読めない `.markdownlint.{jsonc,json,yaml,yml}` を
+  飛ばして、次の設定か既定のルールで検査する（終了コードも出力も通常の検査と同じ）。この場合は失敗にならない
 
 ### changed-only（変更したファイルだけの検査）
 
