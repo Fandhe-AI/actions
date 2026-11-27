@@ -31,9 +31,11 @@ finish() {
 }
 trap finish EXIT
 if [ "$IN_ACTIONS" = 1 ]; then
-  TOKEN=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))') || exit 2
-  [[ "$TOKEN" =~ ^[0-9a-f]{32}$ ]] || exit 2
-  printf '::stop-commands::%s\n' "$TOKEN"
+  # 開始の行を出した後にだけ TOKEN を決める（finish が閉じる行は、出した開始の行と必ず対になる）
+  token=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))') || exit 2
+  [[ "$token" =~ ^[0-9a-f]{32}$ ]] || exit 2
+  printf '::stop-commands::%s\n' "$token"
+  TOKEN=$token
 fi
 say() { printf '%s\n' "$@"; }
 # パスの解決は validate-repo.sh と同じく CDPATH に左右されない形にし、失敗したら準備の段階で止める
