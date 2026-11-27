@@ -22,7 +22,7 @@ PR で変更した crate とその逆依存だけを `cargo test` の範囲に�
 - workspace の `Cargo.lock` を commit していて、cargo が書いた形のままであること（手で整形したものは毎回 `lockfile-invalid`）。
   `cargo test` には **`--locked`** を付けます（古い `Cargo.lock` はテストのときに失敗として現れます）
 - cargo・git・jq（1.6・1.7・1.8 で確認）と基本コマンドが入っていること。rustup の既定の toolchain（`rustup default` か
-  `RUSTUP_TOOLCHAIN`）が要ります。cargo はリポジトリの外（`/`）で起動するので、リポジトリの `rust-toolchain.toml` は
+  `RUSTUP_TOOLCHAIN`）が要ります。判定の cargo はリポジトリの外（`/`）で起動するので、リポジトリの `rust-toolchain.toml` は
   使いません。self-hosted では `rust-toolchain-setup@latest` を checkout の後、この action の前に置きます
   （`allow-network-install` は付けません。`--default-toolchain none` で導入した直後は既定の toolchain が無く、
   毎回 `metadata-failed` になります）
@@ -186,7 +186,9 @@ Rust のソースなら全体実行にします。それ以外の除外された
 宣言を信頼します。
 
 workspace の外の path 依存を持つ member は、その先が変わったかによらず常に再テストします。repo の中に別の workspace
-（`fuzz/` など）がある場合、その中の変更は `unmapped-path` か `manifest-changed` で全体実行になります。
+（`fuzz/` など）がある場合、その中の変更は `unmapped-path`（`Cargo.toml` は `manifest-changed`、`Cargo.lock` は
+`build-config-changed`）で全体実行になります。別の workspace の変更を除外する入力（`sibling-roots`）と、依存グラフに
+現れない入力を crate に対応づける入力（`extra-edges`）はまだありません。
 
 ## feature-args の扱い
 
