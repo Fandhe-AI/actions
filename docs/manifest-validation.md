@@ -29,7 +29,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 
 循環があるときは、そのエラーで失敗するので段数と種類数は見ない。
 
-検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する）。フィクスチャは一時ディレクトリに作る。
+検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する。必須チェックではないので、固定先を切り替える前に「検証器の更新」の手順 3 で新しい SHA の版を実行する）。フィクスチャは一時ディレクトリに作る。
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
@@ -98,6 +98,29 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
    ```
 
    `runs:` を消した `action.yml` を置いた checkout と、`action.yml` を FIFO に置き換えた checkout の両方で、待ち続けずに 0 以外で終わることも確かめる。`validate-manifests.yml` の取得の step はこの手順では動かないので、差分があるときは手順 2 で特に確認する。
+
+   循環と上限の超過を拒否することは、回帰テスト（`scripts/tests/test.sh`）で確かめる。回帰テストの workflow（`validate-manifests-test.yml`）は必須チェックではないので、PR で通ったことを根拠にしない。
+   - 手順 2 の差分の確認を終えてから、同じ使い捨ての環境で実行する。テストは checkout のコードを実行する（検証ツールの取得を含む）ので、環境に GitHub のトークンや ssh の鍵などの資格情報を置かない。ネットワークが要る。`TMPDIR` は git のリポジトリの外に置く。
+   - 新しい SHA のテストを、新しい SHA の検証器に対して実行する。
+   - 旧 SHA（ruleset の今の `sha`）に `scripts/tests/test.sh` があれば、旧 SHA のテストも新しい SHA の検証器に対して実行する。新しい SHA のテストは新しい SHA の版なので、ケースを消したり弱めたりしても自分では気付けない。旧版のテストはそれを見つけるためのもの。
+
+   ```bash
+   bash <新しい SHA の checkout>/scripts/tests/test.sh \
+     <新しい SHA の checkout>/scripts/check-manifests.py <main の checkout>
+   echo "exit=$?"
+   bash <旧 SHA の checkout>/scripts/tests/test.sh \
+     <新しい SHA の checkout>/scripts/check-manifests.py <main の checkout>
+   echo "exit=$?"
+   ```
+
+   どちらも、最後の行が `pass=<件数> fail=0` で、終了コードが 0 であることを確かめる。加えて、旧 SHA の `pass` の件数が 1 以上で、新しい SHA の件数がそれ以上であることを確かめる。次のどれかに当たれば、固定先を更新しない。
+   - `FAIL` の行が 1 件でもある
+   - 0 以外で終わる
+   - 新しい SHA の件数が減っている
+
+   例外は、旧版のケースが手順 2 で確かめた意図した仕様の変更で失敗する場合だけ。そのときは、失敗したケースのすべてがその変更によるものだと確かめ、失敗したケースの名前と理由を検証器を変えた PR に書いてから進める。
+
+   旧 SHA に `scripts/tests/test.sh` が無い場合（初回）は、旧版のテストを実行できず、件数の比較もできない。テストを実行する前に、手順 2 で新しい SHA の `scripts/tests/test.sh` を全部読み、循環・段数・種類数のケースが揃っていることを確かめる。
 4. ruleset の今の `sha` を控え、マージ commit へ更新する。
 5. 次の PR で `validate manifests` が通ることを確認する。検証器の不具合で通らなければ、`sha` を控えた値に戻す。
 
