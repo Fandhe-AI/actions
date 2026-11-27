@@ -171,11 +171,6 @@ line_code() { # 行
   first=${1%%'\n'*}
   if [[ "${first}" =~ ${re2} ]]; then CODE=${BASH_REMATCH[1]}; fi
 }
-refused_line() { # 断られた（状態が 4xx。408 を除く）か
-  line_code "${line}"
-  case "${CODE}" in 408) return 1 ;; 4[0-9][0-9]) return 0 ;; esac
-  return 1
-}
 # --include のときの状態行とヘッダ。ヘッダには状態に見える値を混ぜる（状態は 1 行目からだけ取ること）
 status_line() { # 状態
   [ "${INCLUDE}" = 1 ] || return 0
@@ -223,9 +218,10 @@ before() { # 操作名。記録し、競合と失敗を再現する
       IGNORED=1
     elif [ "${line}" != pass ]; then
       [ -z "${INST:-}" ] || echo "$1" >> "${STUB}/fails.${INST}"
-      # 断られた起票（4xx）だけは、もう一度試してよい
-      # 成否の分からない起票の失敗（行われていない）は、並行のテストで「目標を見たのに失敗」から除くために印を残す
-      if [ "$1" = issue-create ] && ! refused_line; then
+      # 起票は、断られても（4xx）同じ起動ではもう一度試さない（断られたのに起票されていることがあるため。README）。
+      # 行われなかった起票の失敗（断られたものと成否の分からないもの）は、並行のテストで「目標を見たのに失敗」から除くために
+      # 印を残す（その起動は自分の起票を見つけられないまま失敗する）
+      if [ "$1" = issue-create ]; then
         echo x > "${STUB}/create-tried${SFX}"
         [ -z "${INST:-}" ] || echo create-unknown >> "${STUB}/fails.${INST}"
       fi

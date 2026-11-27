@@ -320,7 +320,7 @@ LOOKUP_JQ="${COMMON_JQ} [length, ([.[].created_at | fromdateiso8601] | min // 0)
     | if . == null then \"\" else \"\\(.number)/\" + (if labeled then \"labeled\" else \"unlabeled\" end) end)] | @tsv"
 
 # この起動で覚えること。読むのは observe（SEEN・MINE_LABELED・CREATE・CREATED）・judge・act だけ
-CREATE=none     # この起動の起票: none（していない）/ refused（断られた）/ unknown（成否が不明）/ done（番号が分かった）
+CREATE=none     # この起動の起票: none（していない）/ unknown（送った。成否が不明。断られたものも）/ done（番号が分かった）
 export CREATED="" # その番号（jq の created_labeled が読む）
 SEEN=""         # 管理対象のラベルが付いているところを見た番号（起票の応答・作成者の一覧・読み直して確かめたラベルの一覧・
                 # 単体取得のどれか）。単体取得の対象と予算の見積もり F に入る
@@ -463,7 +463,7 @@ observe() {
   # まだ何も書き込んでいなければ、未完了の run では Issue を調べない（judge が pending にする）
   if [ "${RUN_STATUS}" != completed ] && [ "${WRITES}" = 0 ]; then return 0; fi
   case "${CREATE}" in
-    refused | unknown) lookup_created || return 1 ;;
+    unknown) lookup_created || return 1 ;;
   esac
   read_list || return 1
   for number in $(tr ' ' '\n' <<< "${SEEN} ${CREATED}" | sort -nu); do
@@ -823,19 +823,16 @@ ${guide}
 この内容は通知したときのものです。\`${BRANCH}\` の最新の実行が成功すると、この Issue は自動で close されます。"
 }
 
-# 起票する。番号を読めなければ成否が不明とし、作成者の一覧から探す
+# 起票する。送ったら、番号を読めなければ成否が不明とし、作成者の一覧から探す。サーバーが断った（4xx）ときも、起票されて
+# いることがある（サーバーの不具合）ので同じに扱う。作成者の一覧もラベルの一覧も反映が遅れうるので、一覧に無いことは
+# 起票されていない証拠にならない（遅れて先頭に現れた起票は、読み終えた範囲にあって見落としうる）。成否が不明な間は judge が
+# 書き込みも終了もしないので、この起動では起票し直さない（見つからなければ失敗する）
 create_issue() {
   local number labels
   compose "${RUN_MARKER}"
   gh_write POST "repos/${GH_REPO}/issues" -f "title=${TITLE}" -f "body=${BODY}" -f "labels[]=${LABEL}" \
     --jq "${COMMON_JQ} [(.number | tostring), (if labeled then \"labeled\" else \"unlabeled\" end)] | @tsv" || OUT=""
-  case "${WRITE}" in
-    none) return 0 ;;
-    refused)
-      CREATE=refused
-      return 0
-      ;;
-  esac
+  [ "${WRITE}" != none ] || return 0
   CREATE=unknown
   IFS=$'\t' read -r number labels <<< "${OUT}"
   if is_number "${number}"; then
@@ -892,7 +889,7 @@ act() {
 # 起票はさらに起票する 1 件の分を足す
 #   直前の確認 K = run 3 + タグ 1 + 一覧 L(P + 1) + ラベルか Issue 2
 #   観測 1 回 O = run 3 + タグ 1 + 一覧 L(P + 1)（起票は L(P + 2)）+ 単体取得 F + ラベル 1
-#     + 作成者の一覧 LOOKUP_PAGES（起票と、起票を断られた後。成否が不明な間は judge が書き込まない）
+#     + 作成者の一覧 LOOKUP_PAGES（起票だけ。起票の後、成否が不明な間は judge が書き込まない）
 #   F = この起動で見た・起票した番号（SEEN ∪ CREATED）のうち DONE でないものの数（起票は起票する 1 件を足す）。observe は
 #     これらを、一覧から消えていれば（人が close したものなど）すべて単体取得する。書き込みの対象もこの中にある
 #   書いた後の観測の回数 N = 確かめる観測 1 + 待った後の観測 R + 待ちを使い切った後の観測 1
@@ -908,7 +905,7 @@ reserve() {
     has "${DONE}" "${number}" || known=$((known + 1))
   done
   case "${ACTION}/${CREATE}" in
-    create/* | */refused) lookup=${LOOKUP_PAGES} ;;
+    create/*) lookup=${LOOKUP_PAGES} ;;
   esac
   [ "${ACTION}" != create ] || grow=1
   check=$((3 + 1 + $(list_cost $((LIST_PAGES + 1))) + 2))

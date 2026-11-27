@@ -7,6 +7,7 @@
 # 時点:     before（判定の後、直前の確認の run の一覧の前に変わる → 書き込まない）/ late（直前の確認の run の一覧の後、run と
 #           Issue の取得の前に変わる → 書き込まない）/ during（直前の確認の後、書き込みと同時に変わる → 次の周で直す）
 # 結果:     ok / refused（HTTP 403。断られた）/ lost（行われたが応答が無い）/ gone（行われず応答も無い）
+#           （起票では refused も gone と同じ: 行われなかったが、成否が不明なものとして見つかるまで待ち、起票し直さずに失敗する）
 # （push と rerun は run と同じ経路なので、during の結果は ok と gone だけ）
 # （late の run と push は、確認の run の一覧を読んだ後に新しい run ができる型で、確認と書き込みの間の競合と同じなので除く）
 # 状態変化: none / run（赤は新しい緑、緑は新しい赤）/ push（新しい run が未完了）/ rerun（同じ run の再実行）/
@@ -90,12 +91,12 @@ label during refused own 0 already-open label-create
 label during lost own 0 already-open label-create
 label during gone own 0 already-open label-create
 create during ok none 0 opened issue-create
-create during refused none 0 opened issue-create issue-create
+create during refused none 1 - issue-create
 create during lost none 0 opened issue-create
 create during gone none 1 - issue-create
 create before ok run 0 nothing-to-close
 create during ok run 0 closed issue-create issue-close
-create during refused run 0 nothing-to-close issue-create
+create during refused run 1 - issue-create
 create during lost run 0 closed issue-create issue-close
 create during gone run 1 - issue-create
 create before ok push 0 pending
@@ -107,12 +108,12 @@ create during ok rerun 0 closed issue-create issue-close
 create during gone rerun 1 - issue-create
 create before ok l-deleted 0 opened label-create issue-create
 create during ok l-deleted 0 opened issue-create
-create during refused l-deleted 0 opened issue-create label-create issue-create
+create during refused l-deleted 1 - issue-create
 create during lost l-deleted 0 opened issue-create
 create during gone l-deleted 1 - issue-create
 create before ok own 0 already-open
 create during ok own 0 already-open issue-create issue-close
-create during refused own 0 already-open issue-create
+create during refused own 1 - issue-create
 create during lost own 0 already-open issue-create issue-close
 create during gone own 1 - issue-create
 update during ok none 0 updated issue-update

@@ -86,10 +86,10 @@ check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-u
 mkdir -p "$ROOT/boundary" || exit 2
 FULL=$SUT
 lc() { if [ "$1" -le 1 ]; then echo 1; else echo $((2 * $1)); fi; } # 一覧を p ページ読む回数（複数ページなら全ページを読み直す）
-need_of() { # P F 起票か(0/1) 起票を断られた後か(0/1) [N（既定 5）]。どの一覧も見積もった後に 1 ページ増える分を数える
-  local k=$((3 + 1 + $(lc $(($1 + 1))) + 2)) o=$((3 + 1 + $(lc $(($1 + 1 + $3))) + $2 + $3 + 1)) l=0 n=${5:-5}
+need_of() { # P F 起票か(0/1) [N（既定 5）]。どの一覧も見積もった後に 1 ページ増える分を数える
+  local k=$((3 + 1 + $(lc $(($1 + 1))) + 2)) o=$((3 + 1 + $(lc $(($1 + 1 + $3))) + $2 + $3 + 1)) l=0 n=${4:-5}
   local k2=$((3 + 1 + $(lc $(($1 + 2))) + 2))
-  [ "$3$4" = 00 ] || l=10
+  [ "$3" = 0 ] || l=10
   if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k2 + 1 + n * o)); else echo $((k + 1 + n * (o + l))); fi
 }
 fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、同じ bot の閉じた Issue（作成者の一覧のページを増やす）
@@ -145,12 +145,12 @@ boundary() { # 名前 セットアップ 反映の遅れのセットアップ �
   eq "予算 $((b - 1))（1 足りない）では書き込まない" "$(writes)" ""
   eq "予算 $((b - 1)) で、理由を出す" "$(printf '%s\n' "$LOG" | grep -c "予算（$((b - 1)) 回）が、次の書き込みとその確認に足りない")" 1
 }
-boundary "ラベルの作成" setup_label lag_label "label-create" "$(need_of 1 0 0 0)"
-boundary "起票" setup_create lag_create "issue-create" "$(need_of 1 0 1 0)"
-boundary "応答を失った起票（作成者の一覧 10 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1 0)" 10
-boundary "更新" setup_update lag_update "issue-update" "$(need_of 1 1 0 0)"
-boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0 0)"
-boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 2 0 0)"
+boundary "ラベルの作成" setup_label lag_label "label-create" "$(need_of 1 0 0)"
+boundary "起票" setup_create lag_create "issue-create" "$(need_of 1 0 1)"
+boundary "応答を失った起票（作成者の一覧 10 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1)" 10
+boundary "更新" setup_update lag_update "issue-update" "$(need_of 1 1 0)"
+boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0)"
+boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 2 0)"
 # 起票の確保量には、応答が失われたときの作成者の一覧と、ラベルが付かなかったときの close とその確認が入っている
 # （起票の確保量ちょうどで、作成者の一覧を 10 ページ読み、後始末の close を確かめるまで行う）
 cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数 後始末の close のときの N
@@ -158,12 +158,12 @@ cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一�
   CASE="予算の境界: $1"
   SUT=$FULL; $2; run_sut
   read -r u m <<< "$(reserve_line 1)"
-  eq "確保量が式どおり" "$m" "$(need_of 1 0 1 0)"
+  eq "確保量が式どおり" "$m" "$(need_of 1 0 1)"
   b=$((u + m))
   # 後始末の close の確保量は、起票した番号（ラベルが無いので SEEN には無い）も単体取得しうる番号に数える
   local u2 m2
   read -r u2 m2 <<< "$(reserve_line 2)"
-  eq "後始末の close の確保量が式どおり（起票した番号を数える）" "$m2" "$(need_of 1 1 0 0 "$4")"
+  eq "後始末の close の確保量が式どおり（起票した番号を数える）" "$m2" "$(need_of 1 1 0 "$4")"
   at_budget "$b" "$2"
   eq "起票の確保量ちょうど（$b）で、ラベルの付かなかった起票を close する" "$(writes)" "issue-create issue-close"
   eq "作成者の一覧" "$(grep -c '^lookup$' "$STUB/ops")" "$3"
@@ -173,17 +173,16 @@ cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一�
 }
 cleanup_at_reserve "起票の後始末" setup_orphan 0 5
 cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 10 ページ。応答を失った後に待ちを 1 回使う）" setup_lost_orphan 10 4
-# 起票を断られた後の書き込みは、観測ごとの作成者の一覧の分を確保する（断られた間に他の起動の Issue が未確認の種別で
-# 現れ、更新する）
+# 起票を断られた後は、ほかの書き込みもしない（断られた間に他の起動の Issue が未確認の種別で現れても更新しない。断られた
+# 起票は成否が不明なものと同じで、見つかるまで書き込みも終了もしない）。作成者の一覧の分を確保する書き込みは起票だけ
 refused_then_update() {
   new completed failure; labeled; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
   hook issue-create 1 sh "jq '. + [{number: 7, state: \"open\", title: \"t\", body: \"<!-- main-red-issue:123 -->\n$K_U\nx\", repository_url: \"https://api.github.com/repos/o/r\", labels: [{name: \"main-red:123\"}], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: \"2000-01-01T00:00:00Z\"}]' issues.json > x; cat x > issues.json"
 }
-CASE="予算の境界: 起票を断られた後の更新"
+CASE="予算の境界: 起票を断られた後は更新しない"
 SUT=$FULL; refused_then_update; run_sut
-eq "書き込み" "$(writes)" "issue-create issue-update"
-read -r u m <<< "$(reserve_line 2)"
-eq "確保量が式どおり（作成者の一覧を観測ごとに足す。断られた後に待ちを 1 回使い、N = 4）" "$m" "$(need_of 1 1 0 1 4)"
+eq "書き込みは起票だけで、確かめられずに失敗する" "$RC/$(writes)" "1/issue-create"
+eq "確保の見積もりは起票の 1 回だけ" "$(printf '%s\n' "$LOG" | grep -c '^main-red-issue: 予算 [0-9]* 回のうち')" 1
 
 # 書いた後に人が多数の Issue を close すると、次の観測は一覧から消えた番号をすべて単体取得する。確保量はこの起動で見た
 # 番号（DONE でないもの）をすべて数えるので、確保量ちょうどの予算で止まらず、1 足りなければ書き込まない
@@ -194,7 +193,7 @@ human_closes_rest() { # 緑で 40 件。最初の close の直前に、人が残
 CASE="予算の境界: 書いた後に人が多数を close"
 SUT=$FULL; human_closes_rest; run_sut
 read -r u m <<< "$(reserve_line 1)"
-eq "確保量が式どおり（見た 40 件を数える）" "$m" "$(need_of 1 40 0 0)"
+eq "確保量が式どおり（見た 40 件を数える）" "$m" "$(need_of 1 40 0)"
 b=$((u + m))
 at_budget "$b" human_closes_rest
 eq "予算 $b（ちょうど）で書き込み、消えた番号を取り直して終わる" "$RC/$(writes)/$(open_numbers)" "0/issue-close/"
@@ -218,7 +217,7 @@ grow_after_reserve() {
 CASE="予算の境界: 見積もった後に一覧が 1 ページ増える"
 SUT=$FULL; grow_after_reserve; run_sut
 read -r u m <<< "$(reserve_line 1)"
-eq "確保量が式どおり" "$m" "$(need_of 1 2 0 0)"
+eq "確保量が式どおり" "$m" "$(need_of 1 2 0)"
 b=$((u + m))
 at_budget "$b" grow_after_reserve
 eq "予算 $b（ちょうど）で書き込む" "$(writes)" "issue-close"

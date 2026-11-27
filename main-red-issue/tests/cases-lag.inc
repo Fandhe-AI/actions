@@ -43,14 +43,20 @@ for line in '@502 gh: Forbidden (HTTP 403)' '@502 gh: Bad Gateway (HTTP 502)\nHT
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
   check "起票の成否が分からない応答: $line" 1 ""; one_create
 done
+# 断られた応答（4xx。408 を除く）は後回しにしてやり直す（close。応答を受け取った close は再送しない）。起票は、断られても
+# 成否が不明なものと同じに扱い、起票し直さない
 for line in '@403 gh: upstream said (HTTP 502)' '@422 gh: Validation Failed (HTTP 502)\nHTTP 201' '@429 HTTP 201 Created' '@404 gh: x (HTTP 503)'; do
+  new completed success; issue 1; printf '%s\n' "$line" > "$STUB/fail/issue-close"
+  check "close を断られた応答なら、やり直す: $line" 0 closed; eq "2 回" "$(op_count issue-close)" 2
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
-  check "起票を断られた応答なら、やり直す: $line" 0 opened; eq "2 回" "$(op_count issue-create)" 2
+  check "起票を断られた応答でも、起票し直さない: $line" 1 ""; one_create
 done
 # 本文の無い応答と空の本文でも、状態行で分類する（$(...) が出力の末尾の改行を削っても、状態は 1 行目から取る）
 for line in '@403~ gh: Forbidden' '@403_ gh: Forbidden' '@422~ gh: x' '@429~ gh: x'; do
+  new completed success; issue 1; printf '%s\n' "$line" > "$STUB/fail/issue-close"
+  check "本文の無い・空の拒否の応答なら、close をやり直す: $line" 0 closed; eq "2 回" "$(op_count issue-close)" 2
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
-  check "本文の無い・空の拒否の応答なら、起票をやり直す: $line" 0 opened; eq "2 回" "$(op_count issue-create)" 2
+  check "本文の無い・空の拒否の応答でも、起票し直さない: $line" 1 ""; one_create
 done
 for line in '@502~ gh: x' '@408~ gh: x' '@500_ gh: x'; do
   new completed failure; labeled; printf '%s\n' "$line" > "$STUB/fail/issue-create"
@@ -82,8 +88,25 @@ new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"; echo '
 check "断られたはずの起票がある" 0 opened; one_create
 new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"; echo '[]' > "$STUB/list.json"; printf 'gh: x (HTTP 502)\n%.0s' 1 2 > "$STUB/fail/lookup"
 check "断られた後、作成者の一覧を取得できるまで起票し直さない" 0 opened; one_create
+# 断られた起票は、成否が不明な起票と同じに扱う（一覧に無いことは、起票されていない証拠にならない。README の「起票」）。
+# 本当に断られた（起票されていない）ときも、同じ起動では起票し直さず、見つからないまま起票せずに失敗する
 new completed failure; labeled; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-check "断られた後は、作成者の一覧を見てから起票し直す" 0 opened; eq "書き込みと作成者の一覧" "$(grep -E '^(issue-create|lookup)$' "$STUB/ops" | uniq | tr '\n' ' ')" "issue-create lookup issue-create "
+check "断られた起票は、起票されていなくても起票し直さずに失敗" 1 ""; one_create; eq "書き込みは起票だけ" "$(writes)" issue-create
+eq "観測ごとに作成者の一覧で探す（断られた後の観測・待った後の 2 回・待ちを使い切った後の観測）" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票がまだ無い$')" 4
+eq "Issue を残さない" "$(open_numbers)" ""
+# 断られたように見えて起票されていて、作成者の一覧とラベルの一覧の両方が遅れ、後の回の観測からしか起票を返さない
+new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"; hook issue-create 1 sh 'cat issues.json > creator.json; cat issues.json > list.json'
+hook lookup 3 hide creator.json; hook lookup 3 hide list.json
+check "断られたように見えた起票が、どの一覧にも遅れて現れる" 0 opened; one_create
+eq "見つかるまで探す" "$(printf '%s\n' "$LOG" | grep -cE 'この起動の起票(がまだ無い|を見つけた)$')" 3
+# 作成者の一覧が 2 ページ以上で、遅れていた起票が 1 回目を読んだ後に先頭へ現れる（先頭に増えたのと区別できず、その観測では
+# 見落とす）。ラベルの一覧も遅れているが、起票し直さずに次の観測で見つける
+new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"
+edit '. + [range(100; 250) | {number: ., state: "closed", title: "t", body: "x", repository_url: "https://api.github.com/repos/o/r",
+  labels: [], user: {login: "github-actions[bot]", type: "Bot"}, created_at: (now - 60 | todate)}]'
+hook issue-create 1 sh 'cat issues.json > creator.json; echo "[]" > list.json'; hook lookup 2 hide creator.json
+check "遅れていた起票が、作成者の一覧の 1 回目の後に先頭へ現れる" 0 opened; one_create
+eq "1 回目の観測は見落とし、次の観測の 1 回目で見つける" "$(grep -F 'state=all' "$STUB/calls" | grep -oE -- '-F page=[0-9]+' | tr '\n' ' ')" "-F page=1 -F page=2 -F page=1 "
 new completed failure; labeled
 check "断られていなければ、作成者の一覧を見ない" 0 opened; eq "作成者の一覧" "$(op_count lookup)" 0
 new completed failure; labeled; : > "$STUB/drop-label"; hook run-list 3 edit 'map(.body |= sub("<!-- main-red-by:9001-1 -->"; "x"))'
@@ -114,12 +137,12 @@ check "起動の目印が書かれた他の Issue からラベルが外されて
 for body in '<!-- main-red-by:9001-1 -->' '<!-- main-red-issue:123 -->' '<!-- main-red-issue:123 -->\n<!-- main-red-by:9001-11 -->' '<!-- main-red-issue:123 -->\n<!-- main-red-by:19001-1 -->' \
   '<!-- main-red-issue:1234 -->\n<!-- main-red-by:9001-1 -->'; do
   new completed failure; labeled; issue 1 "| .labels = [] | .body = \"$body\""; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-  check "似た目印の Issue を自分の起票とみなさない: $body" 0 opened; eq "起票し直す" "$(op_count issue-create)" 2; eq "触らない" "$(open_numbers)" "1 2"
+  check "似た目印の Issue を自分の起票とみなさない: $body" 1 ""; one_create; eq "見つけない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 0; eq "触らない" "$(open_numbers)" "1"
 done
 new completed failure; labeled; issue 1 '| .labels = [] | .user = {login: "someone", type: "User"} | .body = "<!-- main-red-issue:123 -->\n<!-- main-red-by:9001-1 -->"'; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-check "他人が目印を書いた Issue を自分の起票とみなさない" 0 opened; eq "触らない" "$(open_numbers)" "1 2"
+check "他人が目印を書いた Issue を自分の起票とみなさない" 1 ""; one_create; eq "見つけない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 0; eq "触らない" "$(open_numbers)" "1"
 new completed failure; labeled; issue 1 '| .labels = [] | .pull_request = {} | .body = "<!-- main-red-issue:123 -->\n<!-- main-red-by:9001-1 -->"'; echo 'gh: x (HTTP 403)' > "$STUB/fail/issue-create"
-check "目印を書いた PR を自分の起票とみなさない" 0 opened; eq "触らない" "$(open_numbers)" "1 2"
+check "目印を書いた PR を自分の起票とみなさない" 1 ""; one_create; eq "見つけない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票を見つけた$')" 0; eq "触らない" "$(open_numbers)" "1"
 new completed failure; labeled; issue 1 "$unv"
 check "更新の本文に起動の目印を入れない" 0 updated; eq "目印" "$(last .body | grep -c main-red-by)" 0
 new completed failure; labeled; issue 1 "$unv"; hook run-list 3 edit 'map(.labels = [])'
