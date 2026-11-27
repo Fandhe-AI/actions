@@ -124,7 +124,7 @@ PYTHON
   expect "UTF-8 の判定で不正なもの" "$(LC_ALL=C grep -aEvxc -- "${UTF8_RE}" "$names")" \
     "$(($(wc -l < "$names") - $(wc -l < "$valid")))"
 }
-for f in depth depth-yamllint detect run yamllint; do
+for f in depth depth-yamllint detect run run-report yamllint yamllint-report; do
   [ -s "$ROOT/steps/$f.sh" ] || { echo "$f の run を取り出せない" >&2; exit 2; }
   case "$(cat "$ROOT/steps/$f.sh")" in
     *'${{'*) ng "$f の run に式が直接書かれている" ;;
