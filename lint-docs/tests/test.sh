@@ -1076,8 +1076,20 @@ if [ "$1" = --stdin ]; then
   [ -z "${LD_SAMPLE_ERR:-}" ] || printf '%s\n' "$LD_SAMPLE_ERR" >&2
   exit "${LD_SAMPLE_RC:-0}"
 fi
+# --help の使い方の表示（LD_STUB_HELP_RC で終了コード、LD_STUB_HELP があればその内容）
+usage='Usage: markdownlint [options] [files|directories|globs...]'
+if [ "$1" = --help ]; then
+  printf ' warnings=%s\n' "${NODE_NO_WARNINGS:-on}" >> "$LD_REC"
+  printf '%s\n' "${LD_STUB_HELP-$usage}"
+  exit "${LD_STUB_HELP_RC:-0}"
+fi
 printf ' warnings=%s\n' "${NODE_NO_WARNINGS:-on}" >> "$LD_REC"
-echo stdout-line
+# stdout は LD_STUB_STDOUT（help なら使い方の表示、空なら何も出さない）か stdout-line
+case "${LD_STUB_STDOUT-stdout-line}" in
+  help) printf '%s\n' "$usage" ;;
+  '') ;;
+  *) printf '%s\n' "${LD_STUB_STDOUT-stdout-line}" ;;
+esac
 # --json --output <ファイル> のファイルに、LD_STUB_JSON（none ならファイルを作らない）か、既定の診断
 # （終了コードが 0 なら空）を書く。LD_STUB_ERR があれば stderr に出す
 json=
@@ -1140,7 +1152,7 @@ markdownlint $MD_OPTS [--ignore-path=$ROOT/ig] $GLOB_ARGS"
 expect "changed の終了コード" "$RC" 1
 if [ ! -e "$ROOT/ig" ]; then ok; else ng "使い終わった ignore ファイルが残った"; fi
 case "$LOG" in
-  *stdout-line* | *stdin-out* | *config-err* | *全件を検査します*) ng "changed のログ: $LOG" ;;
+  *stdin-out* | *config-err* | *全件を検査します*) ng "changed のログ: $LOG" ;;
   *'a.md:1 error MD000'*) ok ;;
   *) ng "changed の診断が出ない: $LOG" ;;
 esac
@@ -1335,6 +1347,17 @@ LD_STUB_JSON=none guard markdownlint "終了コード 1 でファイルなし" 1
 LD_STUB_JSON='' guard markdownlint "終了コード 1 で空のファイル" 1 fail 1
 LD_STUB_JSON='[]' guard markdownlint "終了コード 1 で空の配列" 1 fail 1
 LD_STUB_JSON="[$MD_ERR" guard markdownlint "終了コード 1 で途中で切れた JSON" 1 fail 1
+# 変換器の理由（node の例外の出力も含みうる）は ::stop-commands:: の内側にだけ出る
+inside() { # ログの中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
+  awk -v want="$1" '
+    /^::stop-commands::/ { m = substr($0, 18); on = 1; next }
+    on && $0 == "::" m "::" { on = 0; closed++; next }
+    index($0, want) { if (on) i++; else o++ }
+    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "$LOG"
+}
+LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
+if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
+case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "変換器の失敗の案内: $LOG" ;; esac
 LD_STUB_JSON="$TRACE" guard markdownlint "終了コード 1 で JSON でないファイル" 1 fail 1
 LD_STUB_JSON="$MD_ERR" guard markdownlint "終了コード 1 で配列でない JSON" 1 fail 1
 for bad in '"fileName":"a.md",' '"fileName":"",' '"lineNumber":1,' '"lineNumber":0,' '"lineNumber":"1",' \
@@ -1373,7 +1396,38 @@ LD_STUB_JSON="[$MD_NL]" guard markdownlint "名前に改行を含む診断" 1 pa
 LD_STUB_JSON="[$MD_U16]" guard markdownlint "UTF-16 として不正な名前" 1 pass \
   '"path":"'$'\xef\xbf\xbd\xe8\xaa\xac''.md"'
 LD_STUB_JSON='' guard markdownlint "終了コード 0 で空のファイル" 0 pass '[]'
-LD_STUB_JSON=none guard markdownlint "終了コード 0 でファイルなし（検査するファイルが無い）" 0 pass '[]'
+# 終了コード 0 でファイルが無いのは、検査するファイルが 0 件の分岐（0.49.1 までは --help と同じ使い方を stdout に、
+# 0.50.0 からは `No matching files found` を stderr に出す）と確かめられたときだけ成功
+LD_STUB_JSON=none LD_STUB_STDOUT=help guard markdownlint "終了コード 0 でファイルなし（使い方の表示）" 0 pass '[]'
+LD_STUB_JSON=none LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found' \
+  guard markdownlint "終了コード 0 でファイルなし（No matching files found）" 0 pass '[]'
+LD_STUB_JSON=none guard markdownlint "終了コード 0 でファイルなし（使い方でない stdout）" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT='' guard markdownlint "終了コード 0 でファイルなし（出力なし）" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP='Usage: other' guard markdownlint "終了コード 0 で --help と違う使い方" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP_RC=1 guard markdownlint "終了コード 0 で --help が失敗" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_HELP='' guard markdownlint "終了コード 0 で --help が空" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help LD_STUB_ERR='No matching files found' \
+  guard markdownlint "終了コード 0 で使い方と No matching files found" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=x LD_STUB_ERR='No matching files found' guard markdownlint "終了コード 0 で stdout と No matching" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found.' guard markdownlint "終了コード 0 で違う stderr" 0 fail 1
+LD_STUB_JSON='' LD_STUB_STDOUT='' LD_STUB_ERR='No matching files found' guard markdownlint "ファイルがあって No matching" 0 fail 1
+LD_STUB_JSON=none LD_STUB_STDOUT=help guard markdownlint "終了コード 1 でファイルなしと使い方" 1 fail 1
+# 使い方の表示のオプションは、0 件と見分けられないので glob に指定できない（markdownlint を動かさない）
+for glob in --help -h -dh --help=x 'docs/-h.md' --ignore-path=x.h; do
+  REC=$ROOT/rec RT=$ROOT/run-temp
+  rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
+  LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'*.md\n'"$glob" \
+    CHANGED_MODE='' CHANGED_IGNORE_FILE='' USE_REVIEWDOG=false EVENT_NAME=pull_request HEAD_REPO=o/r BASE_REPO=o/r \
+    RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=none LC_ALL=$SUT_LC step run 2>&1)
+  rc=$?
+  case "$glob" in
+    docs/* | --ignore-path=*) expect "glob の ${glob}（使い方の表示ではない）" "$rc:$(grep -c '^markdownlint \[--json' "$REC")" 1:1 ;;
+    *)
+      expect "glob の ${glob}" "$rc:$(grep -c '^markdownlint' "$REC")" 1:0
+      case "$LOG" in *'使い方の表示のオプション'*) ok ;; *) ng "glob の ${glob} のログ: $LOG" ;; esac
+      ;;
+  esac
+done
 LD_STUB_JSON="[$MD_WARN]" guard markdownlint "終了コード 0 で warning" 0 pass '"path":"a.md"'
 # 名前に改行を含む診断は、ログでも 1 件 1 行（JSON の文字列）になる
 LD_STUB_JSON="[$MD_NL]" LD_STUB_RC=1 command_of full "" false
@@ -1415,6 +1469,16 @@ LD_YL_PROBLEMS='[["./a.yaml", 1, 1, "error", "x"]]' guard yamllint "終了コー
 LD_YL_OUT=$'./a.yaml:1:1: [error] x (y)\n' guard yamllint "終了コード 1 でテキストの診断" 1 fail 1
 LD_YL_PROBLEMS=$YL_DIAG LD_YL_OUT=$'\n' guard yamllint "終了コード 1 で空の行" 1 fail 1
 LD_YL_OUT='{"path": "a", "line": 1, "column": 1, "level": "error", "message": "x"}' guard yamllint "終了コード 1 で最後の行が途中で切れた" 1 fail 1
+if [ -n "$REAL_PY" ]; then
+  LD_YL_OUT=$'not json\n' LD_YL_RC=1 yl_of false o/r
+  if inside '診断の JSON を読めない理由: 診断の 1 行目が JSON ではありません'; then ok; else ng "yamllint の変換器の理由の位置: $LOG"; fi
+  case "$LOG" in *'理由は上のログにあります'*) ok ;; *) ng "yamllint の変換器の失敗の案内: $LOG" ;; esac
+  # 改行で終わらない stdout・stderr の後でも、終わりの行は行頭にある
+  LD_YL_OUT='tail-of-stdout' LD_YL_ERR='tail-of-stderr' LD_YL_RC=1 yl_of false o/r
+  if inside 'tail-of-stdout' && inside 'tail-of-stderr'; then ok; else ng "改行で終わらない yamllint の出力: $LOG"; fi
+else
+  skip=$((skip + 1))
+fi
 for bad in '"path": "", "line": 1, "column": 1, "level": "error", "message": "x"' \
   '"line": 1, "column": 1, "level": "error", "message": "x"' \
   '"path": "a", "line": -1, "column": 1, "level": "error", "message": "x"' \
@@ -1502,6 +1566,10 @@ new_repo; echo '{"MD041": "warning"}' > .markdownlint.json
 real_guard "error と warning の違反" pass 1 '"path":"docs/a.md"'
 new_repo; printf 'x\n#bad\n' > $'docs/new\nline.md'
 real_guard "名前に改行を含むファイルの違反" pass 1 '"path":"docs/new\nline.md"'
+# 検査するファイルが 0 件（Markdown の無いリポジトリ）は、全件のモードでも成功する
+new_repo; GLOBS='no-such-dir/**/*.md'
+real_guard "検査するファイルが 0 件" pass 0 '[]'
+case "$LOG" in *'一致するファイルが 0 件です'*) ok ;; *) [ -z "$PREFIX" ] || ng "0 件のログ: $LOG" ;; esac
 
 # 実物の yamllint（第 4 引数の python に導入したもの）で、差し替えと判定を確かめる
 real_yl() { # 名前 fail か pass 終了コード（実物では使わない） 失敗の終了コード か rdjson に含まれるもの

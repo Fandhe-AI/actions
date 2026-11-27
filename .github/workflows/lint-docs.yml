@@ -790,6 +790,17 @@ jobs:
             echo "::error::markdownlint-globs が空です"
             exit 1
           fi
+          # 使い方の表示（--help・-h を含む短いオプションの並び）は、下で「検査するファイルが 0 件」と見分けられないので扱わない
+          for glob in "${globs[@]}"; do
+            case "${glob}" in
+              --help | --help=* | -*h*)
+                if [[ "${glob}" == --help* ]] || [[ "${glob}" =~ ^-[A-Za-z]+$ ]]; then
+                  echo "::error::markdownlint-globs に使い方の表示のオプション（--help・-h）は指定できません"
+                  exit 1
+                fi
+                ;;
+            esac
+          done
 
           # ---- markdownlint の導入 ----
           # `npx --yes <pkg>` 方式は取らない: npx は初回実行時にインストール警告
@@ -843,6 +854,7 @@ jobs:
           # 実行の失敗とみなされるので出さない（見本の検査と同じ）
           json="${RUNNER_TEMP}/markdownlint.json"
           err="${RUNNER_TEMP}/markdownlint.err"
+          stdout="${RUNNER_TEMP}/markdownlint.stdout"
           rdjson="${RUNNER_TEMP}/markdownlint.rdjson"
           # 前の内容が残っていると、markdownlint が書かなかったときに取り違えるので、無いことを確かめる
           if [ -e "${json}" ] || [ -L "${json}" ]; then
@@ -851,11 +863,10 @@ jobs:
           fi
           set +e
           if [ "${use_changed}" -eq 1 ]; then
-            # 検査するファイルが無いと使い方が stdout に出る（終了コードは 0、診断のファイルは作らない）ので捨てる
             NODE_NO_WARNINGS=1 "${markdownlint_bin}" --json --output "${json}" --ignore-path="${CHANGED_IGNORE_FILE}" \
-              "${globs[@]}" > /dev/null 2> "${err}"
+              "${globs[@]}" > "${stdout}" 2> "${err}"
           else
-            NODE_NO_WARNINGS=1 "${markdownlint_bin}" --json --output "${json}" "${globs[@]}" 2> "${err}"
+            NODE_NO_WARNINGS=1 "${markdownlint_bin}" --json --output "${json}" "${globs[@]}" > "${stdout}" 2> "${err}"
           fi
           rc=$?
           set -e
@@ -864,17 +875,40 @@ jobs:
             rm -f -- "${CHANGED_IGNORE_FILE}" 2> /dev/null || true
           fi
 
+          # ---- 検査するファイルが 0 件か ----
+          # 終了コード 0 で診断のファイルが無いのを成功とみなすのは、markdownlint-cli が「glob と ignore に一致する
+          # ファイルが 0 件」の分岐を通ったと出力から確かめられたときだけにする（それ以外は失敗）。この分岐は
+          # 0.49.1 までは使い方（program.help()）を stdout に出し、0.50.0 からは `No matching files found` を
+          # stderr に出す（どちらも終了コード 0 で、診断のファイルを作らない）。使い方は同じ markdownlint の --help と
+          # バイト列で比べる（0.28.1〜0.49.1 で一致を確かめた）。glob・ignore の展開を markdownlint の外で
+          # 同じに再現するのは版ごとに実装が違って確実でないので、外での列挙はしない。changed-only で対象が 0 件の
+          # ときも markdownlint を起動して同じく確かめる（--json・--output を受け付ける版かも確かめられる）
+          no_input=0
+          if [ "${rc}" -eq 0 ] && [ ! -e "${json}" ] && [ ! -L "${json}" ]; then
+            help="${RUNNER_TEMP}/markdownlint.help"
+            none="${RUNNER_TEMP}/markdownlint.none"
+            if [ ! -s "${err}" ] && [ -s "${stdout}" ]; then
+              help_rc=0
+              NODE_NO_WARNINGS=1 "${markdownlint_bin}" --help > "${help}" 2> /dev/null || help_rc=$?
+              if [ "${help_rc}" -eq 0 ] && [ -s "${help}" ] && cmp -s -- "${stdout}" "${help}"; then
+                no_input=1
+              fi
+            elif [ ! -s "${stdout}" ] && printf 'No matching files found\n' > "${none}" && cmp -s -- "${err}" "${none}"; then
+              no_input=1
+            fi
+          fi
+
           # ---- 診断の JSON の検査と、ログの行・reviewdog の rdjson への変換 ----
-          # 引数は 診断のファイル・終了コード・rdjson の出力先。標準出力にログの行（1 件 1 行。制御文字を含む
+          # 引数は 診断のファイル・終了コード・rdjson の出力先・検査するファイルが 0 件か（1 か 0）。標準出力にログの行（1 件 1 行。制御文字を含む
           # パス・メッセージは JSON の文字列にする）を出し、形が違えば理由を stderr に出して 1 で終わる。
           # 各要素は fileName・lineNumber・ruleNames・ruleDescription を持つ（severity は 0.46.0 から。無い旧版は
           # warning を持たず、すべて error）。終了コード 1 は 1 件以上の診断（0.46.0 は warning だけでも 1）、
-          # 0 は warning だけ。0 で検査するファイルが無いときはファイルを作らない。rdjson には重大度を載せない
+          # 0 は warning だけ。ファイルが無いのは、終了コード 0 で検査するファイルが 0 件と確かめたときだけ。rdjson には重大度を載せない
           # （fail-level の扱いを errorformat のときと変えない）
           IFS= read -r -d '' convert << 'JS' || true
           'use strict';
           const fs = require('fs');
-          const [file, rcText, rdjsonFile] = process.argv.slice(1);
+          const [file, rcText, rdjsonFile, noInput] = process.argv.slice(1);
           const rc = Number(rcText);
           const fail = (why) => {
             process.stderr.write(why + '\n');
@@ -888,7 +922,7 @@ jobs:
           }
           let results = [];
           if (text === null) {
-            if (rc !== 0) fail('診断のファイルがありません');
+            if (rc !== 0 || noInput !== '1') fail('診断のファイルがありません（検査するファイルが 0 件とも確かめられません）');
           } else if (text.trim() !== '') {
             try {
               results = JSON.parse(text);
@@ -941,20 +975,35 @@ jobs:
           conv_rc=0
           conv_err=""
           if [ "${rc}" -eq 0 ] || [ "${rc}" -eq 1 ]; then
-            conv_err=$(node -e "${convert}" "${json}" "${rc}" "${rdjson}" 2>&1 > "${log}") || conv_rc=$?
+            conv_err=$(node -e "${convert}" "${json}" "${rc}" "${rdjson}" "${no_input}" 2>&1 > "${log}") || conv_rc=$?
           fi
 
           # ---- 診断は reviewdog の有無にかかわらず必ずログへ出す ----
           # 出力には呼び出し側リポジトリのファイル名が含まれるため、::stop-commands:: で
-          # 挟んで workflow command として解釈されないようにする。JSON を読めないときはファイルをそのまま出す
+          # 挟んで workflow command として解釈されないようにする。JSON を読めないときはファイルと、変換器の
+          # 理由（node の例外の出力も含みうる）もこの内側に出す。stdout は、検査するファイルが 0 件の使い方の表示なら
+          # その旨だけを出す。改行で終わらないファイル（壊れた JSON など）の後には改行を足し、終わりの行
+          # （::<marker>::）が必ず行頭に来るようにする（同じ行に続くと、そこで workflow command が再開されない）
+          show() {
+            cat -- "$1"
+            if [ -s "$1" ] && [ -n "$(tail -c 1 -- "$1")" ]; then echo; fi
+          }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- markdownlint diagnostics -----"
           echo "::stop-commands::${marker}"
-          cat "${log}"
-          if [ "${conv_rc}" -ne 0 ] && [ -f "${json}" ]; then
-            cat "${json}"
+          if [ "${no_input}" -eq 1 ]; then
+            echo "markdownlint: glob と ignore に一致するファイルが 0 件です"
+          else
+            show "${stdout}"
           fi
-          cat "${err}"
+          show "${log}"
+          if [ "${conv_rc}" -ne 0 ]; then
+            if [ -f "${json}" ]; then
+              show "${json}"
+            fi
+            printf '診断の JSON を読めない理由: %s\n' "${conv_err}"
+          fi
+          show "${err}"
           echo "::${marker}::"
           echo "-----------------------------------"
 
@@ -976,14 +1025,15 @@ jobs:
               exit "${rc}"
               ;;
           esac
-          if [ -s "${err}" ]; then
+          # 0.50.0 からの `No matching files found`（検査するファイルが 0 件）だけは、上で確かめた stderr の出力
+          if [ -s "${err}" ] && [ "${no_input}" -eq 0 ]; then
             echo "::error::markdownlint の実行に失敗しました（stderr に出力があります。設定ファイル・引数と、markdownlint-version が 0.28.1 以上であることを確認してください）"
             echo "終了コード: ${rc}"
             exit 1
           fi
+          # 理由はログの stop-commands の内側に出した（ここには出さない）
           if [ "${conv_rc}" -ne 0 ]; then
-            echo "::error::markdownlint の実行に失敗しました（診断の JSON を読めません。設定ファイル・引数を確認してください）"
-            echo "理由: ${conv_err}"
+            echo "::error::markdownlint の実行に失敗しました（診断の JSON を読めません。理由は上のログにあります。設定ファイル・引数を確認してください）"
             echo "終了コード: ${rc}"
             exit 1
           fi
@@ -1298,14 +1348,21 @@ jobs:
             conv_err=$(python -I -c "${convert}" "${out}" "${rc}" "${rdjson}" 2>&1 > "${log}") || conv_rc=$?
           fi
 
+          # markdownlint ジョブと同じく、変換器の理由も stop-commands の内側に出し、改行で終わらない出力の後には
+          # 改行を足す（終わりの行を必ず行頭に置く）
+          show() {
+            cat -- "$1"
+            if [ -s "$1" ] && [ -n "$(tail -c 1 -- "$1")" ]; then echo; fi
+          }
           marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "----- yamllint diagnostics -----"
           echo "::stop-commands::${marker}"
-          cat "${log}"
+          show "${log}"
           if [ "${conv_rc}" -ne 0 ]; then
-            cat "${out}"
+            show "${out}"
+            printf '診断の JSON を読めない理由: %s\n' "${conv_err}"
           fi
-          cat "${err}"
+          show "${err}"
           echo "::${marker}::"
           echo "-------------------------------"
 
@@ -1329,9 +1386,9 @@ jobs:
             echo "終了コード: ${rc}"
             exit 1
           fi
+          # 理由はログの stop-commands の内側に出した（ここには出さない）
           if [ "${conv_rc}" -ne 0 ]; then
-            echo "::error::yamllint の実行に失敗しました（診断の JSON を読めません。設定ファイル・対象パス・引数を確認してください）"
-            echo "理由: ${conv_err}"
+            echo "::error::yamllint の実行に失敗しました（診断の JSON を読めません。理由は上のログにあります。設定ファイル・対象パス・引数を確認してください）"
             echo "終了コード: ${rc}"
             exit 1
           fi
