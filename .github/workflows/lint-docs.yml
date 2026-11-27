@@ -832,13 +832,15 @@ jobs:
           fi
 
           # ---- lint 実行（違反は stderr、非 0 終了） ----
+          # Node 自身の警告（DeprecationWarning など）も stderr に出て診断に混ざり、下の診断の形の確認で
+          # 失敗になるので出さない（見本の検査と同じ）
           out="${RUNNER_TEMP}/markdownlint.out"
           set +e
           if [ "${use_changed}" -eq 1 ]; then
             # 検査するファイルが無いと使い方が stdout に出る（終了コードは 0）ので捨てる
-            "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
+            NODE_NO_WARNINGS=1 "${markdownlint_bin}" --ignore-path="${CHANGED_IGNORE_FILE}" "${globs[@]}" > /dev/null 2> "${out}"
           else
-            "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
+            NODE_NO_WARNINGS=1 "${markdownlint_bin}" "${globs[@]}" 2> "${out}"
           fi
           rc=$?
           set -e
@@ -858,15 +860,37 @@ jobs:
           echo "-----------------------------------"
 
           # ---- 「lint ツール自体の失敗」を fail-open させないためのガード ----
-          # markdownlint-cli は違反検出も設定ファイル不正も同じ rc=1 を返すため、
-          # 終了コードだけでは区別できない。reviewdog モード（特に fail-level: none）
-          # では、解析できる診断行が 1 件も無いのに非 0 終了した場合、reviewdog は
-          # 何も報告せずジョブが緑になってしまう。診断行の有無で実行失敗を検知する
-          if [ "${rc}" -ne 0 ] && ! grep -qE ':[0-9]+[: ]' "${out}"; then
-            echo "::error::markdownlint の実行に失敗しました（診断行を 1 件も解析できませんでした。設定ファイル・引数を確認してください）"
-            echo "終了コード: ${rc}"
-            exit 1
-          fi
+          # reviewdog モード（特に fail-level: none）とフォールバックでは、解析できる診断が無いまま reviewdog に渡すと
+          # 何も報告せずジョブが緑になる。そこで終了コードの意味と出力の形の両方で、違反と実行の失敗を分ける。
+          # markdownlint-cli の終了コードは 0（error なし）・1（error あり）・2（-o に書けない）・3（-r を読めない）・
+          # 4（想定外の失敗。設定の誤りなど）
+          # （https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes）。
+          # 0 と 1 以外は、出力によらず失敗にする（スタックトレースの `helpers.cjs:369:7` などを診断と取り違えない）。
+          # 1 でも違反とは限らない（--config の読めない設定は 4 を error の 1 で上書きし、Node の起動の失敗や
+          # 未捕捉の例外も 1 で終わる）。空でない出力のすべての行が診断の形（パス:行[:桁] 重大度 ルール名 …）で、
+          # error の行が 1 件以上あるときだけ違反とみなす。grep の終了コードは 0（ある）・1（無い）・2 以上
+          # （grep の失敗）を分け、失敗は診断でないとみなす。LC_ALL=C で、どのバイトも `.` に一致させる
+          case "${rc}" in
+            0) ;;
+            1)
+              diag=0 errs=1
+              if [ -s "${out}" ]; then
+                LC_ALL=C grep -aqvE '^.+:[0-9]+(:[0-9]+)? (error|warning) [^[:space:]]' "${out}" || diag=$?
+                errs=0
+                LC_ALL=C grep -aqE '^.+:[0-9]+(:[0-9]+)? error [^[:space:]]' "${out}" || errs=$?
+              fi
+              if [ "${diag}" != 1 ] || [ "${errs}" != 0 ]; then
+                echo "::error::markdownlint の実行に失敗しました（終了コード 1 の出力が診断の形だけではありません。設定ファイル・引数を確認してください）"
+                echo "終了コード: ${rc}"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::markdownlint の実行に失敗しました（違反の終了コード 1 ではありません。設定ファイル・引数を確認してください）"
+              echo "終了コード: ${rc}"
+              exit "${rc}"
+              ;;
+          esac
 
           if [ "${use_rd}" -eq 0 ]; then
             # reviewdog フォールバック時のみ fail-level を尊重する。
@@ -1065,7 +1089,8 @@ jobs:
           # ---- lint 実行（yamllint は違反を stdout に出す） ----
           out="${RUNNER_TEMP}/yamllint.out"
           set +e
-          yamllint -f parsable "${config_args[@]+"${config_args[@]}"}" "${targets[@]}" \
+          # Python の警告も同じ出力に混ざり、下の診断の形の確認で失敗になるので出さない
+          PYTHONWARNINGS=ignore yamllint -f parsable "${config_args[@]+"${config_args[@]}"}" "${targets[@]}" \
             > "${out}" 2>&1
           rc=$?
           set -e
@@ -1078,14 +1103,34 @@ jobs:
           echo "-------------------------------"
 
           # ---- 「lint ツール自体の失敗」を fail-open させないためのガード ----
-          # yamllint は使い方の誤り（rc=2）・対象パス不在（rc=255）を違反検出（rc=1）と
-          # 区別するが、念のため診断行の有無でも判定する。reviewdog モード
-          # （特に fail-level: none）で「何も報告せず緑」になるのを防ぐ
-          if [ "${rc}" -gt 1 ] || { [ "${rc}" -ne 0 ] && ! grep -qE ':[0-9]+[: ]' "${out}"; }; then
-            echo "::error::yamllint の実行に失敗しました（設定ファイル・対象パス・引数を確認してください）"
-            echo "終了コード: ${rc}"
-            exit 1
-          fi
+          # markdownlint ジョブと同じ基準（終了コードの意味と出力の形）で、違反と実行の失敗を分ける。
+          # yamllint の終了コードは 0（error なし）・1（error あり）。--strict を渡さないので warning では 2 にならない
+          # （https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings）。
+          # それ以外は失敗（2 は引数の誤り、255 は設定の誤り・読めないファイル）なので、出力によらず失敗にする。
+          # 1 でも違反とは限らない（Python の未捕捉の例外も 1 で終わり、それまでに出した診断が出力に残る）。
+          # 空でない出力のすべての行が parsable の形（パス:行:桁: [重大度] …）で、[error] の行が 1 件以上あるときだけ
+          # 違反とみなす。grep の失敗は診断でないとみなす
+          case "${rc}" in
+            0) ;;
+            1)
+              diag=0 errs=1
+              if [ -s "${out}" ]; then
+                LC_ALL=C grep -aqvE '^.+:[0-9]+:[0-9]+: \[(error|warning)\] ' "${out}" || diag=$?
+                errs=0
+                LC_ALL=C grep -aqE '^.+:[0-9]+:[0-9]+: \[error\] ' "${out}" || errs=$?
+              fi
+              if [ "${diag}" != 1 ] || [ "${errs}" != 0 ]; then
+                echo "::error::yamllint の実行に失敗しました（終了コード 1 の出力が診断の形だけではありません。設定ファイル・対象パス・引数を確認してください）"
+                echo "終了コード: ${rc}"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::yamllint の実行に失敗しました（違反の終了コード 1 ではありません。設定ファイル・対象パス・引数を確認してください）"
+              echo "終了コード: ${rc}"
+              exit 1
+              ;;
+          esac
 
           if [ "${use_rd}" -eq 0 ]; then
             # reviewdog フォールバック時のみ fail-level を尊重する

@@ -191,8 +191,9 @@ echo "${sha}"
 ## テスト
 
 `changed-only` の判定と markdownlint の実行は `lint-docs/tests/test.sh` で、`lint-docs.yml` から取り出した `run` の
-まま、実際の git 履歴を使った一時リポジトリに対して検査する。`lint-docs/` と `lint-docs.yml` を変更した PR と main
-への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の markdownlint-cli を導入して ubuntu（bash 5）と
+まま、実際の git 履歴を使った一時リポジトリに対して検査する。markdownlint と yamllint の実行の失敗の判定（終了コードと
+出力の形）も、同じく取り出した `run` を偽の linter・reviewdog で動かして検査する。`lint-docs/` と `lint-docs.yml` を
+変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の markdownlint-cli を導入して ubuntu（bash 5）と
 macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
 ```bash
@@ -250,10 +251,18 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   （資格情報を後続ステップに渡さない。それ以外のイベント・`reviewdog: false` は depth 1。
   `changed-only: true` の PR の markdownlint ジョブだけは 2 以上にする）
 - **linter 自体の実行失敗（設定ファイル不正・引数誤り等）は fail-open させない。**
-  markdownlint-cli は「違反検出」も「設定ファイル不正」も同じ終了コード `1` を返すため、
-  `reviewdog-fail-level: none` と組み合わせると「何も報告されないまま緑」になりうる。
-  本 workflow は非 0 終了かつ解析可能な診断行が 1 件も無い場合をツールの実行失敗と
-  みなしてジョブを失敗させる
+  reviewdog は解析できない行を報告しないので、失敗の出力をそのまま渡すと、`reviewdog-fail-level: none` や
+  fork のフォールバックでは「何も報告されないまま緑」になる。そこで markdownlint と yamllint は、reviewdog の
+  有無にかかわらず、終了コードの意味と出力の形で違反と実行の失敗を分ける
+
+  | linter | 違反とみなす終了コード | それ以外の終了コード | 終了コード 1 でも失敗にするもの |
+  |---|---|---|---|
+  | markdownlint-cli | `1`（error あり）。`0` は成功（warning はありうる） | `2`（`-o` に書けない）・`3`（`-r` を読めない）・`4`（設定の誤りなど）は、出力によらず失敗（終了コードはそのまま）。[README](https://github.com/igorshubovych/markdownlint-cli/blob/v0.49.1/README.md#exit-codes) | 空でない出力のすべての行が `パス:行[:桁] error\|warning ルール名 …` の形で、`error` の行が 1 件以上ある、のでなければ失敗（`--config` の読めない設定は `4` を `1` で上書きする。Node の起動の失敗・未捕捉の例外も `1`） |
+  | yamllint | `1`（error あり。`--strict` を渡さないので warning は `0`） | `2`（引数の誤り）・`255`（設定の誤り・読めないファイル）などは、出力によらず失敗（終了コード 1）。[文書](https://yamllint.readthedocs.io/en/stable/configuration.html#errors-and-warnings) | 空でない出力のすべての行が `パス:行:桁: [error\|warning] …` の形で、`[error]` の行が 1 件以上ある、のでなければ失敗（Python の未捕捉の例外も `1` で、それまでの診断が出力に残る） |
+
+  どちらも、Node・Python 自身の警告は出力に混ざらないよう止める（`NODE_NO_WARNINGS=1`・`PYTHONWARNINGS=ignore`）。
+  名前に改行を含むファイルの診断は形が崩れるので、違反でも失敗になる。editorconfig-checker と commitlint は
+  終了コードをそのままジョブの成否にする（出力から成否を決めないので、同じ取り違えは起きない）
 
 ### changed-only（変更したファイルだけの検査）
 
