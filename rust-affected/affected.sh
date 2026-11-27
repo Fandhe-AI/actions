@@ -85,7 +85,7 @@
 #     安定版（1.100）では無視される
 #   - 依存グラフに現れない入力（他の crate のファイルの include や #[path]、他の crate の fixture や実行ファイルを
 #     読むテスト、member の中にあるコード生成の入力など）。どの member にも属さないパスの変更は unmapped-path になる
-#   - 呼び出し側の cargo test の --config による差し替えと、ignore されたファイル（設定を含む）。#254 の契約で禁じる
+#   - 呼び出し側の cargo test の --config による差し替えと、ignore されたファイル（設定を含む）。README の「呼び出し側の契約」で禁じる
 #   - Windows（cargo が返すパスの形が違うので metadata-invalid などになり、常に全体実行）
 set -euo pipefail
 export LC_ALL=C
