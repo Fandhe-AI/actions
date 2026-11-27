@@ -1,0 +1,4 @@
+# #255 の検証用（verify/255-* ブランチだけに置く。main にはマージしない）
+[workspace]
+members = ["crates/a", "crates/b"]
+resolver = "2"

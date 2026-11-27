@@ -1,0 +1,42 @@
+# #255（rust-base-ci の skip-globs / affected-mode）の実機確認用。verify/255-* ブランチだけに置き、main にはマージしない
+name: verify-255
+
+on:
+  push:
+    branches: [verify/255-cargo, verify/255-nocargo]
+  pull_request:
+    branches: [verify/255-cargo]
+
+permissions:
+  contents: read
+
+jobs:
+  # input を指定しない呼び出し（従来の挙動）
+  default-ubuntu:
+    uses: ./.github/workflows/rust-base-ci.yml
+    with:
+      runner-label: ubuntu-latest
+  diff-ubuntu:
+    uses: ./.github/workflows/rust-base-ci.yml
+    with:
+      runner-label: ubuntu-latest
+      skip-globs: |
+        verify255/**
+        **/*.md
+      affected-mode: 'on'
+  diff-macos:
+    uses: ./.github/workflows/rust-base-ci.yml
+    with:
+      runner-label: macos-latest
+      skip-globs: |
+        verify255/**
+        **/*.md
+      affected-mode: 'on'
+  diff-windows:
+    uses: ./.github/workflows/rust-base-ci.yml
+    with:
+      runner-label: windows-latest
+      skip-globs: |
+        verify255/**
+        **/*.md
+      affected-mode: 'on'
