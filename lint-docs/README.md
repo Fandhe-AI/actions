@@ -193,6 +193,10 @@ echo "${sha}"
 `changed-only` の判定と markdownlint の実行は `lint-docs/tests/test.sh` で、`lint-docs.yml` から取り出した `run` の
 まま、実際の git 履歴を使った一時リポジトリに対して検査する。markdownlint と yamllint の実行の失敗の判定（終了コード・
 stderr・診断の JSON）も、同じく取り出した `run` を偽の linter・reviewdog で動かして検査する（`node` と `python3` を使う）。
+linter を動かす step と reviewdog の step は、ジョブと同じに順に動かす（前の step が成功し、`reviewdog: true` のときだけ
+後の step を動かす）。トークン（`secrets.*`・`github.token`）を参照するのが reviewdog の step だけであること、前の step が
+失敗した・受け渡しのファイルが欠けた・変わったときに reviewdog の step が成功しないこと、reviewdog の出力が
+`::stop-commands::` の内側に出て、reviewdog の終了コードがそのまま step の終了コードになることも確かめる。
 `lint-docs/` と `lint-docs.yml` を変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の
 markdownlint-cli と yamllint を導入して ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
@@ -207,7 +211,7 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
 ```
 
 第 3 引数（npm の prefix）・第 4 引数（yamllint を導入した python）を省くと、**実物の markdownlint・yamllint と照合する
-検査は skip になる**（最後の行の `skip=` に件数が出る）。`markdownlint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
+検査は skip になる**（最後の行の `skip=` に件数が出る）。`markdownlint`・`yamllint` ジョブの配線（action の SHA を含む）を変えるときは、テストの期待値も変える。
 
 ## 注意事項
 
@@ -220,6 +224,29 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
   条件付き宣言ができないため、呼び出し側の付与をそのまま継承する設計）。
   権限要件が無条件に決まる `editorconfig` / `commitlint` ジョブは `contents: read` を明示する
 - 呼び出し側の `uses:` ジョブに `contents: read` は常に必要（checkout のため）
+- **トークン（`GITHUB_TOKEN`）を渡すのは reviewdog の step（`Report markdownlint to reviewdog` /
+  `Report yamllint to reviewdog`）だけ。** linter を動かす step（`Run markdownlint` / `Run yamllint`）の env には
+  渡さない。markdownlint-cli は検査するリポジトリの設定（`.markdownlint.cjs`・`customRules` など）の JavaScript を
+  実行し、そのコードは同じプロセスの環境変数を読めるため。診断は `$RUNNER_TEMP` のファイルで受け渡す
+  - linter の step は、何かする前に前の受け渡しのファイルを消し、最後まで成功したときだけ、reviewdog に渡す rdjson の
+    `cksum`（CRC と大きさ）を書いた受け渡しのファイル（fork のフォールバックで成功したときは `skip`）を書く。
+    `cksum` は欠けと取り違えを見つけるためのもので、**認証ではない**（同じユーザーで動くコードなら、rdjson と
+    受け渡しのファイルを偽造できる。下の前提と同じ）
+  - reviewdog の step は `if: inputs.reviewdog` だけで動く（状態の関数を書かないので、前の step が失敗すれば skip され、
+    ジョブは前の step の失敗で終わる）。受け渡しのファイルが無い・形が違う・rdjson の `cksum` が違うときは reviewdog を
+    呼ばずに失敗し、`skip` なら何もせず成功する
+  - **この分離は、linter のプロセスの環境変数からトークンを直接読ませないための多層防御で、悪意ある設定ファイル
+    からの隔離ではない。** 検査するリポジトリのコード（`.markdownlint.cjs` など）は同じ runner の同じユーザーで動くので、
+    トークンを持つ次の step で任意のコードを動かす経路が残る
+    - `$GITHUB_ENV` への書き込みで次の step の環境（`BASH_ENV`・`LD_PRELOAD`・`NODE_OPTIONS` など）を差し込む
+    - `$GITHUB_PATH` への書き込みで `PATH` の先頭にディレクトリを差し込む
+    - reviewdog のバイナリ（`reviewdog/action-setup` が置いたもの）を差し替える
+    - プロセスを残して、次の step の実行中に動かす
+  - **前提**: 書き込めるトークンが付くのは、同じリポジトリの PR の `reviewdog: true`（呼び出し側が
+    `pull-requests: write` を付けたとき）だけで、その PR の作者は workflow 自体も書き換えられる立場にある
+    （fork の PR は reviewdog への報告をスキップし、トークンも読み取り専用）。この前提が成り立たない呼び出し方では
+    `reviewdog: true` を使わない（例: `pull_request_target` で PR の head を checkout して `reviewdog: true` にする）。
+    別ジョブには分けていない（CI の時間が増え、永続の self-hosted runner では隔離にもならないため）
 
 ### イベント制約
 
@@ -240,10 +267,12 @@ bash lint-docs/tests/test.sh "$(command -v bash)" .github/workflows/lint-docs.ym
 
 - 診断内容は reviewdog の有無にかかわらず**必ずジョブログに出力**する
   （reviewdog へ渡すだけでログに出さないと「理由の見えない赤」になるため）
-- linter 出力は `::stop-commands::` で挟んで流すため、リポジトリ内のファイル名や内容に
-  `::error::` 等が含まれても workflow command として解釈されない
-- reviewdog はステップ最後のコマンドとして実行し、終了コードを伝播させる
-  （`|| true` で握り潰さないため、403 等の報告失敗がパスに見えることはない）
+- linter 出力と reviewdog の出力（`-reporter=local` ではリポジトリの内容を含む診断）は、推測できない marker
+  （`/dev/urandom` の 16 バイト）の `::stop-commands::` で挟んで流すため、リポジトリ内のファイル名や内容に
+  `::error::` 等が含まれても workflow command として解釈されない（出力が改行で終わらなくても、終わりの行は行頭に置く）
+- reviewdog の終了コードは、そのまま reviewdog の step の終了コードにする（出力を挟んだ後に返す。
+  `|| true` で握り潰さないため、403 等の報告失敗がパスに見えることはない）。linter の step は、reviewdog に
+  渡すとき（同じリポジトリの PR の `reviewdog: true`）は判定を通れば成功で終わり、ジョブの成否は reviewdog の step で決まる
 - reviewdog 無効時は linter の終了コードがそのままジョブの成否になる
 - **巨大 PR（diff が 300 ファイル超で GitHub API が 406 を返す PR）でも reviewdog が失敗しない。**
   reviewdog は git CLI へフォールバックして merge-base と PR head を `git fetch` するが、

@@ -3,6 +3,7 @@
 # 使い方: test.sh <検査対象の bash> <lint-docs.yml> [<markdownlint-cli を導入した npm の prefix> [<yamllint を導入した python>]]
 # prefix・python を渡さないときは、実物の markdownlint・yamllint と照合する検査を飛ばす（件数は skip に出す）。
 # 偽の linter の検査にも node（markdownlint の診断の JSON の検査）と python3（yamllint の差し替え）を使う。
+# linter を動かす step と、トークンを持つ reviewdog の step は、ジョブと同じに順に動かす（後述の step）。
 # shellcheck disable=SC2016,SC2088 # 展開させない文字列（偽コマンドの本文とテストの入力）を単一引用符で書く
 set -uo pipefail
 SUT_BASH=$1
@@ -67,7 +68,9 @@ extract "Resolve checkout depth" 1 run > "$ROOT/steps/depth.sh"
 extract "Resolve checkout depth" 2 run > "$ROOT/steps/depth-yamllint.sh"
 extract "Detect changed files" 1 run > "$ROOT/steps/detect.sh"
 extract "Run markdownlint" 1 run > "$ROOT/steps/run.sh"
+extract "Report markdownlint to reviewdog" 1 run > "$ROOT/steps/run-report.sh"
 extract "Run yamllint" 1 run > "$ROOT/steps/yamllint.sh"
+extract "Report yamllint to reviewdog" 1 run > "$ROOT/steps/yamllint-report.sh"
 # UTF-8 の判定の正規表現を、python3 の厳密な decode を正解として、ランダムなバイト列の名前で照合する
 utf8_unit() {
   local re names valid got
@@ -121,7 +124,7 @@ PYTHON
   expect "UTF-8 の判定で不正なもの" "$(LC_ALL=C grep -aEvxc -- "${UTF8_RE}" "$names")" \
     "$(($(wc -l < "$names") - $(wc -l < "$valid")))"
 }
-for f in depth depth-yamllint detect run yamllint; do
+for f in depth depth-yamllint detect run run-report yamllint yamllint-report; do
   [ -s "$ROOT/steps/$f.sh" ] || { echo "$f の run を取り出せない" >&2; exit 2; }
   case "$(cat "$ROOT/steps/$f.sh")" in
     *'${{'*) ng "$f の run に式が直接書かれている" ;;
@@ -129,7 +132,16 @@ for f in depth depth-yamllint detect run yamllint; do
   esac
 done
 # GitHub Actions の shell: bash と同じ起動
-step() { "$SUT_BASH" --noprofile --norc -eo pipefail "$ROOT/steps/$1.sh"; }
+step1() { "$SUT_BASH" --noprofile --norc -eo pipefail "$ROOT/steps/$1.sh"; }
+# linter の step（run・yamllint）には、ジョブと同じに reviewdog の step を続ける。reviewdog の step は reviewdog: true の
+# ときだけ（if: inputs.reviewdog）、前の step が成功したときだけ（状態の関数が無いので success()）動き、ジョブの成否は
+# 失敗した step か最後の step の終了コードになる（if と continue-on-error が無いことは下の配線の検査で固定する）
+step() {
+  step1 "$1" || return
+  case "$1:${USE_REVIEWDOG:-}" in
+    run:true | yamllint:true) step1 "$1-report" ;;
+  esac
+}
 
 # --- workflow の宣言
 expect() { # 名前 実際 期待
@@ -138,17 +150,17 @@ expect() { # 名前 実際 期待
 utf8_unit
 expect "changed-only の既定値" "$(awk '/^      changed-only:$/ { on = 1 } on && /^        (type|required|default):/ { print $1 $2 } on && /^        default:/ { exit }' "$WORKFLOW" | tr '\n' ' ')" \
   "type:boolean required:false default:false "
-# markdownlint ジョブの、run の本文とコメントを除いたすべて（step の順序・id・if・env・with など）を固定する
-wiring() {
-  awk '
-    /^  markdownlint:$/ { on = 1; print; next }
+# markdownlint・yamllint ジョブの、run の本文とコメントを除いたすべて（step の順序・id・if・env・with など）を固定する
+wiring() { # ジョブ
+  awk -v job="  $1:" '
+    $0 == job { on = 1; print; next }
     on && /^  [A-Za-z]/ { exit }
     !on || /^ *#/ || /^ *$/ { next }
     inrun && /^          / { next }
     { print; inrun = ($0 == "        run: |") }
   ' "$WORKFLOW"
 }
-expect "markdownlint ジョブの配線" "$(wiring)" "$(cat << 'YAML'
+expect "markdownlint ジョブの配線" "$(wiring markdownlint)" "$(cat << 'YAML'
   markdownlint:
     name: markdownlint
     if: inputs.markdownlint
@@ -201,6 +213,14 @@ expect "markdownlint ジョブの配線" "$(wiring)" "$(cat << 'YAML'
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
           RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+        shell: bash
+        run: |
+      - name: Report markdownlint to reviewdog
+        if: inputs.reviewdog
+        env:
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
           RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
           RD_LEVEL: ${{ inputs.reviewdog-level }}
           RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
@@ -210,6 +230,83 @@ expect "markdownlint ジョブの配線" "$(wiring)" "$(cat << 'YAML'
         run: |
 YAML
 )"
+expect "yamllint ジョブの配線" "$(wiring yamllint)" "$(cat << 'YAML'
+  yamllint:
+    name: yamllint
+    if: inputs.yamllint
+    runs-on: ${{ inputs.runner-label }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Resolve checkout depth
+        id: depth
+        env:
+          USE_REVIEWDOG: ${{ inputs.reviewdog }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        shell: bash
+        run: |
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ steps.depth.outputs.value }}
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Setup reviewdog
+        if: inputs.reviewdog
+        uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: ${{ inputs.reviewdog-version }}
+      - name: Run yamllint
+        env:
+          YAMLLINT_VERSION: ${{ inputs.yamllint-version }}
+          YAMLLINT_TARGETS: ${{ inputs.yamllint-targets }}
+          YAMLLINT_CONFIG: ${{ inputs.yamllint-config }}
+          USE_REVIEWDOG: ${{ inputs.reviewdog }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+        shell: bash
+        run: |
+      - name: Report yamllint to reviewdog
+        if: inputs.reviewdog
+        env:
+          RD_REPORTER: ${{ inputs.reviewdog-reporter }}
+          RD_FILTER_MODE: ${{ inputs.reviewdog-filter-mode }}
+          RD_LEVEL: ${{ inputs.reviewdog-level }}
+          RD_FAIL_LEVEL: ${{ inputs.reviewdog-fail-level }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWDOG_SKIP_GIT_FETCH: 'true'
+        shell: bash
+        run: |
+YAML
+)"
+# トークン: 資格情報を式（secrets・github.token など）で参照するのは、workflow 全体で markdownlint・yamllint ジョブの
+# reviewdog の step だけ（workflow・ジョブの env や他の step には無い）。コメントの行は除く
+token_refs() {
+  awk '
+    /^ *#/ { next }
+    /^jobs:$/ { injobs = 1; where = "(jobs)"; next }
+    injobs && /^  [A-Za-z][A-Za-z0-9_-]*:$/ { job = substr($1, 1, length($1) - 1); where = job "/(job)" }
+    injobs && /^      - / { where = job "/(step)" }
+    injobs && /^      - name: / { where = job "/" substr($0, 15) }
+    tolower($0) ~ /secrets|github[.]token|github *\[|tojson *\( *github/ { print (injobs ? where : "(workflow)") }
+  ' "$WORKFLOW"
+}
+expect "トークンを参照する step" "$(token_refs)" "markdownlint/Report markdownlint to reviewdog
+yamllint/Report yamllint to reviewdog"
+# linter を動かす step の env と run には、トークンの名前も無い（コメントの行を除く）。reviewdog の step にはある
+for name in "Run markdownlint" "Run yamllint"; do
+  expect "$name の step のトークン" "$(extract "$name" 1 step | grep -v '^ *#' | grep -ci 'token')" 0
+done
+for name in "Report markdownlint to reviewdog" "Report yamllint to reviewdog"; do
+  expect "$name の step のトークン" "$(extract "$name" 1 step | grep -c '^          REVIEWDOG_GITHUB_API_TOKEN: \${{ secrets.GITHUB_TOKEN }}$')" 1
+done
 # markdownlint 以外のジョブには効かない（判定の step も出力の参照も無い）
 expect "他のジョブは参照しない" "$(awk '/^  editorconfig:$/ { on = 1 } on' "$WORKFLOW" | grep -c -e 'changed-only' -e 'steps.changed' -e 'CHANGED_')" 0
 
@@ -1113,17 +1210,79 @@ STUB
 cat > "$ROOT/npm-stub/reviewdog" << 'STUB'
 #!/bin/sh
 { printf 'reviewdog'; printf ' [%s]' "$@"; printf ' skip-fetch=%s stdin=[' "$REVIEWDOG_SKIP_GIT_FETCH"; cat; printf ']\n'; } >> "$LD_REC"
-exit 7
+# LD_RD_OUT・LD_RD_ERR は改行を足さずに stdout・stderr へ、LD_RD_ERR_NUL は NUL で終わる stderr、LD_RD_RC で終わる
+[ -z "${LD_RD_OUT:-}" ] || printf '%s' "$LD_RD_OUT"
+[ -z "${LD_RD_ERR:-}" ] || printf '%s' "$LD_RD_ERR" >&2
+[ -z "${LD_RD_ERR_NUL:-}" ] || printf '%s\0' "$LD_RD_ERR_NUL" >&2
+exit "${LD_RD_RC:-7}"
 STUB
 chmod +x "$ROOT/npm-stub/npm" "$ROOT/npm-stub/reviewdog"
-command_of() { # mode ignore-file
+command_of() { # mode ignore-file（KEEP_RT があれば、前の RUNNER_TEMP をそのまま使う）
   REC=$ROOT/rec RT=$ROOT/run-temp
-  rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
+  if [ -z "${KEEP_RT:-}" ]; then rm -rf "$RT" && mkdir -p "$RT" || exit 2; fi
+  : > "$REC" || exit 2
   LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT MARKDOWNLINT_VERSION=1.2.3 MARKDOWNLINT_GLOBS=$'**/*.md\n docs/*.md ' \
     CHANGED_MODE=$1 CHANGED_IGNORE_FILE=$2 USE_REVIEWDOG=${3:-false} EVENT_NAME=${4:-pull_request} HEAD_REPO=${6:-o/r} \
     BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true RD_REPORTER=${5:-local} RD_FILTER_MODE=added RD_LEVEL=warning \
     RD_FAIL_LEVEL=${LD_FAIL_LEVEL:-none} LC_ALL=$SUT_LC step run 2>&1)
   RC=$?
+}
+# reviewdog の step だけを、直前の linter の step と同じ RUNNER_TEMP で（GitHub Actions なら skip されるときも）動かす。
+# 前の step が失敗した・受け渡しのファイルが欠けた・変わったときに、reviewdog を呼ばずに失敗することを確かめる
+report_only() { # run か yamllint
+  REPORT_LOG=$(PATH=$ROOT/npm-stub:$PATH LD_REC=$REC RUNNER_TEMP=$RT RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning \
+    RD_FAIL_LEVEL=none REVIEWDOG_SKIP_GIT_FETCH=true LC_ALL=$SUT_LC step1 "$1-report" 2>&1)
+  REPORT_RC=$?
+}
+report_fails() { # 名前 run か yamllint
+  : > "$REC"
+  report_only "$2"
+  expect "$1: reviewdog の step" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" 1:0
+  case "$REPORT_LOG" in *'::error::'*) ok ;; *) ng "$1: reviewdog の step のログ: $REPORT_LOG" ;; esac
+}
+# 直前の linter の step が report を渡して成功した RUNNER_TEMP で、受け渡しのファイル（report と rdjson の cksum の行）と
+# rdjson が欠けた・変わったときに reviewdog の step が失敗することを確かめる
+handoff_cases() { # run か yamllint・ファイルの接頭辞
+  local s=$1 h=$RT/$2.handoff j=$RT/$2.rdjson bak=$ROOT/handoff-bak
+  rm -rf "$bak" && mkdir -p "$bak" || exit 2
+  case "$(cat "$h" 2> /dev/null)" in "report $(cksum < "$j")") ok ;; *) ng "$2: 受け渡しのファイル: $(cat "$h" 2> /dev/null)" ;; esac
+  cp "$h" "$bak/h" && cp "$j" "$bak/j" || exit 2
+  : > "$REC"; report_only "$s"; expect "$2: 受け渡しのまま" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" 7:1
+  # reviewdog の出力（workflow command に見えるもの・改行で終わらないもの・NUL で終わるもの）は stop-commands の内側に
+  # 出て、終わりの行は行頭にある。reviewdog の終了コード（0 も非 0 も）がそのまま step の終了コードになる
+  for rd_rc in 0 1 3; do
+    : > "$REC"; LD_RD_RC=$rd_rc LD_RD_OUT=$'::warning::rd-out\nrd-tail' LD_RD_ERR='::error::rd-err' report_only "$s"
+    expect "$2: reviewdog の終了コード ${rd_rc}" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" "$rd_rc:1"
+    if inside '::warning::rd-out' "$REPORT_LOG" && inside 'rd-tail' "$REPORT_LOG" && inside '::error::rd-err' "$REPORT_LOG"; then
+      ok
+    else
+      ng "$2: reviewdog の出力が stop-commands の内側に無い: $REPORT_LOG"
+    fi
+  done
+  : > "$REC"; LD_RD_ERR_NUL='rd-nul' report_only "$s"
+  if inside 'rd-nul' "$REPORT_LOG"; then ok; else ng "$2: NUL で終わる reviewdog の出力: $REPORT_LOG"; fi
+  : > "$REC"; LD_RD_RC=0 report_only "$s"
+  case "$REPORT_LOG" in
+    $'::stop-commands::'[0123456789abcdef]*$'\n::'[0123456789abcdef]*'::') ok ;;
+    *) ng "$2: 出力の無い reviewdog のログ: $REPORT_LOG" ;;
+  esac
+  printf ' ' >> "$j"; report_fails "$2: rdjson に足した" "$s"
+  head -c 5 "$bak/j" > "$j"; report_fails "$2: 途中で切れた rdjson" "$s"
+  tr '[:lower:]' '[:upper:]' < "$bak/j" > "$j"; report_fails "$2: 大きさが同じで中身の違う rdjson" "$s"
+  rm -f "$j"; report_fails "$2: rdjson が無い" "$s"
+  ln -s "$bak/j" "$j"; report_fails "$2: rdjson がリンク" "$s"
+  rm -f "$j"; cp "$bak/j" "$j" || exit 2
+  rm -f "$h"; report_fails "$2: 受け渡しのファイルが無い" "$s"
+  : > "$h"; report_fails "$2: 空の受け渡しのファイル" "$s"
+  printf 'report\n' > "$h"; report_fails "$2: cksum の無い report" "$s"
+  printf 'report %s' "$(cksum < "$j")" > "$h"; report_fails "$2: 改行で終わらない受け渡し" "$s"
+  printf 'report %s\nx\n' "$(cksum < "$bak/j" | tr 0-9 1-90)" > "$h"; report_fails "$2: cksum の違う report" "$s"
+  printf 'Skip\n' > "$h"; report_fails "$2: 想定外の値" "$s"
+  rm -f "$h"; ln -s "$bak/h" "$h"; report_fails "$2: 受け渡しのファイルがリンク" "$s"
+  # fork のフォールバック（報告しない）は reviewdog を呼ばずに成功する
+  rm -f "$h"; printf 'skip\n' > "$h"; : > "$REC"; report_only "$s"
+  expect "$2: skip" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" 0:0
+  rm -f "$h"; cp "$bak/h" "$h" || exit 2
 }
 NPM_LINE="npm [install] [--prefix] [$ROOT/run-temp/markdownlint-cli] [--no-save] [--no-audit] [--no-fund] [markdownlint-cli@1.2.3]"
 # 診断は JSON でファイルに書かせる
@@ -1281,9 +1440,10 @@ def run(argv=None):
     sys.exit(int(os.environ.get('LD_YL_RC', '0')))
 PY
 chmod +x "$ROOT/yl-stub/python"
-yl_of() { # reviewdog head-repo
+yl_of() { # reviewdog head-repo（KEEP_RT は command_of と同じ）
   REC=$ROOT/rec RT=$ROOT/run-temp
-  rm -rf "$RT" && mkdir -p "$RT" && : > "$REC" || exit 2
+  if [ -z "${KEEP_RT:-}" ]; then rm -rf "$RT" && mkdir -p "$RT" || exit 2; fi
+  : > "$REC" || exit 2
   LOG=$(PATH=${YL_PATH:-$ROOT/yl-stub}:$PATH LD_REC=$REC RUNNER_TEMP=$RT YAMLLINT_VERSION=1.2.3 YAMLLINT_TARGETS=${YL_TARGETS:-$'.\n docs '} \
     YAMLLINT_CONFIG=${YL_CONFIG:-} USE_REVIEWDOG=$1 EVENT_NAME=pull_request HEAD_REPO=$2 BASE_REPO=o/r REVIEWDOG_SKIP_GIT_FETCH=true \
     RD_REPORTER=local RD_FILTER_MODE=added RD_LEVEL=warning RD_FAIL_LEVEL=${LD_FAIL_LEVEL:-none} LC_ALL=$SUT_LC step yamllint 2>&1)
@@ -1292,8 +1452,9 @@ yl_of() { # reviewdog head-repo
 # 名前 終了コード 期待 [失敗のときの終了コード | 成功のとき reviewdog に渡る rdjson に含まれるもの]
 # markdownlint は LD_STUB_JSON・LD_STUB_ERR、yamllint は LD_YL_PROBLEMS・LD_YL_OUT・LD_YL_ERR を呼び出し側で渡す
 guard() { # linter 名前 終了コード fail か pass 失敗の終了コード か rdjson の断片
-  local linter=$1 rc=$3 want=$4 rd use head label
+  local linter=$1 rc=$3 want=$4 rd use head label script=run
   if [ "$linter" = yamllint ] && [ -z "$REAL_PY" ]; then skip=$((skip + 1)); return 0; fi
+  [ "$linter" = markdownlint ] || script=yamllint
   for rd in false true fork; do
     use=$rd head=o/r
     [ "$rd" != fork ] || use=true head=f/r
@@ -1307,6 +1468,8 @@ guard() { # linter 名前 終了コード fail か pass 失敗の終了コード
       expect "$label の終了コード" "$RC" "$5"
       case "$LOG" in *"::error::$linter の実行に失敗しました"*) ok ;; *) ng "$label: 失敗と判定しない: $LOG" ;; esac
       expect "$label: reviewdog を呼ばない" "$(grep -c '^reviewdog' "$REC")" 0
+      # 前の step が失敗したら、reviewdog の step を動かしても成功しない（rdjson を書いた後の失敗を含む）
+      [ "$rd" = false ] || report_fails "$label の後" "$script"
     else
       case "$LOG" in *"の実行に失敗しました"*) ng "$label: 失敗と判定した: $LOG" ;; *) ok ;; esac
       case "$rd" in
@@ -1352,12 +1515,12 @@ LD_STUB_JSON='' guard markdownlint "終了コード 1 で空のファイル" 1 f
 LD_STUB_JSON='[]' guard markdownlint "終了コード 1 で空の配列" 1 fail 1
 LD_STUB_JSON="[$MD_ERR" guard markdownlint "終了コード 1 で途中で切れた JSON" 1 fail 1
 # 変換器の理由（node の例外の出力も含みうる）は ::stop-commands:: の内側にだけ出る
-inside() { # ログの中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
+inside() { # ログ（$2。既定は $LOG）の中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
   awk -v want="$1" '
     /^::stop-commands::/ { m = substr($0, 18); on = 1; next }
     on && $0 == "::" m "::" { on = 0; closed++; next }
     index($0, want) { if (on) i++; else o++ }
-    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "$LOG"
+    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "${2-$LOG}"
 }
 LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
 if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
@@ -1452,7 +1615,45 @@ case "$LOG" in *'::error::markdownlint の診断のファイルが既にあり�
 for json in "[$MD_OLD]" "[$MD_NL]"; do
   LD_STUB_JSON=$json LD_STUB_RC=1 LD_FAIL_LEVEL=any command_of full "" true pull_request local f/r
   expect "fork の fail-level: any（${json}）" "$RC:$(grep -c '^reviewdog' "$REC")" 1:0
+  # 失敗するフォールバックは「報告しない」（skip）を渡さない
+  report_fails "fork の fail-level: any（${json}）の後" run
 done
+
+# --- reviewdog の step への受け渡し（トークンは reviewdog の step だけにあるので、診断は RUNNER_TEMP のファイルで渡す）
+# rdjson を書いた後で linter の step が失敗した（stderr に出力がある）ときも、受け渡しのファイルは書かない
+LD_STUB_JSON=$MD_DIAG LD_STUB_ERR=$TRACE LD_STUB_RC=1 command_of full "" true
+expect "rdjson を書いた後の失敗（前提）" "$RC:$([ -s "$RT/markdownlint.rdjson" ] && echo rdjson):$([ -e "$RT/markdownlint.handoff" ] && echo handoff)" \
+  "1:rdjson:"
+report_fails "markdownlint: rdjson を書いた後の失敗" run
+# 成功した step の受け渡しが欠けた・変わったとき
+LD_RD_RC=0 LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true; expect "markdownlint: reviewdog が成功したジョブ" "$RC" 0
+LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true; expect "markdownlint: 受け渡しの前提" "$RC" 7
+handoff_cases run markdownlint
+LD_STUB_JSON='' LD_STUB_RC=0 command_of full "" true; expect "markdownlint: 違反なしの受け渡しの前提" "$RC" 7
+handoff_cases run markdownlint
+# fork のフォールバックで成功したときは skip を渡す。reviewdog: false では何も渡さない（reviewdog の step は動かない）
+LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true pull_request local f/r
+expect "markdownlint: fork の受け渡し" "$RC:$(cat "$RT/markdownlint.handoff" 2> /dev/null)" 0:skip
+LD_STUB_JSON='' LD_STUB_RC=0 command_of full "" false
+expect "markdownlint: reviewdog: false の受け渡し" "$RC:$([ -e "$RT/markdownlint.handoff" ] && echo handoff)" 0:
+# 前に成功した受け渡しが残っていても、linter の step が失敗すれば reviewdog の step は成功しない（step の始めに消す）。
+# 前の診断のファイルが残っていて動かさずに失敗するとき・rdjson を書いた後で失敗するとき
+LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true
+KEEP_RT=1 LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true
+expect "markdownlint: 残った受け渡しで失敗（前提）" "$RC:$(grep -c '^markdownlint \[--json' "$REC")" 1:0
+report_fails "markdownlint: 残った受け渡しと動かさずに失敗" run
+LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true
+mv "$RT/markdownlint.json" "$ROOT/stale.json" || exit 2
+KEEP_RT=1 LD_STUB_JSON=$MD_DIAG LD_STUB_ERR=$TRACE LD_STUB_RC=1 command_of full "" true
+expect "markdownlint: 残った受け渡しと rdjson を書いた後の失敗（前提）" "$RC:$(grep -c '^markdownlint \[--json' "$REC")" 1:1
+report_fails "markdownlint: 残った受け渡しと rdjson を書いた後の失敗" run
+# 残った受け渡しを消せないときは、markdownlint を動かさずに失敗する
+LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true
+printf '#!/bin/sh\nexit 1\n' > "$ROOT/npm-stub/rm"; chmod +x "$ROOT/npm-stub/rm"
+KEEP_RT=1 LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true
+rm -f "$ROOT/npm-stub/rm"
+expect "markdownlint: 受け渡しを消せない" "$RC:$(grep -c '^markdownlint' "$REC")" 1:0
+case "$LOG" in *'::error::reviewdog に渡すファイルを消せません'*) ok ;; *) ng "受け渡しを消せないときのログ: $LOG" ;; esac
 
 # yamllint（--strict を渡さないので 0 か 1。それ以外は失敗で、失敗の終了コードは 1）
 YL_DIAG='[["./a.yaml", 1, 1, "warning", "missing document start \"---\" (document-start)"], ["./a.yaml", 2, 1, "error", "duplication of key \"a\" in mapping (key-duplicates)"]]'
@@ -1518,6 +1719,28 @@ guard yamllint "終了コード 0 で出力なし" 0 pass '[]'
 if [ -n "$REAL_PY" ]; then
   LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "x"]]' LD_FAIL_LEVEL=any LD_YL_RC=1 yl_of true f/r
   expect "yamllint の fork の fail-level: any" "$RC:$(grep -c '^reviewdog' "$REC")" 1:0
+  report_fails "yamllint の fork の fail-level: any の後" yamllint
+  # reviewdog の step への受け渡し（markdownlint と同じ）
+  LD_YL_PROBLEMS=$YL_DIAG LD_YL_ERR=$YL_TRACE LD_YL_RC=1 yl_of true o/r
+  expect "yamllint: rdjson を書いた後の失敗（前提）" "$RC:$([ -s "$RT/yamllint.rdjson" ] && echo rdjson):$([ -e "$RT/yamllint.handoff" ] && echo handoff)" \
+    "1:rdjson:"
+  report_fails "yamllint: rdjson を書いた後の失敗" yamllint
+  LD_RD_RC=0 LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true o/r; expect "yamllint: reviewdog が成功したジョブ" "$RC" 0
+  LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true o/r; expect "yamllint: 受け渡しの前提" "$RC" 7
+  handoff_cases yamllint yamllint
+  LD_YL_RC=0 yl_of true o/r; expect "yamllint: 違反なしの受け渡しの前提" "$RC" 7
+  handoff_cases yamllint yamllint
+  LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true f/r
+  expect "yamllint: fork の受け渡し" "$RC:$(cat "$RT/yamllint.handoff" 2> /dev/null)" 0:skip
+  LD_YL_RC=0 yl_of false o/r
+  expect "yamllint: reviewdog: false の受け渡し" "$RC:$([ -e "$RT/yamllint.handoff" ] && echo handoff)" 0:
+  # 前に成功した受け渡しが残っていても、linter の step が失敗すれば reviewdog の step は成功しない
+  for case_rc in 4 1; do
+    LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true o/r
+    KEEP_RT=1 LD_YL_PROBLEMS=$YL_DIAG LD_YL_ERR=$YL_TRACE LD_YL_RC=$case_rc yl_of true o/r
+    expect "yamllint: 残った受け渡しで失敗（前提。終了コード ${case_rc}）" "$RC" 1
+    report_fails "yamllint: 残った受け渡しと失敗（終了コード ${case_rc}）" yamllint
+  done
   LD_YL_PROBLEMS='[["./d/new\nline.yaml", 2, 1, "error", "x"]]' LD_YL_RC=1 yl_of false o/r
   case "$LOG" in *'"./d/new\nline.yaml":2:1: [error] x'*) ok ;; *) ng "改行を含む名前の yamllint のログ: $LOG" ;; esac
 else
