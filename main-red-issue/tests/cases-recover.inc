@@ -44,16 +44,16 @@ new completed failure; labeled; edit '. + [range(100; 250) | {number: ., state: 
   labels: [], user: {login: "github-actions[bot]", type: "Bot"}, created_at: (now - 60 | todate)}]'; echo lost > "$STUB/fail/issue-create"
 hook issue-create 1 sh 'echo "[]" > list.json; jq "." issues.json > creator.json'; hook lookup 3 hide creator.json
 check "一覧の終わりに届いたら読み終える" 0 opened; one_create; eq "ページ（3 回目の呼び出しから遅れが解け、起票は 1 ページ目の先頭）" "$(pages)" "page=1 page=2 page=1 "
-# 上限（10 ページ）まで読んでも通知の前に届かなければ、確かめられないので失敗する
+# 上限（12 ページ）まで読んでも通知の前に届かなければ、確かめられないので失敗する
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > list.json'
 hook lookup 1 sh "jq '. + [range(100; 1201) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now | todate)}]' issues.json > x; cat x > issues.json"
-check "10 ページで届かなければ失敗" 1 ""; one_create
-eq "1 回の観測で 10 ページ（起票の後の 3 回と最後の観測）" "$(pages | tr ' ' '\n' | grep -c 'page=10$')" 4
-eq "11 ページ目は読まない" "$(pages | tr ' ' '\n' | grep -c 'page=11$')" 0
-eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '10 ページ読んでも')" 4
+check "12 ページで届かなければ失敗" 1 ""; one_create
+eq "1 回の観測で 12 ページ（起票の後の 3 回と最後の観測）" "$(pages | tr ' ' '\n' | grep -c 'page=12$')" 4
+eq "13 ページ目は読まない" "$(pages | tr ' ' '\n' | grep -c 'page=13$')" 0
+eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '12 ページ読んでも')" 4
 eq "1 回の観測で、1 ページの件数を 100 から 1 件ずつ減らして読む（前の回と重ねる）" \
-  "$(grep -F 'state=all' "$STUB/calls" | head -n 10 | grep -oE -- '-F per_page=[0-9]+ -F page=[0-9]+' | sed 's/-F per_page=//; s/ -F page=/@/' | tr '\n' ' ')" \
-  "100@1 99@2 98@3 97@4 96@5 95@6 94@7 93@8 92@9 91@10 "
+  "$(grep -F 'state=all' "$STUB/calls" | head -n 12 | grep -oE -- '-F per_page=[0-9]+ -F page=[0-9]+' | sed 's/-F per_page=//; s/ -F page=/@/' | tr '\n' ' ')" \
+  "100@1 99@2 98@3 97@4 96@5 95@6 94@7 93@8 92@9 91@10 90@11 89@12 "
 new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh 'jq "map(.created_at = \"yesterday\")" issues.json > creator.json'
 check "作成時刻を読めない" 1 ""; one_create; eq "close しない" "$(op_count issue-close)" 0
 
@@ -74,9 +74,14 @@ on_page() { # ページ jq の式。作成者の一覧のそのページを初�
   printf 'if [ ! -e on-page.%s ] && tail -n 1 calls | grep -qF -- " -F page=%s --jq "; then : > on-page.%s; bash %q edit %q; fi\n' \
     "$1" "$1" "$1" "$ROOT/state.sh" "$2" >> "$STUB/hook/lookup"
 }
-shrunk() { printf '%s\n' "$LOG" | grep -c '作成者の一覧が読んでいる間に縮んだ'; }
-lookup_ok() { # ページの並び 縮みを捕まえた回数 待ち
-  one_create; eq "ページ" "$(pages)" "$1"; eq "縮みを捕まえた回数" "$(shrunk)" "$2"; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "$3"
+shrunk() { printf '%s\n' "$LOG" | grep -c '作成者の一覧で、前の回の最後の Issue を次の回で確かめられなかった'; }
+lookup_ok() { # ページの並び つながりを確かめられなかった回数 待ち
+  one_create; eq "ページ" "$(pages)" "$1"; eq "つながりを確かめられなかった回数" "$(shrunk)" "$2"; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "$3"
+  # つながりを確かめられなかった観測は、「まだ無い」で終えない（観測し直す）
+  if [ "$2" != 0 ]; then
+    eq "「まだ無い」で終えない" "$(printf '%s\n' "$LOG" | grep -c 'この起動の起票がまだ無い$')" 0
+    eq "観測し直す" "$(printf '%s\n' "$LOG" | grep -c 'つながりを確かめられないまま、この起動の起票が見つからない')" "$2"
+  fi
 }
 # 縮む: 起票（101 件目）が、1 回目の範囲（1〜100 件目）へ移る。2 回目は 1 回目の最後（100 件目）から読むので、2 件減ると
 # 起票は 99 件目になり、1 回目の最後も 2 回目に無い。縮んだとして観測し直して見つける（縮みの検査が無いと、この観測を
@@ -102,20 +107,32 @@ lookup_setup 250; on_page 2 "$(drop 5240 5241) | $(young 6000 2 7200)"
 check "作成者の一覧が縮みと増えで差し引き 0" 0 opened; lookup_ok "page=1 page=2 page=3 " 0 "5 "
 lookup_setup 250; on_page 2 "$(drop 5240 5241) | $(young 6000 5 7200)"
 check "作成者の一覧が縮みと増えで差し引き増える" 0 opened; lookup_ok "page=1 page=2 page=3 " 0 "5 "
-# 縮んだのを捕まえ続けたら、起票し直さずに失敗する（起票は 601 件目。観測のたびに、2 回目の前に 1 回目の範囲で 2 件減る。
-# 断られた後の観測・待った後の 2 回・待ちを使い切った後の観測の 4 回）
-lookup_setup 600
-for k in 1 2 3 4; do
-  printf 'if [ ! -e on-call.%s ] && [ "$(grep -cxF lookup ops)" = %s ]; then : > on-call.%s; bash %q edit %q; fi\n' \
-    "$k" "$((2 * k))" "$k" "$ROOT/state.sh" "$(drop $((5500 + 2 * k)) $((5501 + 2 * k)))" >> "$STUB/hook/lookup"
+# 境界の Issue（1 回目の最後。301 件のうち 100 件目）そのものが消えても、つながりを確かめられなかったことを記録したうえで、
+# 後ろの回で起票（301 件目。消えた後は 300 件目で、4 回目の 292〜388 件目にある）を同じ観測で見つける
+lookup_setup 300; on_page 2 "$(drop 5200 5200)"
+check "境界の Issue が消えても、後ろの回の起票を同じ観測で見つける" 0 opened; one_create
+eq "ページ" "$(pages)" "page=1 page=2 page=3 page=4 "; eq "つながりを確かめられなかった回数" "$(shrunk)" 1; eq "待ち" "$(tr '\n' ' ' < "$STUB/sleeps")" "5 "
+# つながりを一度確かめられなければ、後ろの回でつながりを確かめられても、その観測を「まだ無い」で終えない。1 回目の観測では
+# 起票の反映が遅れて一覧に無く（300 件の同じ bot の Issue だけ）、2 回目の前に境界の Issue（1 回目の最後。5200）が消える。
+# 3 回目・4 回目の前の回の最後は次の回にあり、4 回目で一覧の終わりに届くが、観測し直し、2 回目の観測で起票を見つける
+new completed failure; labeled; echo lost403 > "$STUB/fail/issue-create"
+hook issue-create 1 sh "echo '[]' > list.json; jq '$(young 5000 300)' issues.json > x; cat x > issues.json; cp issues.json creator.json"
+hook lookup 2 sh "for f in creator.json issues.json; do jq '$(drop 5200 5200)' \$f > x; cat x > \$f; done"
+hook lookup 5 hide creator.json
+check "つながりを確かめられなかった後に、後ろの回でつながりを確かめても「まだ無い」で終えない" 0 opened
+lookup_ok "page=1 page=2 page=3 page=4 page=1 page=2 page=3 page=4 " 1 "5 10 "
+# つながりを確かめられなくても読み続け、見つけた起票を使う（起票は 601 件目。2 回目の前に 1 回目の範囲で 2 件減る）
+lookup_setup 600; on_page 2 "$(drop 5502 5503)"
+check "つながりを確かめられなくても、後ろの回で起票を見つける" 0 opened; one_create
+eq "ページ" "$(pages)" "page=1 page=2 page=3 page=4 page=5 page=6 page=7 "; eq "つながりを確かめられなかった回数" "$(shrunk)" 1
+# 1 回の観測で読むのは先頭から 1,068 件まで（11 回目は 1 ページ 90 件の 11 ページ目で 901〜990 件目、12 回目は 1 ページ 89 件の
+# 12 ページ目で 980〜1,068 件目）。#308 より前の 1,000 件の範囲（911〜1,000 件目）も届く
+for k in 910:11 989:11 990:12 999:12 1067:12; do
+  lookup_setup "${k%:*}"
+  check "作成者の一覧の $((${k%:*} + 1)) 件目の起票を見つける" 0 opened; one_create; eq "${k#*:} 回目で見つける" "$(pages | tr ' ' '\n' | grep -c .)" "${k#*:}"
 done
-check "作成者の一覧が縮み続ければ、起票し直さずに失敗" 1 ""; one_create; eq "縮みを捕まえた回数" "$(shrunk)" 4
-eq "観測ごとに 2 回だけ読む" "$(pages)" "page=1 page=2 page=1 page=2 page=1 page=2 page=1 page=2 "
-# 1 回の観測で読むのは先頭から 910 件まで（10 回目は 1 ページ 91 件の 10 ページ目で、820〜910 件目）
-lookup_setup 909
-check "作成者の一覧の 910 件目の起票を見つける" 0 opened; one_create; eq "10 回目で見つける" "$(pages | tr ' ' '\n' | grep -c .)" 10
-lookup_setup 910
-check "作成者の一覧の 911 件目の起票には届かない" 1 ""; one_create; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '10 ページ読んでも')" 4
+lookup_setup 1068
+check "作成者の一覧の 1069 件目の起票には届かない" 1 ""; one_create; eq "理由を出す" "$(printf '%s\n' "$LOG" | grep -c '12 ページ読んでも')" 4
 
 # --- gh api の呼び出しの表: 一覧を読むものは、ページを指定して読み切るまで追うものだけ（--paginate は使わない。回数を数えるため）
 CASE="gh api の呼び出し"; LOG=""; RC=-

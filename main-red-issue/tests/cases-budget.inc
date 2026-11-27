@@ -43,10 +43,10 @@ new completed success; managed_issues 1 20
 printf 'pass\npass\npass\ngh: x (HTTP 502)\ngh: x (HTTP 502)\n' > "$STUB/fail/run-list"; echo 'gh: x (HTTP 502)' > "$STUB/fail/issues-page"
 hook issue-close 20 sh 'jq "[.[] | select(.number == 20)][0]" issues.json > get-20.json'; hook run-list 44 hide get-20.json
 check "20 件・待ち 3 回・反映の遅れ" 0 closed; within "20 件と待ち"
-# 赤で、応答を失った起票を作成者の一覧から探す（毎回 10 ページ）。見つからないまま失敗しても予算以内
+# 赤で、応答を失った起票を作成者の一覧から探す（毎回 12 ページ）。見つからないまま失敗しても予算以内
 new completed failure; labeled; others_labeled 1000 150; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh 'echo "[]" > creator.json'
 hook lookup 1 sh "jq '. + [range(5000; 6100) | {number: ., state: \"closed\", title: \"t\", body: \"x\", repository_url: \"https://api.github.com/repos/o/r\", labels: [], user: {login: \"github-actions[bot]\", type: \"Bot\"}, created_at: (now | todate)}]' issues.json > x; cat x > issues.json; rm -f creator.json"
-check "作成者の一覧を毎回 10 ページ読んで失敗" 1 ""; one_create; within "作成者の一覧"
+check "作成者の一覧を毎回 12 ページ読んで失敗" 1 ""; one_create; within "作成者の一覧"
 # 予算が足りなければ、書き込む前に失敗する（予算を 60 にした版で、20 件を close させる）
 mkdir -p "$ROOT/budget" || exit 2
 sed 's/^API_BUDGET=300$/API_BUDGET=60/' "$SUT" > "$ROOT/budget/main-red-issue.sh" || exit 2
@@ -82,14 +82,14 @@ check "更新の後に一覧が古い" 0 updated; eq "1 回" "$(op_count issue-u
 # 式（直前の観測の一覧 P ページ、単体取得しうる番号〔見た・起票した番号のうち DONE でないもの〕F 件、残りの待ち R = 3）:
 # 一覧を p ページ読む回数 L(p)（1 ページなら 1、複数ページなら全ページを読み直して 2p）とし、見積もった後に 1 ページ増える分を数えて K = 3 + 1 + L(P + 1) + 2、
 # O = 3 + 1 + L(P + 1) + F + 1（起票は L(P + 2) と F + 1）、N = 2 + R = 5。書き込み 1 件は K + 1 + N × O、起票は O に
-# 作成者の一覧 10 を足し、後始末の K' + 1 + N × O（K' は一覧を L(P + 2) で数えた K）を足す
+# 作成者の一覧 12 を足し、後始末の K' + 1 + N × O（K' は一覧を L(P + 2) で数えた K）を足す
 mkdir -p "$ROOT/boundary" || exit 2
 FULL=$SUT
 lc() { if [ "$1" -le 1 ]; then echo 1; else echo $((2 * $1)); fi; } # 一覧を p ページ読む回数（複数ページなら全ページを読み直す）
 need_of() { # P F 起票か(0/1) [N（既定 5）]。どの一覧も見積もった後に 1 ページ増える分を数える
   local k=$((3 + 1 + $(lc $(($1 + 1))) + 2)) o=$((3 + 1 + $(lc $(($1 + 1 + $3))) + $2 + $3 + 1)) l=0 n=${4:-5}
   local k2=$((3 + 1 + $(lc $(($1 + 2))) + 2))
-  [ "$3" = 0 ] || l=10
+  [ "$3" = 0 ] || l=12
   if [ "$3" = 1 ]; then echo $((k + 1 + n * (o + l) + k2 + 1 + n * o)); else echo $((k + 1 + n * (o + l))); fi
 }
 fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、同じ bot の閉じた Issue（作成者の一覧のページを増やす）
@@ -97,8 +97,8 @@ fillers() { # 件数 番号の始め。作成者の一覧の先頭に並ぶ、�
 }
 setup_label() { new completed failure; }
 setup_create() { new completed failure; labeled; }
-setup_create_lost() { # 応答を失った起票が、作成者の一覧の 10 回目（1 ページ 91 件の 10 ページ目。820〜910 件目）にある
-  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh "$(fillers 850 5000)"
+setup_create_lost() { # 応答を失った起票が、作成者の一覧の 12 回目（1 ページ 89 件の 12 ページ目。980〜1,068 件目）の 1,001 件目にある
+  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook lookup 1 sh "$(fillers 1000 5000)"
 }
 setup_update() { new completed failure; labeled; issue 1 "$unv"; }
 setup_close() { new completed success; issue 1; }
@@ -108,8 +108,8 @@ setup_lost_orphan() { setup_create_lost; : > "$STUB/drop-label"; }
 # 書いた後、反映されないまま待ちを使い切る
 lag_label() { setup_label; hook label-create 1 sh 'printf "@404 gh: Not Found (HTTP 404)\n%.0s" 1 2 3 4 5 6 7 8 > fail/label-get'; }
 lag_create() { setup_create; hook issue-create 1 sh 'echo "[]" > list.json; echo "[]" > creator.json'; printf '@404 gh: Not Found (HTTP 404)\n%.0s' 1 2 3 4 5 6 > "$STUB/fail/issue-get"; }
-lag_create_lost() { # 応答を失った起票が見つからないまま、観測のたびに作成者の一覧を 10 ページ読む
-  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh "echo '[]' > list.json; $(fillers 1000 5000)"
+lag_create_lost() { # 応答を失った起票が見つからないまま、観測のたびに作成者の一覧を 12 ページ読む
+  new completed failure; labeled; echo lost > "$STUB/fail/issue-create"; hook issue-create 1 sh "echo '[]' > list.json; $(fillers 1100 5000)"
 }
 lag_update() { setup_update; hook issue-update 1 sh 'jq ".[0]" issues.json > get-1.json'; }
 lag_close() { setup_close; hook issue-close 1 sh 'cat issues.json > list.json; jq ".[0]" issues.json > get-1.json'; }
@@ -147,12 +147,12 @@ boundary() { # 名前 セットアップ 反映の遅れのセットアップ �
 }
 boundary "ラベルの作成" setup_label lag_label "label-create" "$(need_of 1 0 0)"
 boundary "起票" setup_create lag_create "issue-create" "$(need_of 1 0 1)"
-boundary "応答を失った起票（作成者の一覧 10 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1)" 10
+boundary "応答を失った起票（作成者の一覧 12 ページ）" setup_create_lost lag_create_lost "issue-create" "$(need_of 1 0 1)" 12
 boundary "更新" setup_update lag_update "issue-update" "$(need_of 1 1 0)"
 boundary "緑の close" setup_close lag_close "issue-close" "$(need_of 1 1 0)"
 boundary "重複の close" setup_dup lag_dup "issue-close" "$(need_of 1 2 0)"
 # 起票の確保量には、応答が失われたときの作成者の一覧と、ラベルが付かなかったときの close とその確認が入っている
-# （起票の確保量ちょうどで、作成者の一覧を 10 ページ読み、後始末の close を確かめるまで行う）
+# （起票の確保量ちょうどで、作成者の一覧を 12 ページ読み、後始末の close を確かめるまで行う）
 cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一覧の回数 後始末の close のときの N
   local u m b
   CASE="予算の境界: $1"
@@ -172,7 +172,7 @@ cleanup_at_reserve() { # 名前 セットアップ 期待する作成者の一�
   eq "予算で止まらない" "$(printf '%s\n' "$LOG" | grep -c "予算（$b 回）に達した")" 0
 }
 cleanup_at_reserve "起票の後始末" setup_orphan 0 5
-cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 10 ページ。応答を失った後に待ちを 1 回使う）" setup_lost_orphan 10 4
+cleanup_at_reserve "応答を失った起票の後始末（作成者の一覧 12 ページ。応答を失った後に待ちを 1 回使う）" setup_lost_orphan 12 4
 # 起票を断られた後は、ほかの書き込みもしない（断られた間に他の起動の Issue が未確認の種別で現れても更新しない。断られた
 # 起票は成否が不明なものと同じで、見つかるまで書き込みも終了もしない）。作成者の一覧の分を確保する書き込みは起票だけ
 refused_then_update() {
