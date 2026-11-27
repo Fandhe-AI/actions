@@ -697,7 +697,11 @@ jobs:
 
       # linter の step にはトークンを渡さない。markdownlint-cli は検査するリポジトリの設定（.markdownlint.cjs・
       # customRules など）の JavaScript を実行し、そのコードは同じプロセスの環境変数を読めるため。reviewdog には、
-      # この step が成功したときだけ動く次の step から、$RUNNER_TEMP のファイルで診断を渡す
+      # この step が成功したときだけ動く次の step から、$RUNNER_TEMP のファイルで診断を渡す。
+      # これは環境変数からトークンを直接読ませないための多層防御で、悪意ある設定からの隔離ではない（同じユーザーの
+      # コードは $GITHUB_ENV・$GITHUB_PATH・reviewdog のバイナリの差し替え・残したプロセスで次の step に届く）。
+      # 書き込めるトークンが付くのは同じリポジトリの PR の reviewdog: true だけで、その作者は workflow 自体も
+      # 書き換えられる、という前提に立つ（pull_request_target で PR の head を検査する呼び出し方では使わない）
       - name: Run markdownlint
         env:
           MARKDOWNLINT_VERSION: ${{ inputs.markdownlint-version }}
@@ -1063,7 +1067,8 @@ jobs:
           fi
 
           # reviewdog の step に渡す。rdjson の cksum（CRC と大きさ）で、渡した後に欠けたり変わったりしていないことを
-          # 次の step で確かめる
+          # 次の step で確かめる。cksum は欠けと取り違えを見つけるためのもので認証ではない（同じユーザーのコードなら
+          # rdjson と受け渡しのファイルを偽造できる。上の step のコメントと同じ前提）
           sum=$(cksum < "${rdjson}")
           printf 'report %s\n' "${sum}" > "${handoff}"
 
@@ -1106,17 +1111,34 @@ jobs:
             echo "::error::reviewdog に渡す markdownlint の診断が、前の step で書いたものと違います"
             exit 1
           fi
-          # reviewdog をステップ最後のコマンドにして終了コードを伝播させる
-          # （`|| true` で握り潰すと報告失敗がパスに見えてしまう）。rdjson はパスを JSON の文字列で持つので、
-          # 名前に改行を含むファイルの診断も 1 件として渡る
-          reviewdog \
-            -f=rdjson \
-            -name='markdownlint' \
-            -reporter="${RD_REPORTER}" \
-            -filter-mode="${RD_FILTER_MODE}" \
-            -level="${RD_LEVEL}" \
-            -fail-level="${RD_FAIL_LEVEL}" \
-            < "${rdjson}"
+          # rdjson はパスを JSON の文字列で持つので、名前に改行を含むファイルの診断も 1 件として渡る。
+          # reviewdog の出力（-reporter=local ではリポジトリの内容を含む診断）は、linter の step と同じく推測できない
+          # marker の ::stop-commands:: で挟み、workflow command として解釈させない。出力はファイルに受けてから出し、
+          # 改行で終わらなければ改行を足して、終わりの行を必ず行頭に置く。reviewdog の終了コードはそのまま step の
+          # 終了コードにする（`|| true` で握り潰すと報告失敗がパスに見えてしまう）
+          # 引数は stop-commands の前に組み立てる（未定義の変数で落ちても、エラーが stop-commands の内側に入らない）
+          args=(
+            -f=rdjson
+            -name='markdownlint'
+            -reporter="${RD_REPORTER}"
+            -filter-mode="${RD_FILTER_MODE}"
+            -level="${RD_LEVEL}"
+            -fail-level="${RD_FAIL_LEVEL}"
+          )
+          out="${RUNNER_TEMP}/markdownlint.reviewdog"
+          marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          if [ "${#marker}" -ne 32 ]; then
+            echo "::error::stop-commands の marker を作れません"
+            exit 1
+          fi
+          echo "::stop-commands::${marker}"
+          rd_rc=0
+          reviewdog "${args[@]}" < "${rdjson}" > "${out}" 2>&1 || rd_rc=$?
+          cat -- "${out}"
+          # 最後のバイトを 16 進で比べる（$(...) は NUL を捨てるので、文字で比べると NUL で終わる出力を見逃す）
+          if [ -s "${out}" ] && [ "$(tail -c 1 -- "${out}" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
+          echo "::${marker}::"
+          exit "${rd_rc}"
 
   # ==========================================================================
   # editorconfig-checker
@@ -1470,10 +1492,12 @@ jobs:
             exit "${status}"
           fi
 
+          # cksum は欠けと取り違えを見つけるためのもので認証ではない（markdownlint ジョブと同じ前提）
           sum=$(cksum < "${rdjson}")
           printf 'report %s\n' "${sum}" > "${handoff}"
 
-      # markdownlint ジョブと同じく、トークンを持つのはこの step だけ（前の step が成功したときだけ動く）
+      # markdownlint ジョブと同じく、トークンを持つのはこの step だけ（前の step が成功したときだけ動く）。
+      # 悪意ある設定からの隔離ではない点・前提も markdownlint ジョブと同じ
       - name: Report yamllint to reviewdog
         if: inputs.reviewdog
         env:
@@ -1510,14 +1534,28 @@ jobs:
             echo "::error::reviewdog に渡す yamllint の診断が、前の step で書いたものと違います"
             exit 1
           fi
-          reviewdog \
-            -f=rdjson \
-            -name='yamllint' \
-            -reporter="${RD_REPORTER}" \
-            -filter-mode="${RD_FILTER_MODE}" \
-            -level="${RD_LEVEL}" \
-            -fail-level="${RD_FAIL_LEVEL}" \
-            < "${rdjson}"
+          # markdownlint ジョブと同じく、reviewdog の出力を ::stop-commands:: で挟み、終了コードはそのまま返す
+          args=(
+            -f=rdjson
+            -name='yamllint'
+            -reporter="${RD_REPORTER}"
+            -filter-mode="${RD_FILTER_MODE}"
+            -level="${RD_LEVEL}"
+            -fail-level="${RD_FAIL_LEVEL}"
+          )
+          out="${RUNNER_TEMP}/yamllint.reviewdog"
+          marker="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          if [ "${#marker}" -ne 32 ]; then
+            echo "::error::stop-commands の marker を作れません"
+            exit 1
+          fi
+          echo "::stop-commands::${marker}"
+          rd_rc=0
+          reviewdog "${args[@]}" < "${rdjson}" > "${out}" 2>&1 || rd_rc=$?
+          cat -- "${out}"
+          if [ -s "${out}" ] && [ "$(tail -c 1 -- "${out}" | od -An -tx1 | tr -d ' \n')" != 0a ]; then echo; fi
+          echo "::${marker}::"
+          exit "${rd_rc}"
 
   # ==========================================================================
   # commitlint（Conventional Commits 検証）

@@ -1210,7 +1210,11 @@ STUB
 cat > "$ROOT/npm-stub/reviewdog" << 'STUB'
 #!/bin/sh
 { printf 'reviewdog'; printf ' [%s]' "$@"; printf ' skip-fetch=%s stdin=[' "$REVIEWDOG_SKIP_GIT_FETCH"; cat; printf ']\n'; } >> "$LD_REC"
-exit 7
+# LD_RD_OUT・LD_RD_ERR は改行を足さずに stdout・stderr へ、LD_RD_ERR_NUL は NUL で終わる stderr、LD_RD_RC で終わる
+[ -z "${LD_RD_OUT:-}" ] || printf '%s' "$LD_RD_OUT"
+[ -z "${LD_RD_ERR:-}" ] || printf '%s' "$LD_RD_ERR" >&2
+[ -z "${LD_RD_ERR_NUL:-}" ] || printf '%s\0' "$LD_RD_ERR_NUL" >&2
+exit "${LD_RD_RC:-7}"
 STUB
 chmod +x "$ROOT/npm-stub/npm" "$ROOT/npm-stub/reviewdog"
 command_of() { # mode ignore-file（KEEP_RT があれば、前の RUNNER_TEMP をそのまま使う）
@@ -1244,6 +1248,24 @@ handoff_cases() { # run か yamllint・ファイルの接頭辞
   case "$(cat "$h" 2> /dev/null)" in "report $(cksum < "$j")") ok ;; *) ng "$2: 受け渡しのファイル: $(cat "$h" 2> /dev/null)" ;; esac
   cp "$h" "$bak/h" && cp "$j" "$bak/j" || exit 2
   : > "$REC"; report_only "$s"; expect "$2: 受け渡しのまま" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" 7:1
+  # reviewdog の出力（workflow command に見えるもの・改行で終わらないもの・NUL で終わるもの）は stop-commands の内側に
+  # 出て、終わりの行は行頭にある。reviewdog の終了コード（0 も非 0 も）がそのまま step の終了コードになる
+  for rd_rc in 0 1 3; do
+    : > "$REC"; LD_RD_RC=$rd_rc LD_RD_OUT=$'::warning::rd-out\nrd-tail' LD_RD_ERR='::error::rd-err' report_only "$s"
+    expect "$2: reviewdog の終了コード ${rd_rc}" "$REPORT_RC:$(grep -c '^reviewdog' "$REC")" "$rd_rc:1"
+    if inside '::warning::rd-out' "$REPORT_LOG" && inside 'rd-tail' "$REPORT_LOG" && inside '::error::rd-err' "$REPORT_LOG"; then
+      ok
+    else
+      ng "$2: reviewdog の出力が stop-commands の内側に無い: $REPORT_LOG"
+    fi
+  done
+  : > "$REC"; LD_RD_ERR_NUL='rd-nul' report_only "$s"
+  if inside 'rd-nul' "$REPORT_LOG"; then ok; else ng "$2: NUL で終わる reviewdog の出力: $REPORT_LOG"; fi
+  : > "$REC"; LD_RD_RC=0 report_only "$s"
+  case "$REPORT_LOG" in
+    $'::stop-commands::'[0123456789abcdef]*$'\n::'[0123456789abcdef]*'::') ok ;;
+    *) ng "$2: 出力の無い reviewdog のログ: $REPORT_LOG" ;;
+  esac
   printf ' ' >> "$j"; report_fails "$2: rdjson に足した" "$s"
   head -c 5 "$bak/j" > "$j"; report_fails "$2: 途中で切れた rdjson" "$s"
   tr '[:lower:]' '[:upper:]' < "$bak/j" > "$j"; report_fails "$2: 大きさが同じで中身の違う rdjson" "$s"
@@ -1493,12 +1515,12 @@ LD_STUB_JSON='' guard markdownlint "終了コード 1 で空のファイル" 1 f
 LD_STUB_JSON='[]' guard markdownlint "終了コード 1 で空の配列" 1 fail 1
 LD_STUB_JSON="[$MD_ERR" guard markdownlint "終了コード 1 で途中で切れた JSON" 1 fail 1
 # 変換器の理由（node の例外の出力も含みうる）は ::stop-commands:: の内側にだけ出る
-inside() { # ログの中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
+inside() { # ログ（$2。既定は $LOG）の中で、stop-commands の内側に $1 を含む行があり、外側には無く、終わりの行が行頭にある
   awk -v want="$1" '
     /^::stop-commands::/ { m = substr($0, 18); on = 1; next }
     on && $0 == "::" m "::" { on = 0; closed++; next }
     index($0, want) { if (on) i++; else o++ }
-    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "$LOG"
+    END { exit !(closed == 1 && i > 0 && o == 0) }' <<< "${2-$LOG}"
 }
 LD_STUB_JSON="[$MD_ERR" LD_STUB_RC=1 command_of full "" false
 if inside '診断の JSON を読めない理由: 診断のファイルが JSON ではありません'; then ok; else ng "変換器の理由の位置: $LOG"; fi
@@ -1604,6 +1626,7 @@ expect "rdjson を書いた後の失敗（前提）" "$RC:$([ -s "$RT/markdownli
   "1:rdjson:"
 report_fails "markdownlint: rdjson を書いた後の失敗" run
 # 成功した step の受け渡しが欠けた・変わったとき
+LD_RD_RC=0 LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true; expect "markdownlint: reviewdog が成功したジョブ" "$RC" 0
 LD_STUB_JSON=$MD_DIAG LD_STUB_RC=1 command_of full "" true; expect "markdownlint: 受け渡しの前提" "$RC" 7
 handoff_cases run markdownlint
 LD_STUB_JSON='' LD_STUB_RC=0 command_of full "" true; expect "markdownlint: 違反なしの受け渡しの前提" "$RC" 7
@@ -1702,6 +1725,7 @@ if [ -n "$REAL_PY" ]; then
   expect "yamllint: rdjson を書いた後の失敗（前提）" "$RC:$([ -s "$RT/yamllint.rdjson" ] && echo rdjson):$([ -e "$RT/yamllint.handoff" ] && echo handoff)" \
     "1:rdjson:"
   report_fails "yamllint: rdjson を書いた後の失敗" yamllint
+  LD_RD_RC=0 LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true o/r; expect "yamllint: reviewdog が成功したジョブ" "$RC" 0
   LD_YL_PROBLEMS=$YL_DIAG LD_YL_RC=1 yl_of true o/r; expect "yamllint: 受け渡しの前提" "$RC" 7
   handoff_cases yamllint yamllint
   LD_YL_RC=0 yl_of true o/r; expect "yamllint: 違反なしの受け渡しの前提" "$RC" 7
