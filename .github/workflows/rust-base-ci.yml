@@ -179,7 +179,8 @@ on:
         description: >-
           test ジョブの範囲の絞り込み（rust-affected）。`off`（既定。判定しない）・`observe`（判定をログに出すだけで
           コマンドは変えない）・`on`（変更した crate とその逆依存だけをテストする）の完全一致だけを受け付け、
-          それ以外は test ジョブを失敗させる。skip-globs が空なら off として扱う
+          それ以外は test ジョブを失敗させる（ただし `OFF` のように大文字小文字だけが違う off は、式の比較で
+          off と同じになるため off として扱う）。skip-globs が空なら off として扱う
         type: string
         required: false
         default: 'off'

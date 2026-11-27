@@ -164,7 +164,7 @@ with:
 | `deny-timeout-minutes` | - | `20` | `deny` ジョブの timeout（分） |
 | `skip-globs` | - | `''` | 改行区切りの glob（[`changed-paths`](../changed-paths/) の `skip-globs`）。PR の変更がすべて一致したときだけ、`fmt` / `clippy` / `test` / `deny` の cargo の step を skip する（ジョブは `success`）。Rust のビルドとテストが読むパスを入れない。空なら判定しない（「差分実行」節） |
 | `always-run-globs` | - | `''` | 改行区切りの glob（`changed-paths` の `always-run-globs`）。1 件でも一致すれば全体実行。`skip-globs` が空のときは使わない |
-| `affected-mode` | - | `off` | `test` ジョブの範囲の絞り込み（[`rust-affected`](../rust-affected/)）。`off`（判定しない）・`observe`（判定をログに出すだけ）・`on`（範囲を絞れたときだけ `--workspace` を `-p` の並びに置き換える）。完全一致だけを受け付け、それ以外は `test` ジョブを失敗させる。`skip-globs` が空なら `off` として扱う。YAML では `'on'` のように引用符で囲む |
+| `affected-mode` | - | `off` | `test` ジョブの範囲の絞り込み（[`rust-affected`](../rust-affected/)）。`off`（判定しない）・`observe`（判定をログに出すだけ）・`on`（範囲を絞れたときだけ `--workspace` を `-p` の並びに置き換える）。完全一致だけを受け付け、それ以外は `test` ジョブを失敗させる（大文字小文字だけが違う `off` は `off` として扱う）。`skip-globs` が空なら `off` として扱う。YAML では `'on'` のように引用符で囲む |
 
 コマンドの自由記述入力（`fmt-args` / `clippy-args` 等）は意図的に設けていない。移行元
 2 リポジトリでコマンドに差分が無く、`run:` 内での非クォート展開（単語分割）という
@@ -224,7 +224,7 @@ step（toolchain のセットアップ・cache・cargo）を skip して、固�
 | `off`（既定） | `rust-affected` を動かさず、`cargo test --workspace --all-features` |
 | `observe` | 判定をログ（`rust-affected: reason=... observed-scope=[...]`）に出すだけで、`cargo test --workspace --all-features` |
 | `on` | 範囲を絞れたとき（`cargo-scope` が空でない）だけ `cargo test --locked --manifest-path Cargo.toml -p a -p b --all-features`。判定できないとき（`cargo-scope` が空）は `cargo test --workspace --all-features` |
-| それ以外 | `test` ジョブを失敗させる（`On`・前後の空白・空を含む） |
+| それ以外 | `test` ジョブを失敗させる（`On`・前後の空白・空を含む。大文字小文字だけが違う `off` は除く） |
 
 - 全体実行の step のコマンドは変えず、範囲を絞れたときだけ別の step が代わりに動く（2 つの step の
   実行条件は `cargo-scope` の空・非空で排他）
