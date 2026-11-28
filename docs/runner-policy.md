@@ -150,14 +150,16 @@ jobs:
 - `rust-toolchain.toml` は `channel = "stable"` にする（`components` / `targets` / `profile` は各リポジトリで決めてよい）。
   具体版（`channel = "1.97.1"` など）には固定しない。
 - Dockerfile のビルド用イメージも版を書かない（例: `rust:1-slim-bookworm`）。Debian の世代（`bookworm` など）は
-  実行用イメージの glibc と合わせるため明示する。
+  実行用イメージの glibc と合わせるため明示する。可変のタグを使うのは、再現性より最新への追従を優先する判断で、
+  依存クレートの固定は `Cargo.lock` と `--locked` で担保する（第三者の action を SHA で固定する方針は変えない）。
 - 新しい stable で CI が失敗したら、そのときにリポジトリ側を直す（新しい lint への対応など）。
-- MSRV（`Cargo.toml` の `rust-version`）を確かめるジョブだけは、その版を明示してよい。
+- MSRV（`Cargo.toml` の `rust-version`）を確かめるジョブと、fuzz・サニタイザ用の固定した nightly を別ステップで
+  入れるジョブ（[`rust-toolchain-setup/README.md`](../rust-toolchain-setup/README.md)）だけは、その版を明示してよい。
 
 **self-hosted runner**: イメージに焼き込む toolchain も `stable` という名前にしている。名前が同じなので、
 `rust-toolchain-setup`（中で `rustup show` を実行し、導入済みの toolchain は更新しない）を使うジョブは
-焼き込んだ stable をそのまま使い、ジョブごとに別の toolchain を導入しない。新しい stable が出たら
-runner のイメージを作り直して全台の版を揃える。`dtolnay/rust-toolchain`・`rustup toolchain install`・
+焼き込んだ stable をそのまま使い、ジョブごとに別の toolchain を導入しない。新しい stable が出たら、
+runner の管理者がイメージを作り直して全台の版を揃える（作り直した時点で揃い、次の stable が出るまで保たれる）。`dtolnay/rust-toolchain`・`rustup toolchain install`・
 `rustup update stable` は、導入済みの stable をそのジョブを受けた runner でだけ新しい版へ上げるため、
 作り直すまでの間は runner ごとに版が分かれうる。self-hosted のジョブでは `rust-toolchain-setup` を使う。
 
