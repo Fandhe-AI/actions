@@ -9,16 +9,15 @@ name: validate-manifests test
 # （scripts/ に触れない PR では報告されず、必須にするとマージできなくなる）。
 # 本番の検証は ruleset が固定する validate-manifests.yml で、この workflow はその代わりにならない。
 
+# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
+# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+
 on:
   pull_request:
     paths:
       - scripts/**
       - .github/workflows/validate-manifests-test.yml
-  push:
-    branches: [main]
-    paths:
-      - scripts/**
-      - .github/workflows/validate-manifests-test.yml
+  workflow_call:
 
 permissions:
   contents: read
