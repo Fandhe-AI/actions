@@ -159,9 +159,11 @@ jobs:
 **self-hosted runner**: イメージに焼き込む toolchain も `stable` という名前にしている。名前が同じなので、
 `rust-toolchain-setup`（中で `rustup show` を実行し、導入済みの toolchain は更新しない）を使うジョブは
 焼き込んだ stable をそのまま使い、ジョブごとに別の toolchain を導入しない。新しい stable が出たら、
-runner の管理者がイメージを作り直して全台の版を揃える（作り直した時点で揃い、次の stable が出るまで保たれる）。`dtolnay/rust-toolchain`・`rustup toolchain install`・
-`rustup update stable` は、導入済みの stable をそのジョブを受けた runner でだけ新しい版へ上げるため、
+runner の管理者がイメージを作り直して全台の版を揃える（作り直した時点で揃い、次の stable が出るまで保たれる）。`dtolnay/rust-toolchain`・名前を指定した
+`rustup toolchain install stable`・`rustup update stable` は、導入済みの stable をそのジョブを受けた runner でだけ新しい版へ上げるため、
 作り直すまでの間は runner ごとに版が分かれうる。self-hosted のジョブでは `rust-toolchain-setup` を使う。
+引数なしの `rustup toolchain install` は導入済みの toolchain を更新しない（`using existing install`）。GitHub ホストの runner で
+最新の stable を使うなら、名前を指定した形で導入（更新）してから使う。
 
 ## 関連
 
