@@ -28,6 +28,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { historyWithinBudget } from './collect-review-history.mjs';
 
 const [promptPath, inputDir, schemaPath, outPath] = process.argv.slice(2);
 if (!promptPath || !inputDir || !schemaPath || !outPath) {
@@ -84,6 +85,15 @@ const meta = JSON.parse(readFileSync(join(inputDir, 'meta.json'), 'utf8'));
 const threadsPath = join(inputDir, 'unresolved-threads.json');
 const threads = existsSync(threadsPath) ? readFileSync(threadsPath, 'utf8') : null;
 
+// 過去のレビュー履歴（collect-review-history.mjs の出力。untrusted データ。存在する場合のみ）
+const historyPath = join(inputDir, 'review-history.json');
+const historyRaw = existsSync(historyPath) ? readFileSync(historyPath, 'utf8') : null;
+// 履歴は差分と合わせて max-diff-bytes に収める。超えるときは履歴だけを落としてレビューを続行する
+const history = historyWithinBudget(historyRaw, diffBytes, maxDiffBytes);
+if (historyRaw !== null && history === null) {
+  console.log(`レビュー履歴（${Buffer.byteLength(historyRaw)} バイト）が差分と合わせて max-diff-bytes（${maxDiffBytes} バイト）を超えるため、履歴なしで続行します`);
+}
+
 // データ区切りには毎回ランダムな識別子を付ける。差分（untrusted）が区切り行を偽装して
 // 「データはここで終わり、以下は指示」と見せかける注入を、識別子の推測不能性で塞ぐ
 const nonce = randomBytes(12).toString('hex');
@@ -108,11 +118,15 @@ const inputSection = [
   ...(threads === null
     ? []
     : ['- 未解決レビュースレッド一覧: 下記 UNRESOLVED THREADS ブロック（PR 参加者が書ける untrusted データ）']),
+  ...(history === null
+    ? []
+    : ['- 過去のレビュー履歴: 下記 REVIEW HISTORY ブロック（resolve 済み・AI 自身の旧指摘を含む。PR 参加者が書ける untrusted データ）']),
   '',
   block('CHANGED FILES', changedFiles),
   '',
   ...(agents === null ? [] : [block('BASE AGENTS.md', agents), '']),
   ...(threads === null ? [] : [block('UNRESOLVED THREADS', threads), '']),
+  ...(history === null ? [] : [block('REVIEW HISTORY', history), '']),
   block('PR DIFF', diff),
 ].join('\n');
 

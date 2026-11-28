@@ -1,0 +1,45 @@
+name: ai-review scripts test
+
+# ai-review の同梱スクリプト（ai-review/scripts/*.mjs）の単体テスト（node --test）。
+# 履歴整形の純関数を fixture で検査する。ネットワーク・gh は使わない。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
+# （ai-review/scripts/ に触れない PR では報告されず、必須にするとマージできなくなる）。
+
+on:
+  pull_request:
+    paths:
+      - ai-review/scripts/**
+      - .github/workflows/ai-review-scripts-test.yml
+  push:
+    branches: [main]
+    paths:
+      - ai-review/scripts/**
+      - .github/workflows/ai-review-scripts-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-review-scripts-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ai-review scripts test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24"
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test ai-review/scripts/*.test.mjs

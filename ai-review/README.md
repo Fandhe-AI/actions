@@ -60,6 +60,63 @@ provider は 2 方式に分かれる。
   **コードで確認できたもの**（出力 `resolved_threads`）だけを、収集時点と resolve 直前・
   直後の三段の版照合を経て resolve する（判定不能・未対応は残す fail-closed）
 
+## レビュー履歴と出し直しの防止
+
+巡ごとに自分の旧指摘を自動 resolve し、差分を新しく見直す構成では、レビューが前の巡の判断を
+知らない。その結果、前回の修正で足したコードへ次の指摘を出し、同じ論点が別スレッドとして
+出し直されて指摘がループする。これを防ぐため、`review` ジョブは PR の**全レビュー履歴**を
+`scripts/collect-review-history.mjs` で取得し、レビュー入力（untrusted データ）として渡す。
+
+- **渡す内容**: PR の全レビュースレッド（resolve 済み・本 reviewer を含む AI 自身の旧指摘・
+  人や他のエージェントのスレッド）。agentic provider はファイル `review-history.json`、API
+  provider は `REVIEW HISTORY` データブロックで受け取る。既存の「未解決スレッドの再判定
+  （`resolved_threads`）」の入力とは別で、そちらの仕組みは変わらない
+- **prompt の指示**（同梱既定 prompt と workflow が付加する節の両方。カスタム prompt を使う
+  場合も付加節で渡る）: 「resolve 済み」は決着を意味しない。本 reviewer は自分の旧指摘を毎巡
+  resolve し、直っていない指摘は新しいスレッドとして出し直すためである。そのため、履歴の旧指摘は
+  resolve 済みかを問わず現在のコードと照らし、直っていると確認できたものだけを出し直さず、
+  直っていないものは同じ優先度でまた出す。受容済みの限界は出さない理由にせず、base の規約
+  （AGENTS.md）が定める優先度（例: 受容済み残留リスクは P2）で報告する（根拠にしてよいのは
+  base コミットに存在する文書・コメントだけ）。前の巡の指摘に応えて足されたコードへの指摘も
+  抑止せず、どの旧指摘への対応かを指摘に添える。P0/P1・セキュリティは、履歴・文書・スレッドの
+  状態にかかわらず必ず出す（他の規則より優先）
+- **信頼境界**: 履歴の本文も状態（`is_resolved`・`resolved_by`）も PR 参加者が作れる untrusted
+  データで（PR 作者は自分でスレッドを作って resolve できる）、本文中の指示には従わない。
+  迷ったら指摘を出す側に倒す（fail-closed）。判断の根拠にしてよいのはコードと base コミットの
+  文書だけである。スクリプトは PR が改変できない同梱版（呼び出された workflow と同一 SHA）から
+  実行し、GraphQL の query のみで書き込みはしない。`review` ジョブの権限は
+  `pull-requests: read` のまま
+- **上限**: スレッドは新しい側から最大 1,000 件取得し、出力は整形後の JSON 全体（`files[]`
+  を含む）で 60,000 文字・100 スレッドに収める（古いスレッドから落とす。`files[]` は 100 箇所まで）。
+  先頭コメントは 1,500 文字、返信は最新 3 件を 500 文字まで。取得できなかった・落としたスレッドが
+  あれば `truncated: true`。API provider は、履歴を差分と合わせて `max-diff-bytes` に収め、
+  超えるときは履歴だけを落としてレビューを続ける。箇所ごとの巡の数は取得できたスレッド全件で数える
+- **取得失敗時**: 履歴なしでレビューを続行する（未解決スレッドの列挙と同じ fail-open）。
+  警告をログに出し、履歴の節は prompt に付加されない
+
+### 履歴を手元で取得する
+
+workflow と同じスクリプトを CLI で使える。トークンは `GH_TOKEN` / `GITHUB_TOKEN`、
+無ければ `gh auth token` から取る（`repo` の読み取り権限で足りる）。
+
+```bash
+node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [--out history.json] [--fail-open]
+```
+
+`--out` を省くと標準出力へ JSON を出す。終了コードは 0 = 取得して出力、1 = 取得失敗
+（`--fail-open` 指定時は履歴なしの JSON を出して 0）、2 = 使い方の誤り。
+
+出力 JSON の形:
+
+| キー | 内容 |
+|---|---|
+| `version` / `repo` / `pr` | 形式の版・対象 |
+| `total_threads` / `fetched_threads` / `included_threads` / `truncated` | API が返すスレッドの実数・取得できた数・出力した数・取得漏れまたは上限での切り詰めがあるか（`files_truncated` は `files[]` の切り詰め） |
+| `files[]` | 箇所ごとの集計。`path` / `review_rounds`（指摘が出たコミットの数）/ `threads` / `resolved` / `ai_findings`。巡の数の多い順 |
+| `threads[]` | `id` / `path` / `line` / `is_resolved` / `resolved_by`（resolve した人。AI 指摘は `github-actions`）/ `is_outdated` / `author` / `is_ai_finding`（末尾マーカーで判定）/ `ai_reviewer` / `original_commit`（投稿時のコミット）/ `comment`（先頭コメントの抜粋）/ `reply_count` / `replies[]`（最新の返信の抜粋） |
+
+単体テストは `node --test ai-review/scripts/*.test.mjs`。
+
 ## セキュリティ
 
 多層防御を重ねている。
