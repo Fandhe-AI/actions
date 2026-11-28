@@ -195,6 +195,7 @@ check "名前が前方一致するだけのタグ・大文字の違うタグは�
 # ref がディレクトリ（refs/tags/main/x などだけがある）: 実物は 404、配列を返したときは、どれも main/ の下なら無い
 new completed success; issue 1; printf 'main/x\nmain/y/z\n' > "$STUB/tags"
 check "その下のタグだけなら（404）、同じ名前のタグは無い" 0 closed
+eq "404 が想定どおりと出す" "$(printf '%s\n' "$LOG" | grep -c '同じ名前のタグは無い（直前の HTTP 404 は想定どおりの応答）$')" 1
 new completed success; issue 1; printf 'main/x\nmain/y/z\n' > "$STUB/tags"; : > "$STUB/tag-dir-array"
 check "その下のタグだけの配列なら、同じ名前のタグは無い" 0 closed
 new completed success; issue 1; printf 'main\n' > "$STUB/tags"; : > "$STUB/tag-dir-array"
