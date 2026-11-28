@@ -9,8 +9,16 @@
 // - 書き込みはしない（GraphQL の query のみ）。出力先は標準出力または --out のファイル
 // - 履歴の本文は PR 参加者が書ける untrusted データである。本スクリプトは本文を加工せず
 //   （マーカー除去と切り詰めのみ）、レビュー側が非信頼データとして扱う
-// - 件数・文字数に上限を設ける（古いスレッドから落とす。箇所ごとの巡の数は切り詰め前の
-//   全スレッドで数える）
+// - 件数・文字数に上限を設ける。スレッドは新しい側から取得し、上限を超えたら古いものから
+//   落とす（取得できなかった・落としたスレッドがあれば truncated: true）。文字数の上限は、
+//   実際に出力する形（整形後の JSON 全体。files[] を含む）で数える。箇所ごとの巡の数は
+//   取得できたスレッド全件（切り詰め前）で数える
+// - total_threads は API が返すスレッドの実数、fetched_threads は取得できた数、
+//   included_threads は出力した数
+// - スレッドの状態（is_resolved / resolved_by）も本文と同じく PR 参加者が作れる untrusted
+//   データである（PR 作者は自分でスレッドを作って resolve できる）。resolve 済みは決着を
+//   意味しない（本 reviewer は自分の旧指摘を毎巡 resolve する）。レビュー側は、状態を
+//   指摘を出さない根拠にしない
 // - 整形は純関数（buildHistory ほか）に分けてあり、単体テストは
 //   collect-review-history.test.mjs（node --test）
 //
@@ -23,16 +31,17 @@
 //             2 = 使い方の誤り
 
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const LIMITS = {
   maxThreads: 100,
-  maxTotalChars: 60000,
+  maxTotalChars: 60000, // 整形後の JSON 全体（files[] を含む）の文字数
+  maxFiles: 100,
   firstCommentChars: 1500,
   replyChars: 500,
   maxReplies: 3,
-  maxPages: 10,
+  maxPages: 10, // 100 スレッド × 10 ページ（新しい側から取得）
 };
 
 // 本文末尾のマーカーだけで AI 指摘と判定する（本文中の任意位置の一致は信用しない。
@@ -52,25 +61,30 @@ const clip = (text, max) => {
   return s.length > max ? `${s.slice(0, max)}…（${s.length - max} 文字省略）` : s;
 };
 
-// GraphQL の reviewThreads ノード 1 件 → 履歴のスレッド 1 件
+// GraphQL の reviewThreads ノード 1 件 → 履歴のスレッド 1 件。
+// 先頭コメントは firstComment（comments(first: 1)）、返信は lastComments（comments(last: 3)）
+// から取る（コメントが多いスレッドでも最新の返信を落とさない）。総数は comments.totalCount
 export const shapeThread = (node, limits = LIMITS) => {
-  const comments = node.comments?.nodes ?? [];
-  const first = comments[0];
+  const first = node.firstComment?.nodes?.[0];
   const marker = aiMarker(first);
-  const replies = comments.slice(1);
-  const shown = replies.slice(-limits.maxReplies);
+  const total = Math.max(node.comments?.totalCount ?? (first ? 1 : 0), first ? 1 : 0);
+  const replyCount = total - 1;
+  // lastComments の末尾 replyCount 件（最大 maxReplies 件）が返信。先頭コメントは含めない
+  const last = node.lastComments?.nodes ?? [];
+  const shown = replyCount > 0 ? last.slice(-Math.min(replyCount, limits.maxReplies, last.length)) : [];
   return {
     id: node.id,
     path: node.path ?? null,
     line: node.line ?? node.originalLine ?? null,
     is_resolved: node.isResolved === true,
+    resolved_by: node.resolvedBy?.login ?? null,
     is_outdated: node.isOutdated === true,
     author: first?.author?.login ?? null,
     is_ai_finding: marker !== null,
     ai_reviewer: marker ? marker.reviewer : null,
     original_commit: first?.originalCommit?.oid ?? null,
     comment: clip(first?.body, limits.firstCommentChars),
-    reply_count: Math.max((node.comments?.totalCount ?? comments.length) - 1, 0),
+    reply_count: replyCount,
     replies: shown.map(c => ({
       author: c.author?.login ?? null,
       is_ai_finding: aiMarker(c) !== null,
@@ -106,30 +120,37 @@ export const summarizeFiles = threads => {
     .sort((a, b) => b.review_rounds - a.review_rounds || b.threads - a.threads || a.path.localeCompare(b.path));
 };
 
-// 新しいスレッドを優先し、件数と総文字数の上限に収まるまで古いものから落とす
-export const truncateThreads = (threads, limits = LIMITS) => {
-  const kept = [];
-  let chars = 0;
-  for (let i = threads.length - 1; i >= 0 && kept.length < limits.maxThreads; i -= 1) {
-    const size = JSON.stringify(threads[i]).length;
-    if (chars + size > limits.maxTotalChars && kept.length > 0) break;
-    chars += size;
-    kept.push(threads[i]);
-  }
-  return kept.reverse();
+const outSize = h => JSON.stringify(h, null, 2).length;
+
+// 履歴 JSON 全体（実際に出力する整形後の形。files[] を含む）が件数と文字数の上限に収まるまで、
+// 古いスレッドから落とす。最新の 1 件は必ず残す
+const fitThreads = (head, threads, limits) => {
+  let kept = threads.slice(-limits.maxThreads);
+  while (kept.length > 1 && outSize({ ...head, threads: kept }) > limits.maxTotalChars) kept = kept.slice(1);
+  return kept;
 };
 
-export const buildHistory = (nodes, { repo = null, pr = null, limits = LIMITS } = {}) => {
+export const buildHistory = (nodes, { repo = null, pr = null, limits = LIMITS, totalCount = null, complete = true } = {}) => {
   const all = nodes.map(n => shapeThread(n, limits));
-  const threads = truncateThreads(all, limits);
-  return {
+  const total = Math.max(totalCount ?? all.length, all.length);
+  const allFiles = summarizeFiles(all);
+  const files = allFiles.slice(0, limits.maxFiles);
+  const head = {
     version: 1,
     repo,
     pr,
-    total_threads: all.length,
+    total_threads: total,
+    fetched_threads: all.length,
+    included_threads: 0,
+    truncated: false,
+    files,
+    files_truncated: files.length < allFiles.length,
+  };
+  const threads = fitThreads(head, all, limits);
+  return {
+    ...head,
     included_threads: threads.length,
-    truncated: threads.length < all.length,
-    files: summarizeFiles(all),
+    truncated: !complete || threads.length < total || files.length < allFiles.length,
     threads,
   };
 };
@@ -139,22 +160,30 @@ export const emptyHistory = ({ repo = null, pr = null } = {}) => ({
   repo,
   pr,
   total_threads: 0,
+  fetched_threads: 0,
   included_threads: 0,
   truncated: false,
   files: [],
+  files_truncated: false,
   threads: [],
 });
 
+// 新しい側から 100 件ずつ取る（last / before）。各スレッドは先頭コメント 1 件と最新 3 件を別々に取る
 const QUERY = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
+      reviewThreads(last: 100, before: $cursor) {
+        totalCount
+        pageInfo { hasPreviousPage startCursor }
         nodes {
           id isResolved isOutdated path line originalLine
-          comments(first: 30) {
-            totalCount
+          resolvedBy { login }
+          comments { totalCount }
+          firstComment: comments(first: 1) {
             nodes { author { login } body originalCommit { oid } }
+          }
+          lastComments: comments(last: ${LIMITS.maxReplies}) {
+            nodes { author { login } body }
           }
         }
       }
@@ -162,9 +191,13 @@ const QUERY = `query($owner: String!, $repo: String!, $number: Int!, $cursor: St
   }
 }`;
 
+// 新しいスレッドから最大 maxPages ページ取得し、時系列順（古い → 新しい）に並べて返す。
+// 上限で打ち切ったときは complete: false（取得できていない古いスレッドがある）
 export const fetchThreadNodes = async ({ owner, repo, number, token, url, fetchImpl = fetch, maxPages = LIMITS.maxPages }) => {
-  const nodes = [];
+  const pages = [];
   let cursor = null;
+  let totalCount = null;
+  let complete = false;
   for (let page = 0; page < maxPages; page += 1) {
     const res = await fetchImpl(url, {
       method: 'POST',
@@ -176,12 +209,15 @@ export const fetchThreadNodes = async ({ owner, repo, number, token, url, fetchI
     if (json.errors?.length) throw new Error(`GraphQL エラー: ${json.errors.map(e => e.message).join('; ')}`);
     const conn = json.data?.repository?.pullRequest?.reviewThreads;
     if (!conn) throw new Error('PR が見つからない（レスポンスの形が想定と違う）');
-    nodes.push(...conn.nodes);
-    if (!conn.pageInfo.hasNextPage) return nodes;
-    cursor = conn.pageInfo.endCursor;
+    totalCount = conn.totalCount ?? totalCount;
+    pages.unshift(conn.nodes);
+    if (!conn.pageInfo.hasPreviousPage) {
+      complete = true;
+      break;
+    }
+    cursor = conn.pageInfo.startCursor;
   }
-  // 上限ページ数に達した場合は取得できた分だけを使う（古い側が残る）
-  return nodes;
+  return { nodes: pages.flat(), totalCount, complete };
 };
 
 export const parseArgs = argv => {
@@ -220,8 +256,8 @@ const main = async () => {
   let history;
   try {
     const url = process.env.GITHUB_GRAPHQL_URL || 'https://api.github.com/graphql';
-    const nodes = await fetchThreadNodes({ ...args, token: resolveToken(), url });
-    history = buildHistory(nodes, meta);
+    const fetched = await fetchThreadNodes({ ...args, token: resolveToken(), url });
+    history = buildHistory(fetched.nodes, { ...meta, totalCount: fetched.totalCount, complete: fetched.complete });
   } catch (e) {
     if (!args.failOpen) {
       console.error(`レビュー履歴の取得に失敗した: ${e.message}`);
@@ -234,7 +270,24 @@ const main = async () => {
   const text = JSON.stringify(history, null, 2);
   if (args.out) writeFileSync(args.out, text);
   else console.log(text);
-  console.error(`レビュー履歴: ${history.included_threads}/${history.total_threads} スレッド${history.truncated ? '（上限で切り詰め）' : ''}`);
+  console.error(`レビュー履歴: ${history.included_threads}/${history.total_threads} スレッド${history.truncated ? '（上限で切り詰め・取得漏れあり）' : ''}`);
 };
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
+// 直接実行の判定。symlink 経由の起動でも一致するよう、両方を realpath にそろえて比べる
+const isDirectRun = () => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+
+// API provider 向けの予算判定。履歴は差分と合わせて maxDiffBytes に収める（api-review.mjs が使う）。
+// 履歴だけを落として続行する（差分を削らない）。maxDiffBytes が無効（0 以下）なら制限しない
+export const historyWithinBudget = (historyText, diffBytes, maxDiffBytes) => {
+  if (historyText === null) return null;
+  if (!Number.isFinite(maxDiffBytes) || maxDiffBytes <= 0) return historyText;
+  return diffBytes + Buffer.byteLength(historyText) <= maxDiffBytes ? historyText : null;
+};
+
+if (isDirectRun()) await main();
