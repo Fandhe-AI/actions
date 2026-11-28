@@ -240,6 +240,9 @@ resolve_latest() {
       esac
     elif [ "${STATUS}" != "HTTP 404" ]; then
       return 1
+    else
+      # 直前の「gh api が失敗した（… HTTP 404）」は、タグが無いことを確かめた想定どおりの応答と分かるように書く
+      echo "main-red-issue: 監視するブランチと同じ名前のタグは無い（直前の HTTP 404 は想定どおりの応答）"
     fi
     REF_CHECKED=${RUN_ID}
   fi
