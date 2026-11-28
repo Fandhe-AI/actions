@@ -1,0 +1,50 @@
+# main の赤の通知（Fandhe-AI/actions#227 の項目 3）。
+#
+# main full check（main-full-check.yml）の main への push の最新の run が success 以外で終わったら Issue を
+# 1 件にまとめて起票し、success に戻ったら close する。実装本体は本リポジトリの main-red-issue（README の
+# 「セットアップ」の雛形どおり）。判定は起動元の run ではなく、main full check の main への push の最新の run で行う。
+#
+# - trigger は workflow_run のため main-full-check.yml には集約できない。PR では動かず、必須チェックでもない
+# - main full check の ID（433579450。`gh api repos/Fandhe-AI/actions/actions/workflows/main-full-check.yml
+#   --jq '.id, .name, .path'` で確認）を if と workflow-id の両方に固定で書く。`workflows` は名前で購読するため、
+#   同じ名前の別の workflow の完了でも起動される。起動元の ID を渡すとその run も照合を通るので渡さない
+# - main-full-check.yml のファイル名変更・作り直しで ID が変わったら if と workflow-id を書き換える。
+#   name（main full check）を変えたら workflows と workflow-name も合わせる（購読が外れ、通知が黙って起動しなくなる）
+# - concurrency は付けない（cancel-in-progress: false でも、待機枠の置き換えで新しい run の完了通知を取りこぼす）
+# - 監視する main-full-check.yml の on.push は branches で絞り、tags / tags-ignore を足さない（タグの push の run と
+#   区別できなくなる）。集約ジョブ main-full-check-complete は if: always() で必ず動くため、run 全体が skipped にならない
+# - main への push で動く他の workflow は move-latest-tag.yml だけで、検査ではないため監視しない
+name: main-red-notify
+
+on:
+  workflow_run:
+    workflows: [main full check]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.event.workflow_run.workflow_id == 433579450 &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    # public リポジトリのため GitHub ホステッド（main-full-check.yml と同じ。gh は導入済み）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # contents: read が無いと監視するブランチの ref を読めずに失敗する。PAT は使わない
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # 自リポジトリの composite action も、消費側と同じく可変タグ @latest で参照する
+      # （AGENTS.md「Fandhe-AI/actions（自リポジトリ）への参照は例外で、可変タグ `@latest` を使う」）。
+      # `./main-red-issue` にすると checkout が要り、workflow_run で既定ブランチのコードを取り出す手順が増える。
+      # トークンは actions: read / contents: read / issues: write に限られ、PR のコードは実行しない
+      - uses: Fandhe-AI/actions/main-red-issue@latest
+        with:
+          workflow-id: '433579450'
+          workflow-name: main full check
