@@ -197,8 +197,8 @@ linter を動かす step と reviewdog の step は、ジョブと同じに順�
 後の step を動かす）。トークン（`secrets.*`・`github.token`）を参照するのが reviewdog の step だけであること、前の step が
 失敗した・受け渡しのファイルが欠けた・変わったときに reviewdog の step が成功しないこと、reviewdog の出力が
 `::stop-commands::` の内側に出て、reviewdog の終了コードがそのまま step の終了コードになることも確かめる。
-`lint-docs/` と `lint-docs.yml` を変更した PR と main への push では、`.github/workflows/lint-docs-test.yml` が、既定の版の
-markdownlint-cli と yamllint を導入して ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
+`lint-docs/` と `lint-docs.yml` を変更した PR では `.github/workflows/lint-docs-test.yml` が、main への push では
+`.github/workflows/main-full-check.yml` が、既定の版の markdownlint-cli と yamllint を導入して ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する。手元では次のように実行する。
 
 ```bash
 # markdownlint-version・yamllint-version の既定の版を workflow から読み、一時ディレクトリに導入する

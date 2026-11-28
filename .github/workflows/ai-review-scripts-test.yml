@@ -6,16 +6,15 @@ name: ai-review scripts test
 # on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
 # （ai-review/scripts/ に触れない PR では報告されず、必須にするとマージできなくなる）。
 
+# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
+# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+
 on:
   pull_request:
     paths:
       - ai-review/scripts/**
       - .github/workflows/ai-review-scripts-test.yml
-  push:
-    branches: [main]
-    paths:
-      - ai-review/scripts/**
-      - .github/workflows/ai-review-scripts-test.yml
+  workflow_call:
 
 permissions:
   contents: read

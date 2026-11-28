@@ -6,18 +6,16 @@ name: lint-docs test
 # on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
 # （lint-docs に触れない PR では報告されず、必須にするとマージできなくなる）。
 
+# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
+# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+
 on:
   pull_request:
     paths:
       - lint-docs/**
       - .github/workflows/lint-docs.yml
       - .github/workflows/lint-docs-test.yml
-  push:
-    branches: [main]
-    paths:
-      - lint-docs/**
-      - .github/workflows/lint-docs.yml
-      - .github/workflows/lint-docs-test.yml
+  workflow_call:
 
 permissions:
   contents: read

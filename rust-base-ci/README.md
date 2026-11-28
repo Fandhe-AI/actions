@@ -441,8 +441,8 @@ gh api repos/actions/cache/git/tags/<tag-object-sha> --jq '.object.sha'
 `skip-globs` / `affected-mode` の部分は `rust-base-ci/tests/test.sh` で検査する。式（`if:` と `${{ }}`）は手元で
 評価できないので、新しい step の実行条件が既定の input で必ず偽になる形か、既存の step に足した条件が既定で
 必ず真になる形（skip された step の output は空）かを構造で確かめ、新しい step の `run` は取り出して偽の `cargo` で
-実行する。`rust-base-ci/` か本 workflow を変更した PR と main への push では、`.github/workflows/rust-base-ci-test.yml` が
-ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する（必須チェックにはしない）。手元では次のように実行する。
+実行する。`rust-base-ci/` か本 workflow を変更した PR では `.github/workflows/rust-base-ci-test.yml` が、main への push では
+`.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行する（必須チェックにはしない）。手元では次のように実行する。
 3 つ目の引数に変更前の workflow を渡すと、新しい step と足した条件・`fetch-depth` を外した残りが変更前と
 1 字も違わないこと（既定の input で実行する内容が同じこと）と、`deny` ジョブがコメントを含めて変更前と
 完全に同じことも確かめる。

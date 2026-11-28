@@ -29,7 +29,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 
 循環があるときは、そのエラーで失敗するので段数と種類数は見ない。
 
-検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更で実行する。必須チェックではないので、固定先を切り替える前に「検証器の更新」の手順 3 で新しい SHA の版を実行する）。フィクスチャは一時ディレクトリに作る。
+検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更を含む PR で、`main-full-check.yml` が main への push で実行する。必須チェックではないので、固定先を切り替える前に「検証器の更新」の手順 3 で新しい SHA の版を実行する）。フィクスチャは一時ディレクトリに作る。
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 

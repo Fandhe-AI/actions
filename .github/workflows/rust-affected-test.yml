@@ -8,18 +8,16 @@ name: rust-affected test
 # （対象のパスに触れない PR では報告されず、必須にするとマージできなくなる）。
 # changed-paths の出力をそのまま受け取る検査を含むので、changed-paths.sh の変更でも実行する。
 
+# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
+# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+
 on:
   pull_request:
     paths:
       - rust-affected/**
       - changed-paths/changed-paths.sh
       - .github/workflows/rust-affected-test.yml
-  push:
-    branches: [main]
-    paths:
-      - rust-affected/**
-      - changed-paths/changed-paths.sh
-      - .github/workflows/rust-affected-test.yml
+  workflow_call:
 
 permissions:
   contents: read
