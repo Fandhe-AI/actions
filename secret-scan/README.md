@@ -22,7 +22,7 @@
 - 本リポジトリ（`Fandhe-AI/actions`）が public であること。reusable workflow は検出器を本リポジトリから匿名で取得する。
 - runner に `bash`（3.2 以降）と `git`（2.31 以降）があること。GitHub ホステッドの `ubuntu-latest` / `macos-latest` はそのまま使える。
 - org の secrets / variables は使わない。GitHub Free の org の repo（public・private とも）でも同じ雛形で動く。private の repo では、ジョブのトークン（`GITHUB_TOKEN`）に `contents: read` が要る（雛形で付与する）。
-- private の repo の既定の runner は `self-hosted`（[`docs/runner-policy.md`](../docs/runner-policy.md)）。self-hosted runner が無い repo は `runner-label` で GitHub ホステッドを指定する。
+- runner は [`docs/runner-policy.md`](../docs/runner-policy.md) に従う（既定値のままで合致する）。private の repo では、self-hosted runner を repo または org に登録しておく（未登録だとジョブが待ち続ける）。ラベルを絞るときは `runner-label` で指定する。
 
 ## セットアップ
 

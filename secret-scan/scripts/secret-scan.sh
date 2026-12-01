@@ -371,6 +371,7 @@ if [ "${all_files}" -eq 0 ]; then
 fi
 
 # 2. 本文を走査するファイル（除外を適用した後）。取り違えで「対象なし」を合格にしないため、0 件なら止める。
+#    ただし env-file を既に検出しているときは、検査不能（2）にせず検出（1）として報告する（本文の走査は空になる）。
 if ! tree_diff --name-only -z -- "${pathspecs[@]}" > "${tmp_dir}/names"; then
   echo "secret-scan: failed to list files; aborting" >&4
   exit 2
@@ -380,13 +381,15 @@ while IFS= read -r -d '' path; do
   [ -n "${path}" ] || continue
   checked_files=$((checked_files + 1))
 done < "${tmp_dir}/names"
-if [ "${checked_files}" -eq 0 ]; then
+if [ "${checked_files}" -eq 0 ] && [ "${env_hits}" -eq 0 ]; then
   echo "secret-scan: no files were selected for scanning; aborting" >&4
   exit 2
 fi
 
 # 3. 本文（全行が追加行になる）。
-if ! tree_diff -- "${pathspecs[@]}" > "${tmp_dir}/diff"; then
+if [ "${checked_files}" -eq 0 ]; then
+  : > "${tmp_dir}/diff"
+elif ! tree_diff -- "${pathspecs[@]}" > "${tmp_dir}/diff"; then
   echo "secret-scan: failed to read diff; aborting" >&4
   exit 2
 fi

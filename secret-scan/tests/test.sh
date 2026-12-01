@@ -101,6 +101,10 @@ expect_no ".env: no path" "$SECRET_DIR"
 printf '%s/**\n' "$SECRET_DIR" > "$ROOT/ex-env"
 scan --exclude-from "$ROOT/ex-env" HEAD
 expect_rc ".env: still detected under an excluded path" 1
+printf '**\n' > "$ROOT/ex-all"
+scan --exclude-from "$ROOT/ex-all" HEAD
+expect_rc ".env: reported as a finding even when every file is excluded" 1
+expect_out ".env: count when every file is excluded" "secret-scan: env-file: 1 file(s)"
 
 # 4. 除外（glob の pathspec）。コメント・空行・前後の空白を許す
 new_repo
