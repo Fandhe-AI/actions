@@ -40,6 +40,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | `pages-deploy/` | Reusable workflow | GitHub Pages への deploy（呼び出し側 build ジョブの dist を汎用 artifact で受け取り、Pages artifact 変換〜deploy まで共通側で実行。workflow 本体は `.github/workflows/pages-deploy.yml`） |
 | `lint-docs/` | Reusable workflow | ドキュメント／設定ファイル系 lint（markdownlint・editorconfig-checker・yamllint・commitlint を独立ジョブ + boolean input で個別に切替。reviewdog は opt-in、`changed-only` で PR の markdownlint を変更ファイルだけに絞れる（既定 false）、runner は `runner-label` で呼び出し元指定。workflow 本体は `.github/workflows/lint-docs.yml`） |
 | `update-external/` | Reusable workflow | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（PAT 未設定時の fail-closed ガード・`persist-credentials: false`・`source-token` 明示・`auto-merge-immediate-fallback: 'false'` 固定。runner・submodule 要否・auto-merge は input で呼び出し元指定。workflow 本体は `.github/workflows/update-external.yml`、自己適用 wrapper は `update-external-self.yml`） |
+| `secret-scan/` | Reusable workflow + Composite Action | 秘密情報の混入検査（fandhe-auth の 7 規則を移植した bash + git の検出器。reusable workflow は検出器を `job.workflow_sha` から取り、PR の head とマージ結果をオブジェクトだけ取得して走査。ログは規則ごとの件数だけ〔値・パス・件名なし〕。陰性対照・取得の失敗や走査 0 件は exit 2。除外は `exclude` 入力の glob pathspec。workflow 本体は `.github/workflows/secret-scan.yml`、雛形は `secret-scan/templates/secret-scan.yml`） |
 
 ## コミット規約
 
