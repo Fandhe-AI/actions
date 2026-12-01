@@ -22,6 +22,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [pages-deploy](pages-deploy/) | GitHub Pages への deploy（reusable workflow。呼び出し側 build ジョブの dist を artifact で受け取り、Pages artifact 変換〜deploy まで担う） |
 | [update-external](update-external/) | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（reusable workflow。PAT 未設定時は fail-closed、runner・submodule 更新の要否・auto-merge は呼び出し元指定。古い日次更新 PR の自動 close はオプトイン。下流は wrapper 1 ファイルのみ持つ） |
 | [lint-docs](lint-docs/) | ドキュメント／設定ファイル系 lint（reusable workflow。markdownlint・editorconfig-checker・yamllint・commitlint を個別に切替可能、reviewdog 対応は opt-in、`changed-only` で PR の markdownlint を変更ファイルだけに絞れる、runner は呼び出し元指定。required status check 向けの集約ジョブ `lint-docs-complete` 付き） |
+| [secret-scan](secret-scan/) | 秘密情報の混入検査（reusable workflow と Composite Action。PR の head とマージ結果の全ファイルを 7 規則で走査し、ログには規則ごとの件数だけを出す〔値・パス・件名は出さない〕。陰性対照付き・取得の失敗や走査 0 件は fail-closed。org の secrets / variables 不要。雛形 `secret-scan/templates/secret-scan.yml`） |
 
 ## ドキュメント
 

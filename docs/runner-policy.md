@@ -104,6 +104,7 @@ reusable workflow ごとの runner 既定値:
 | `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `self-hosted` / public: `ubuntu-latest` | あり（API provider のみ） |
 | `ai-review` | `post-feedback-runner`（preflight/post_feedback） | private: `self-hosted` / public: `ubuntu-latest` | あり |
 | `pages-deploy` | `runner-label` | `self-hosted` | なし（public は明示指定が必須） |
+| `secret-scan` | `runner-label` | private: `self-hosted` / public: `ubuntu-latest` | あり |
 
 **注意**: `pages-deploy` の `runner-label` は
 既定値が `self-hosted` である（可視性での自動切替が無い）。既定値は private

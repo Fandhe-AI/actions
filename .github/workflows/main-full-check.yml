@@ -38,6 +38,8 @@ jobs:
     uses: ./.github/workflows/rust-affected-test.yml
   rust-base-ci-test:
     uses: ./.github/workflows/rust-base-ci-test.yml
+  secret-scan-test:
+    uses: ./.github/workflows/secret-scan-test.yml
   validate-manifests-test:
     uses: ./.github/workflows/validate-manifests-test.yml
 
@@ -52,6 +54,7 @@ jobs:
       - move-latest-tag-test
       - rust-affected-test
       - rust-base-ci-test
+      - secret-scan-test
       - validate-manifests-test
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -66,7 +69,7 @@ jobs:
           # success 以外（failure・cancelled・skipped）が 1 つでもあれば失敗にする。件数 0 も失敗にする
           total=$(jq 'length' <<<"${NEEDS_JSON}")
           bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"${NEEDS_JSON}")
-          if [ "${total}" -ne 8 ] || [ -n "${bad}" ]; then
+          if [ "${total}" -ne 9 ] || [ -n "${bad}" ]; then
             echo "::error::success 以外のジョブがある（対象 ${total} 件）"
             echo "${bad}"
             exit 1
