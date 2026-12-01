@@ -3,12 +3,15 @@ name: main full check
 # main への push で、本リポジトリの自己テストの workflow を全部実行する（Fandhe-AI/actions#227）。
 # 各 *-test.yml は PR では on.pull_request.paths で関係する分だけ実行し、main への push は起動しない。
 # この workflow が workflow_call で全部を呼ぶので、触っていない部分の回帰も main で検出できる。
+# manifest の検証（validate-manifests.yml）も呼ぶ。main への push では main の HEAD を検証器と
+# 対象の両方に使うので、検証器を変えた PR のマージ後に、新しい検証器が main を通すことを確かめられる。
 # 赤を知らせる main-red-notify は、この workflow の ID が決まった後に別の PR で足す（main-red-issue/README.md）。
 #
 # on.push は branches だけで絞る（tags を足さない。main-red-issue の前提条件）。
 # 呼ばれる側の concurrency の group は `<name>-test-${{ github.ref }}` で、この workflow の group
 # （main-full-check-...）と別名なので衝突しない（同名だと deadlock・取り消しの原因になる）。
-# 呼ばれる側の permissions は contents: read だけで、ここも同じ値を渡す。secrets は使わない。
+# 呼ばれる側の permissions は contents: read 以下（validate-manifests は {}）で、ここは contents: read を
+# 渡す。secrets は使わない。
 # 集約ジョブ（main-full-check-complete）は、全部の呼び出しが success であることだけを成功とする
 # （skipped・cancelled・failure は失敗）。
 
@@ -38,6 +41,8 @@ jobs:
     uses: ./.github/workflows/rust-affected-test.yml
   rust-base-ci-test:
     uses: ./.github/workflows/rust-base-ci-test.yml
+  validate-manifests:
+    uses: ./.github/workflows/validate-manifests.yml
   validate-manifests-test:
     uses: ./.github/workflows/validate-manifests-test.yml
 
@@ -52,6 +57,7 @@ jobs:
       - move-latest-tag-test
       - rust-affected-test
       - rust-base-ci-test
+      - validate-manifests
       - validate-manifests-test
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -66,7 +72,7 @@ jobs:
           # success 以外（failure・cancelled・skipped）が 1 つでもあれば失敗にする。件数 0 も失敗にする
           total=$(jq 'length' <<<"${NEEDS_JSON}")
           bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"${NEEDS_JSON}")
-          if [ "${total}" -ne 8 ] || [ -n "${bad}" ]; then
+          if [ "${total}" -ne 9 ] || [ -n "${bad}" ]; then
             echo "::error::success 以外のジョブがある（対象 ${total} 件）"
             echo "${bad}"
             exit 1

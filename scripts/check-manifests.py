@@ -60,8 +60,8 @@ MAX_WORKFLOW_LEVELS = 10
 MAX_UNIQUE_WORKFLOWS = 50
 # actionlint 1.7.12 が未対応の GitHub-hosted のラベルを、正しいものとして教える
 ACTIONLINT_CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n"
-# actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml と
-# validate-manifests.yml が使う）の型定義が未追随で誤検知する。該当するメッセージだけを抑える。
+# actionlint 1.7.12 は job.workflow_repository / job.workflow_sha（ai-review.yml が使う）の
+# 型定義が未追随で誤検知する。該当するメッセージだけを抑える。
 # 版を上げるときに見直す。
 ACTIONLINT_IGNORE = r'^property "workflow_(repository|sha)" is not defined in object type \{check_run_id'
 
