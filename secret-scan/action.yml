@@ -1,0 +1,47 @@
+name: Secret Scan
+description: 秘密情報の混入検査（commit の全ファイルを走査。ログには規則ごとの件数だけを出し、値・パスは出さない）
+
+inputs:
+  path:
+    description: '走査する git リポジトリのパス（作業ツリーは見ず、commit のオブジェクトだけを読む）'
+    required: false
+    default: '.'
+  revisions:
+    description: '走査する commit（改行区切り。例: HEAD・SHA）。同じ commit に解決されるものは 1 回だけ走査する'
+    required: false
+    default: 'HEAD'
+  exclude:
+    description: '本文の走査から外すパスの一覧（改行区切りの glob の pathspec）。`.env` 系ファイルの名前の検査には効かない'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Scan for secrets
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        REVISIONS: ${{ inputs.revisions }}
+        EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        set -euo pipefail
+        work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/secret-scan.XXXXXX")
+        trap 'rm -rf -- "${work}"' EXIT
+        printf '%s\n' "${EXCLUDE}" > "${work}/exclude"
+        # 改行区切りの revision を trim して rev<n>=<revision> の形で渡す（bash 3.2 の set -u で空配列を展開しない）
+        args=()
+        count=0
+        while IFS= read -r rev || [ -n "${rev}" ]; do
+          rev="${rev%$'\r'}"
+          rev="${rev#"${rev%%[![:space:]]*}"}"
+          rev="${rev%"${rev##*[![:space:]]}"}"
+          [ -n "${rev}" ] || continue
+          count=$((count + 1))
+          args+=("rev${count}=${rev}")
+        done <<< "${REVISIONS}"
+        if [ "${count}" -eq 0 ]; then
+          echo "::error::secret-scan: no revision to scan"
+          exit 2
+        fi
+        bash "${GITHUB_ACTION_PATH}/scripts/ci.sh" --repo "${SCAN_PATH}" --exclude-from "${work}/exclude" "${args[@]}"
