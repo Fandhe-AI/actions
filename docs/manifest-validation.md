@@ -76,7 +76,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 
 以前は組織の ruleset（`workflows` ルール）が本 workflow を commit SHA で固定して必須にしていた。今は名前での必須化だけなので、PR で `validate-manifests.yml` を書き換えれば（`on:` や検証器の取得先の変更など）同じ名前の check を緑にできる。PR の版の検証器（`scripts/`）は使わないので検証器の書き換えは防げるが、workflow 自体の書き換えは防げない。
 
-組織のオーナーは、書き込み権限を持つ同じ組織のメンバーによる偽装のリスクを受け入れ、組織の ruleset を廃止した（2026-12-02。記載は [`README.md`「受容済み残留リスク」](../README.md#受容済み残留リスク)）。外部の fork からの PR は、組織の Actions 設定（fork の PR の workflow の実行承認を `all_external_contributors`）により、書き込み権限を持つメンバーが承認するまで workflow が動かない。承認者は `validate-manifests.yml` と検証器の変更を確認してから承認する。承認者の見落としは受け入れたリスクに含む。fork の PR では ai-review の `preflight` が起動せず skipped になり、skipped は必須チェックを満たすので、必須の `codex / review` は fork の PR を止めない。
+組織のオーナーはこのリスク（外部の fork の PR の経路を含む）を受け入れ、組織の ruleset を廃止した（2026-12-02）。受容の内容・範囲・fork の PR の扱いは [`README.md`「受容済み残留リスク」](../README.md#受容済み残留リスク) と `AGENTS.md`「リポジトリ固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項を正とし、ここでは繰り返さない。`validate-manifests.yml` と検証器を変える PR は、承認・マージする人がその差分を確認する。
 
 ## 検証器の更新
 
