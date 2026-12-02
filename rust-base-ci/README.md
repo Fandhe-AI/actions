@@ -77,7 +77,7 @@ cargo の step（toolchain のセットアップ・cache を含む）を skip �
 4. runner が利用可能であること。private リポジトリは既定の `gha-pool`（汎用のセルフホスト
    ランナーのプール用ラベル。セルフホストランナーに `gha-pool` を付けておく）、public リポジトリは
    GitHub ホステッド（`ubuntu-latest` 等）を `runner-label` で指定する。Free の org で使う場合も、
-   ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（失敗にならない）
+   ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）
 5. 本リポジトリ（`Fandhe-AI/actions`）は public のため、workflow 共有（提供側）の設定は
    不要。ただし利用側の org / リポジトリの **Settings → Actions → General** で外部
    Action / workflow の利用が制限されている場合は許可が必要

@@ -36,7 +36,7 @@ reusable workflow のジョブは呼び出し側ジョブと**ファイルシス
 2. `runner-label` に指定した runner が利用可能であること。既定の `gha-pool` は汎用の
    セルフホストランナーのプール用ラベルで、セルフホストランナーに `gha-pool` を付けておく
    （Free の org で使う場合も、ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。
-   public リポジトリは `ubuntu-latest` を渡す）。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、deploy ジョブは割り当て先がなく待ち続ける（失敗にならない）。
+   public リポジトリは `ubuntu-latest` を渡す）。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、deploy ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
 3. runner に `tar` がインストール済みであること（`actions/upload-pages-artifact` が内部で使用。
    Linux self-hosted プールでは通常常設）
 

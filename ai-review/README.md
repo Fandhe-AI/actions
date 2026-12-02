@@ -234,7 +234,7 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - `post-feedback-runner` の既定値: private なら `gha-pool`、public なら `ubuntu-latest`
 - `gha-pool` は汎用のセルフホストランナーのプール用ラベル。private リポジトリで既定のまま使うなら、
   セルフホストランナーに `gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を
-  付けるか、`runner` / `post-feedback-runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（失敗にならない）。
+  付けるか、`runner` / `post-feedback-runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
 
 ```yaml
 with:

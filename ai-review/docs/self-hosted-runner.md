@@ -10,7 +10,10 @@ provider を local LLM に向ける構成で使う self-hosted runner の構築�
 Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:ubuntu-noble` ベース）
 を前提とする。ホストへ直接インストールする構成でも要件（sudo なし・home-dir 等）は同じ。
 
-- **汎用プール**: root・sudo あり、ラベル例 `fandhe-server/self-hosted`。通常の CI ジョブ用
+- **汎用プール**: root・sudo あり、ラベル例 `fandhe-server/self-hosted`。通常の CI ジョブ用。
+  private リポジトリの `preflight` / `post_feedback`（と API provider の review）の既定 runner は
+  プール用ラベル `gha-pool` で選ぶので、汎用プールのランナーに `gha-pool` を付ける（付いたランナーが
+  1 台も無いと、これらのジョブは割り当て先がなく待ち続ける）
 - **AI レビュー専用プール**: 非 root（uid 1001 等）・sudo 完全剥奪、`NO_DEFAULT_LABELS=true`
   で `self-hosted` ラベルを付けない、ラベル例 `fandhe-server,no-sudo,codex`。**この専用プール
   に他ジョブを混ぜない**（ai-review が読み取り専用を前提にしているため、他ジョブの副作用で
