@@ -54,7 +54,7 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 
 ## 2. public リポジトリ向け wrapper
 
-ai-review の `preflight` / `post_feedback` の既定 runner は、private なら `self-hosted`・
+ai-review の `preflight` / `post_feedback` の既定 runner は、private なら `gha-pool`（汎用のセルフホストランナーのプール用ラベル）・
 public なら `ubuntu-latest` に自動で切り替わる（`github.event.repository.private` を見て
 分岐する）。したがって **public リポジトリでも
 `post-feedback-runner` の明示指定は不要**。`runner`（review ジョブ）だけが provider 名と
@@ -133,4 +133,4 @@ skip の扱いを branch protection 側で設計すること。
 - [`../../docs/runner-policy.md`](../../docs/runner-policy.md) — 組織 runner 方針（原典）
 - [`../README.md`](../README.md) — 導入手順・provider 一覧・Inputs
 - [`self-hosted-runner.md`](self-hosted-runner.md) — runner 構築手順
-- [`../../pages-deploy/README.md`](../../pages-deploy/README.md) — 同じく `runner-label` の既定が `self-hosted`
+- [`../../pages-deploy/README.md`](../../pages-deploy/README.md) — 同じく `runner-label` の既定が `gha-pool`（セルフホスト）

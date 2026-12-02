@@ -13,7 +13,7 @@ name: Docs lint (reusable)
 #         pull-requests: write # reviewdog: true のときのみ必要
 #       uses: Fandhe-AI/actions/.github/workflows/lint-docs.yml@latest
 #       with:
-#         runner-label: self-hosted
+#         runner-label: gha-pool
 #         reviewdog: true
 #
 # 設計の要点:
@@ -55,7 +55,8 @@ on:
       runner-label:
         description: >-
           全 lint ジョブを実行する runner ラベル。public リポジトリは ubuntu-latest、
-          private（fandhe 系）は self-hosted 等を指定する。
+          private（fandhe 系）は gha-pool（汎用のセルフホストランナーのプール用ラベル。
+          ランナーに付けておく）等を指定する。
           複数ラベルの AND 指定（runs-on の配列形式）には対応しない
         type: string
         required: false

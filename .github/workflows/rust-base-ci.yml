@@ -10,11 +10,11 @@ name: Rust base CI (reusable)
 #         contents: read
 #       uses: Fandhe-AI/actions/.github/workflows/rust-base-ci.yml@latest
 #       with:
-#         runner-label: self-hosted
+#         runner-label: gha-pool
 #
 # 設計の要点:
 # - runner は runner-label 入力で呼び出し元から指定する（組織方針: public リポジトリは
-#   ubuntu ホステッド / private リポジトリは self-hosted。イシュー #33）
+#   ubuntu ホステッド / private リポジトリは self-hosted の汎用プール〔ラベル gha-pool〕。イシュー #33）
 # - Cargo.toml 検出ガード: Checkout 直後の detect ステップで Cargo.toml の有無を判定し、
 #   以降のステップを `if: steps.detect.outputs.has_cargo == 'true'` でスキップする
 #   （ジョブ自体は success のまま終了し CI を落とさない自己修復方式）。ジョブ単位の `if:`
@@ -105,10 +105,14 @@ on:
       runner-label:
         description: >-
           全ジョブを実行する runner ラベル（public リポジトリは ubuntu-latest 等、
-          private リポジトリは self-hosted。組織方針はイシュー #33 参照）
+          private リポジトリは既定の gha-pool。組織方針はイシュー #33 参照）。gha-pool は汎用の
+          セルフホストランナーのプール用ラベルで、ランナーに付けておく（Free の org を含め、
+          付けない場合は別のラベルを渡す）。既定のまま gha-pool の付いたランナーが 1 台も無い
+          org で使うと、ジョブは割り当て先がなく待ち続ける。複数ラベルの AND 指定（runs-on の
+          配列形式）には対応しない
         type: string
         required: false
-        default: self-hosted
+        default: gha-pool
       deny-checks:
         description: >-
           `cargo deny check` に渡すチェック名（空白区切り）。

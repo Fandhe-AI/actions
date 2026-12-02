@@ -22,7 +22,7 @@
 - 本リポジトリ（`Fandhe-AI/actions`）が public であること。reusable workflow は検出器を本リポジトリから匿名で取得する。
 - runner に `bash`（3.2 以降）と `git`（2.31 以降）があること。GitHub ホステッドの `ubuntu-latest` / `macos-latest` はそのまま使える。
 - org の secrets / variables は使わない。GitHub Free の org の repo（public・private とも）でも同じ雛形で動く。private の repo では、ジョブのトークン（`GITHUB_TOKEN`）に `contents: read` が要る（雛形で付与する）。
-- runner は [`docs/runner-policy.md`](../docs/runner-policy.md) に従う（既定値のままで合致する）。private の repo では、self-hosted runner を repo または org に登録しておく（未登録だとジョブが待ち続ける）。ラベルを絞るときは `runner-label` で指定する。
+- runner は [`docs/runner-policy.md`](../docs/runner-policy.md) に従う（既定値のままで合致する）。private の repo の既定は `gha-pool`（汎用のセルフホストランナーのプール用ラベル）で、self-hosted runner を repo または org に登録し、`gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（失敗にならない）。ラベルを絞るときは `runner-label` で指定する。
 
 ## セットアップ
 
@@ -92,7 +92,7 @@ bash secret-scan/scripts/secret-scan.sh --repo <リポジトリ> --show-paths HE
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `runner-label` | No | `''` | 走査ジョブの runner。空なら可視性で決める（private: `self-hosted` / public: `ubuntu-latest`。可視性が分からないイベントは `self-hosted`）。`[` で始まる値は JSON の配列として `runs-on` へ渡す |
+| `runner-label` | No | `''` | 走査ジョブの runner。空なら可視性で決める（private: `gha-pool` / public: `ubuntu-latest`。可視性が分からないイベントは `gha-pool`）。`[` で始まる値は JSON の配列として `runs-on` へ渡す |
 | `exclude` | No | `''` | 本文の走査から外すパスの一覧（改行区切りの glob の pathspec） |
 | `timeout-minutes` | No | `15` | 走査ジョブの timeout（分） |
 

@@ -102,8 +102,8 @@ jobs:
       # AI_REVIEW_API_BASE_URLS（LOCAL_LLM_BASE_URL と同じ値。複数ならカンマ区切り）
       api-base-url: ${{ vars.LOCAL_LLM_BASE_URL }}
       model: ${{ vars.LOCAL_LLM_MODEL }}
-      # LLM サーバーへ到達できる LAN 内の runner（private リポジトリの既定は self-hosted）
-      # runner: self-hosted
+      # LLM サーバーへ到達できる LAN 内の runner（private リポジトリの既定は gha-pool）
+      # runner: gha-pool
       # モデルのコンテキスト長に合わせる（目安: 1 トークン ≒ 3〜4 バイト）
       max-diff-bytes: 600000
       # vLLM / SGLang は json_schema に対応。未対応サーバーでは json_object / none に下げる
@@ -132,10 +132,12 @@ jobs:
   #   ただし全 reviewer の skip 理由が branch-prefix（skip-branch-prefixes に一致）の場合に
   #   限り通す（判定不能・一部だけ一致は通さない）
   # needs と env の列挙は上の reviewer ジョブと揃えること。
+  # runs-on の gha-pool は汎用のセルフホストランナーのプール用ラベル（post-feedback-runner の
+  # private の既定と同じ）。gha-pool の付いたランナーが無い org では別のラベルに書き換える。
   ai-review-gate:
     if: always()
     needs: [codex, claude, gemini, grok, local-llm]
-    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private && 'gha-pool' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:

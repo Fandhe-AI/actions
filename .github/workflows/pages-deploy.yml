@@ -63,10 +63,14 @@ on:
         required: false
         default: pages-dist
       runner-label:
-        description: deploy ジョブを実行する runner ラベル（fandhe 系リポジトリは self-hosted 前提）
+        description: >-
+          deploy ジョブを実行する runner ラベル（public リポジトリは ubuntu-latest を渡す）。
+          既定の gha-pool は汎用のセルフホストランナーのプール用ラベルで、ランナーに付けておく
+          （Free の org を含め、付けない場合は別のラベルを渡す）。既定のまま gha-pool の付いた
+          ランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける
         type: string
         required: false
-        default: self-hosted
+        default: gha-pool
       timeout-minutes:
         description: deploy ジョブの timeout（分）。15 未満では Deploy 前の成果物の存在確認を行わない
         type: number

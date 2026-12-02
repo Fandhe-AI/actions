@@ -33,8 +33,10 @@ reusable workflow のジョブは呼び出し側ジョブと**ファイルシス
    gh api -X POST repos/<owner>/<repo>/pages -f build_type=workflow
    ```
 
-2. self-hosted runner が利用可能であること（fandhe 系リポジトリは self-hosted 前提。
-   `runner-label` 入力で専用プールも指定可能）
+2. `runner-label` に指定した runner が利用可能であること。既定の `gha-pool` は汎用の
+   セルフホストランナーのプール用ラベルで、セルフホストランナーに `gha-pool` を付けておく
+   （Free の org で使う場合も、ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。
+   public リポジトリは `ubuntu-latest` を渡す）。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、deploy ジョブは割り当て先がなく待ち続ける（失敗にならない）。
 3. runner に `tar` がインストール済みであること（`actions/upload-pages-artifact` が内部で使用。
    Linux self-hosted プールでは通常常設）
 
@@ -62,7 +64,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: [self-hosted, gha-pool]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -105,7 +107,7 @@ jobs:
 |---|---|---|---|
 | `dist-dir` | ○ | - | ダウンロードした artifact 内での公開ルートへの相対パス。artifact のルートがそのまま公開ルートなら `"."`。絶対パス・`..`/`.` セグメントは fail-closed で拒否 |
 | `artifact-name` | - | `pages-dist` | 呼び出し側 build ジョブが `actions/upload-artifact` でアップロードした artifact 名 |
-| `runner-label` | - | `self-hosted` | deploy ジョブを実行する runner ラベル |
+| `runner-label` | - | `gha-pool` | deploy ジョブを実行する runner ラベル（`gha-pool` は汎用のセルフホストランナーのプール用ラベル。付いたランナーが無いと待ち続ける。public は `ubuntu-latest` を渡す） |
 | `timeout-minutes` | - | `15` | deploy ジョブの timeout（分）。15 未満では Deploy 前の成果物の存在確認を行わない |
 
 ## 参照バージョン（`@latest`）

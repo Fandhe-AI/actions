@@ -8,7 +8,7 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
 ソースからインストール）で重複していたものを集約した。
 
 - **runner は `runner-label` 入力で呼び出し元から指定する**。public リポジトリは
-  GitHub ホステッド（`ubuntu-latest` 等）、private リポジトリは self-hosted という
+  GitHub ホステッド（`ubuntu-latest` 等）、private リポジトリは self-hosted（既定の `gha-pool`）という
   組織方針の両方から利用できる
 - **`Cargo.toml` 不在リポジトリでは安全に skip する**（ジョブは `success` のまま終了し
   CI を落とさない）。`cargo deny` は `deny.toml` も揃っている場合のみ実行する
@@ -74,8 +74,10 @@ cargo の step（toolchain のセットアップ・cache を含む）を skip �
    でビルドされる（`cargo-deny` 0.20.x の MSRV は 1.88.0 であり、呼び出し側がそれより
    古いチャネルを固定していてもインストールが失敗しないようにするため）。
    `cargo deny check` 自体は呼び出し側の `rust-toolchain.toml` の toolchain で実行される
-4. runner が利用可能であること。private リポジトリは self-hosted、public リポジトリは
-   GitHub ホステッド（`ubuntu-latest` 等）を `runner-label` で指定する
+4. runner が利用可能であること。private リポジトリは既定の `gha-pool`（汎用のセルフホスト
+   ランナーのプール用ラベル。セルフホストランナーに `gha-pool` を付けておく）、public リポジトリは
+   GitHub ホステッド（`ubuntu-latest` 等）を `runner-label` で指定する。Free の org で使う場合も、
+   ランナーに `gha-pool` を付けるか、`runner-label` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（失敗にならない）
 5. 本リポジトリ（`Fandhe-AI/actions`）は public のため、workflow 共有（提供側）の設定は
    不要。ただし利用側の org / リポジトリの **Settings → Actions → General** で外部
    Action / workflow の利用が制限されている場合は許可が必要
@@ -109,7 +111,7 @@ jobs:
       contents: read
     uses: Fandhe-AI/actions/.github/workflows/rust-base-ci.yml@latest
     with:
-      runner-label: self-hosted
+      runner-label: gha-pool
 ```
 
 参照は `@latest` のまま使う（`latest` は main へ自動追従する。後述の「参照バージョン」節）。
@@ -154,7 +156,7 @@ with:
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `runner-label` | - | `self-hosted` | 全ジョブを実行する runner ラベル（public は `ubuntu-latest` 等） |
+| `runner-label` | - | `gha-pool` | 全ジョブを実行する runner ラベル（public は `ubuntu-latest` 等）。`gha-pool` は汎用のセルフホストランナーのプール用ラベルで、付いたランナーが無いと待ち続ける。配列は渡せない |
 | `deny-checks` | - | `advisories licenses sources` | `cargo deny check` に渡すチェック名（空白区切り）。`advisories` / `bans` / `licenses` / `sources` のみ許容し、それ以外は fail-closed で拒否 |
 | `cargo-deny-version` | - | `0.20.2` | `cargo-deny` の固定バージョン（インストール後に厳密一致で検証する） |
 | `cache` | - | `false` | cargo レジストリ・`target` の cache を有効にする（オプトイン。`clippy` / `test` / `deny` が対象で、`fmt` は cache を持たない）。有効時、`clippy` / `test` は `CARGO_INCREMENTAL=0` を設定し incremental 成果物を生成せず、cache を保存する run では保存前に workspace メンバー成果物を prune する（キー版セグメント `v5`。key に rustc の版を含み、旧版へはフォールバックしない。「cache の構成」節参照） |
@@ -265,7 +267,7 @@ jobs:
       contents: read
     uses: Fandhe-AI/actions/.github/workflows/rust-base-ci.yml@latest
     with:
-      runner-label: self-hosted
+      runner-label: gha-pool
       # Rust のビルドとテストが読むパスを入れない（repo ごとに git grep で確かめる）
       skip-globs: |
         .claude/**

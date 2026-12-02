@@ -11,7 +11,11 @@ Fandhe-AI Organization における GitHub Actions の runner 選択方針。
 | リポジトリの可視性 | 使用する runner |
 |---|---|
 | public | GitHub ホステッド（`ubuntu-latest` 等） |
-| private | self-hosted runner |
+| private | self-hosted runner（汎用プール。ラベル `gha-pool`） |
+
+private の汎用のセルフホストランナーは、プール用ラベル `gha-pool` で選ぶ（2026-12-02 オーナー判断。
+ランナーの保守で新しいジョブを止める〔drain〕とき、ランナーグループではなくこのラベルの付け外しで
+行うため。Free の org でも同じ運用ができる）。`gha-pool` を Linux / X64 以外のランナーに付けない。
 
 public 側で GitHub ホステッドを使う根拠として、fork からの PR で untrusted なコードを
 self-hosted runner 上で実行しないことが挙げられる（`.github/workflows/ai-review.yml`
@@ -32,10 +36,17 @@ private リポジトリ:
 ```yaml
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: [self-hosted, gha-pool]
 ```
 
-ラベルを絞り込む場合は配列で指定する（`runs-on: [self-hosted, linux, x64]`）。
+`self-hosted` 単独や `[self-hosted, linux, x64]` は書かない（`gha-pool` を要求しないため、drain で
+`gha-pool` を外したランナーにも割り当たる）。本リポジトリの reusable workflow の文字列の input（`runner-label`・
+`post-feedback-runner` など）には `gha-pool` を単独で渡す。
+
+`gha-pool` はランナー側に付けておく必要がある。Free の org を含め、本リポジトリを別の org で使う
+場合も、セルフホストランナーに `gha-pool` を付けるか、input で別のラベルを渡す。既定のまま、
+`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける
+（失敗にならない。24 時間でタイムアウトする）。
 
 ## 2. 対象リポジトリ一覧
 
@@ -84,7 +95,7 @@ jobs:
 
 この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る。
 `preflight` / `post_feedback`（資格情報に触れない）は、呼び出し側の可視性に応じて
-**private なら `self-hosted`・public なら `ubuntu-latest` へ自動で切り替わる**（既定値の
+**private なら `gha-pool`・public なら `ubuntu-latest` へ自動で切り替わる**（既定値の
 まま呼び出せば方針に合致し、明示指定は不要）。
 
 ## 4. 本リポジトリの reusable workflow との関係
@@ -95,19 +106,22 @@ jobs:
 | 呼び出し側 | 渡すラベル |
 |---|---|
 | public リポジトリ | `ubuntu-latest` を**明示的に指定**（`pages-deploy` の `runner-label` 等） |
-| private リポジトリ | `self-hosted`（または絞り込んだ独自ラベル）。既定値のままで方針に合致 |
+| private リポジトリ | `gha-pool`（汎用プールのラベル。`update-external` の `runner-json` は `'["self-hosted","gha-pool"]'`）。既定値が `gha-pool` の input は既定のままで方針に合致 |
 
 reusable workflow ごとの runner 既定値:
 
 | reusable workflow | 入力 | 既定値 | 可視性での自動切替 |
 |---|---|---|---|
-| `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `self-hosted` / public: `ubuntu-latest` | あり（API provider のみ） |
-| `ai-review` | `post-feedback-runner`（preflight/post_feedback） | private: `self-hosted` / public: `ubuntu-latest` | あり |
-| `pages-deploy` | `runner-label` | `self-hosted` | なし（public は明示指定が必須） |
-| `secret-scan` | `runner-label` | private: `self-hosted` / public: `ubuntu-latest` | あり |
+| `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `gha-pool` / public: `ubuntu-latest` | あり（API provider のみ） |
+| `ai-review` | `post-feedback-runner`（preflight/post_feedback） | private: `gha-pool` / public: `ubuntu-latest` | あり |
+| `pages-deploy` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
+| `rust-base-ci` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
+| `lint-docs` | `runner-label` | `ubuntu-latest` | なし（private は `gha-pool` を明示） |
+| `secret-scan` | `runner-label` | private: `gha-pool` / public: `ubuntu-latest` | あり |
+| `update-external` | `runner-json` | `'"ubuntu-latest"'` | なし（private は `'["self-hosted","gha-pool"]'` を明示） |
 
-**注意**: `pages-deploy` の `runner-label` は
-既定値が `self-hosted` である（可視性での自動切替が無い）。既定値は private
+**注意**: `pages-deploy` と `rust-base-ci` の `runner-label` は
+既定値が `gha-pool` である（可視性での自動切替が無い）。既定値は private
 リポジトリを前提としているため、public リポジトリから呼び出す場合は方針に合わせてラベルを
 明示的に渡す必要がある。一方 `ai-review` の `preflight` / `post_feedback` は
 `github.event.repository.private` を見て既定値が自動切替するため、public リポジトリでも
@@ -135,7 +149,7 @@ rustup 本体等が失われうる。`CARGO_HOME` を使い捨てない self-hos
 ```yaml
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: [self-hosted, gha-pool]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
