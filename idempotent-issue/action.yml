@@ -141,3 +141,5 @@ runs:
           echo "issue-number=${issue_number}"
           echo "issue-url=${issue_url}"
         } >> "${GITHUB_OUTPUT}"
+
+this-key-is-not-allowed-in-action-manifests: true
