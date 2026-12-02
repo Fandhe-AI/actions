@@ -118,6 +118,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | ファイル | 内容 |
 |---|---|
 | `runner-policy.md` | 組織 runner 方針（public は GitHub ホステッド / private は self-hosted、対象リポジトリ一覧、ai-review（旧 codex-review）例外、rust-cache 利用時の注意） |
+| `free-org.md` | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
 
 `ai-review/docs/` 配下（ai-review 固有。旧 `docs/codex-review-runner-exception.md` の移動先を含む）:
 
