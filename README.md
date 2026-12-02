@@ -98,7 +98,7 @@ jobs:
 **受容するリスク**:
 
 1. 本リポジトリへの書き込み権限を持つ同じ組織のメンバーは、PR で workflow や検査の入力（`validate-manifests.yml` の検証器の取得先・`on:`、`secret-scan` の `exclude` など）を書き換え、その PR の同じ名前の check を合格にできる（PR の版の workflow と入力がその PR の検査に使われる）。これを受容する。
-2. 外部の fork からの PR は、組織の Actions 設定（fork の PR の workflow の実行承認を `all_external_contributors`）により、書き込み権限を持つメンバーが承認するまで workflow が動かない。マージにも書き込み権限が要る。承認者は、workflow と検査の入力の変更を確認してから承認する。承認者の見落としは受容する（外部の fork の作者が回避用の変更を作り、承認者がそれを見落とした場合の検査の回避を含む）。リスクの行使には、push できる主体の操作（承認・マージ）が要る（`AGENTS.md`「受容済み残留リスク（オーナー判断）の扱い」の条件 3 の例外の (a)〜(c)）。
+2. 外部の fork からの PR は、組織の Actions 設定（fork の PR の workflow の実行承認を `all_external_contributors`）により、書き込み権限を持つメンバーが承認するまで workflow が動かない。マージにも書き込み権限が要る。承認者は、workflow と検査の入力の変更を確認してから承認する。承認者の見落としは受容する（外部の fork の作者が回避用の変更を作り、承認者がそれを見落とした場合の検査の回避を含む）。リスクの行使には、push できる主体の操作（承認・マージ）が要る（外部の fork の経路の受容は、`AGENTS.md`「リポジトリ固有の観点」の本設計の項で、この節が挙げる必須チェックに限った条件 3 の例外として定める）。
 
 **誤認しないための注記**: fork の PR では ai-review の `preflight` が起動せず（`.github/workflows/ai-review.yml` の `preflight` の `if`）、後続の job も skipped になる。skipped は必須チェックを満たすので、必須の `codex / review` は fork の PR を止めない。fork の PR を止めているのは、上の実行承認とマージの権限である。
 
