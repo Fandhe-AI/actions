@@ -90,7 +90,8 @@ on:
       runner-json:
         description: >
           runs-on へ渡す JSON リテラル。単一ラベルは "ubuntu-latest" のように前後の
-          二重引用符ごと、複数ラベルは ["self-hosted","Linux"] と指定する。素の
+          二重引用符ごと、複数ラベルは ["self-hosted","gha-pool"] と指定する（gha-pool は
+          汎用のセルフホストランナーのプール用ラベルで、Linux のランナーにだけ付ける）。素の
           self-hosted（引用符なし）は JSON として不正で fromJSON が失敗し workflow
           全体が起動しなくなる。複数ラベルを推奨する理由は、単一の self-hosted ラベルが
           OS を限定せず Windows ランナーへ割り当てられうるため（後続 run が既定の

@@ -46,9 +46,10 @@ jobs:
 
       # runs-on へ渡す JSON リテラル。必ず前後の二重引用符ごと書く。
       #   GitHub ホステッド（public リポジトリの既定）: '"ubuntu-latest"'
-      #   self-hosted（private リポジトリ）           : '["self-hosted","Linux"]'
+      #   self-hosted（private リポジトリ）           : '["self-hosted","gha-pool"]'
       # 素の self-hosted（引用符なし）は JSON として不正で workflow が起動しなくなる。
-      # 単一の self-hosted ラベルは OS を限定しないため、OS ラベルの併記を推奨する
+      # gha-pool は汎用のセルフホストランナーのプール用ラベル（Linux のランナーにだけ付ける）。
+      # 単一の self-hosted ラベルは OS を限定しないため、プール用ラベルか OS ラベルの併記を推奨する
       # （Windows ランナーへ割り当てられると POSIX シェル前提の run が壊れる）。
       runner-json: '"ubuntu-latest"'
 

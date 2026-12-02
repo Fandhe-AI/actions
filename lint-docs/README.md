@@ -21,7 +21,8 @@ commitlint）を束ねた reusable workflow。各リポジトリで個別実装�
 ## 前提条件
 
 1. `runner-label` に指定した runner が利用可能であること（既定は `ubuntu-latest`。
-   fandhe 系 private リポジトリでは `self-hosted` 等を明示指定する）
+   fandhe 系 private リポジトリでは `gha-pool`〔汎用のセルフホストランナーのプール用ラベル。
+   ランナーに付けておく〕等を明示指定する）
 2. runner に `node` / `python` のセットアップ用 action が動作する環境があること
    （本 workflow が `actions/setup-node` / `actions/setup-python` を実行する）
 3. `reviewdog: true` で使う場合、呼び出し側の `uses:` ジョブに
@@ -72,7 +73,7 @@ jobs:
       pull-requests: write
     uses: Fandhe-AI/actions/.github/workflows/lint-docs.yml@latest
     with:
-      runner-label: self-hosted
+      runner-label: gha-pool
       reviewdog: true
 ```
 
@@ -129,7 +130,7 @@ jobs:
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `runner-label` | - | `ubuntu-latest` | 全 lint ジョブを実行する runner ラベル。private は `self-hosted` 等を指定 |
+| `runner-label` | - | `ubuntu-latest` | 全 lint ジョブを実行する runner ラベル。private は `gha-pool`（汎用のセルフホストランナーのプール用ラベル）等を指定 |
 | `timeout-minutes` | - | `15` | 各 lint ジョブの timeout（分） |
 | `node-version` | - | `lts/*` | markdownlint / commitlint が使う Node.js のバージョン |
 | `python-version` | - | `3.x` | yamllint が使う Python のバージョン |

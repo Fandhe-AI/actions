@@ -86,14 +86,20 @@ on:
           review ジョブの runner。単一ラベル（例 codex）または JSON 配列
           （例 ["self-hosted","no-sudo","gemini"]）。既定は agentic provider では provider 名と
           同名の用途ラベル（codex / claude / gemini）、API provider では private リポジトリなら
-          self-hosted・public なら ubuntu-latest
+          gha-pool・public なら ubuntu-latest。gha-pool は汎用のセルフホストランナーのプール用
+          ラベルで、ランナーに付けておく（Free の org を含め、付けない場合は別のラベルを渡す）。
+          既定のまま gha-pool の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先が
+          なく待ち続ける
         type: string
         required: false
         default: ""
       post-feedback-runner:
         description: >-
           資格情報に触れないジョブ（preflight / post_feedback）の runner。単一ラベルまたは
-          JSON 配列。既定は private リポジトリなら self-hosted・public なら ubuntu-latest
+          JSON 配列。既定は private リポジトリなら gha-pool・public なら ubuntu-latest。
+          gha-pool は汎用のセルフホストランナーのプール用ラベルで、ランナーに付けておく
+          （Free の org を含め、付けない場合は別のラベルを渡す）。既定のまま gha-pool の付いた
+          ランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける
         type: string
         required: false
         default: ""
@@ -246,7 +252,7 @@ jobs:
   # ここが失敗すると後続は実行されないが、本ジョブの失敗として check に現れる
   # （静かに消える fail-open にはならない）
   preflight:
-    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'self-hosted' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 5
     if: github.event.pull_request.head.repo.full_name == github.repository
     permissions: {}
@@ -595,7 +601,7 @@ jobs:
   review:
     needs: preflight
     if: needs.preflight.outputs.run == 'true'
-    runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini') && inputs.provider || (github.event.repository.private && 'self-hosted' || 'ubuntu-latest')) }}
+    runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini') && inputs.provider || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # pull-requests: read は未解決レビュースレッド一覧を読むためだけの読み取り権限。
     # 書き込み権限（pull-requests: write）は post_feedback ジョブのみが持ち、資格情報を
@@ -1433,7 +1439,7 @@ jobs:
   # 該当行へのインラインコメントにする（アンカーできない finding は body 側の一覧へ残す）。
   # createReview が失敗した場合は issue コメント 1 件へフォールバックする
   post_feedback:
-    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'self-hosted' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 10
     needs: [preflight, review]
     if: ${{ always() && needs.review.outputs.result_artifact != '' }}

@@ -17,8 +17,8 @@ provider は 2 方式に分かれる。
 | `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
 | `claude` | agentic | CLI 2.1.280 | `claude -p --restricted --safe-mode --tools Read,Grep,Glob --permission-mode dontAsk` | `--json-schema` | `claude`（用途ラベル） | `claude-sonnet-5` | home-dir（`CLAUDE_CONFIG_DIR`、変数 `CLAUDE_HOME_DIR`）または API_KEY（Anthropic API キー → `ANTHROPIC_API_KEY`、`claude setup-token` の OAuth トークン `sk-ant-oat…` → `CLAUDE_CODE_OAUTH_TOKEN`） |
 | `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`）または API_KEY（`GEMINI_API_KEY`） |
-| `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: self-hosted / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
-| `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: self-hosted / public: `ubuntu-latest` | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意 |
+| `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
+| `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意 |
 
 `gemini` は `reasoning-effort` 非対応。API provider（`grok` / `openai-compatible`）は
 `max-diff-bytes` 超過時に API を呼ばず fail-closed で未完了扱いにする（部分レビューを完了扱いに
@@ -229,9 +229,12 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 または JSON 配列文字列を受け取る。
 
 - `runner` の既定値: agentic provider は provider 名と同名の用途ラベル（`codex` / `claude`
-  / `gemini`）、API provider は private リポジトリなら `self-hosted`、public なら
+  / `gemini`）、API provider は private リポジトリなら `gha-pool`、public なら
   `ubuntu-latest`
-- `post-feedback-runner` の既定値: private なら `self-hosted`、public なら `ubuntu-latest`
+- `post-feedback-runner` の既定値: private なら `gha-pool`、public なら `ubuntu-latest`
+- `gha-pool` は汎用のセルフホストランナーのプール用ラベル。private リポジトリで既定のまま使うなら、
+  セルフホストランナーに `gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を
+  付けるか、`runner` / `post-feedback-runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
 
 ```yaml
 with:
@@ -274,8 +277,8 @@ required にする運用のどちらかを選ぶ。
 | `provider` | ✓ | - | `codex` / `claude` / `gemini` / `grok` / `openai-compatible` |
 | `reviewer-id` | - | （空。provider 名。`openai-compatible` は `llm`） | インライン指摘の識別マーカーに使う reviewer 識別子（英小文字・数字・ハイフン、32 文字以内）。同一 provider を複数ジョブで使う場合は必ず分ける |
 | `reviewer-name` | - | （空。Codex/Claude/Gemini/Grok/LLM） | PR レビュー見出しの表示名 |
-| `runner` | - | （空 → 既定ロジック） | review ジョブの runner。単一ラベルまたは JSON 配列 |
-| `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列 |
+| `runner` | - | （空 → 既定ロジック） | review ジョブの runner。単一ラベルまたは JSON 配列（既定は「runner の切り替え」節。API provider の private は `gha-pool`） |
+| `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `gha-pool` / public: `ubuntu-latest`。`gha-pool` の付いたランナーが無いと待ち続ける） |
 | `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定） | モデル名。grok / openai-compatible では必須。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex のみ `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini は非対応 |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0`） | agentic provider の CLI 固定バージョン（`latest` 不可） |
@@ -440,7 +443,7 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 |---|---|---|
 | review ジョブが `skipped`（PR コメントも出ない） | 資格情報未設定、または fork からの PR。`preflight` 失敗による連鎖 skip（actor 判定等）の場合は次行を参照 | 「セットアップ」3 で variable/secret を設定する。fork PR は仕様上実行しない |
 | `preflight` が「write 以上の権限を持たない」で失敗 | write 未満のユーザー、または `allowed-bot-actors` にない bot が起こしたイベント | write 以上の collaborator が追加 push するか close→reopen する（re-run では actor が変わらず通らない）。bot を恒常的に許可するなら `allowed-bot-actors` に追加する |
-| ジョブが `Waiting for a runner` のまま進まない | runner が未登録・runner group 未許可、または既定の用途ラベル（`codex` / `claude` / `gemini`）を持つ runner が無い | runner group 設定を確認し、runner にラベルを追加するか `runner` 入力で既存ラベルを指定する（`docs/self-hosted-runner.md`） |
+| ジョブが `Waiting for a runner` のまま進まない | runner が未登録・runner group 未許可、または既定の用途ラベル（`codex` / `claude` / `gemini`）を持つ runner が無い。`preflight` / `post_feedback`（private）・API provider の review（private）なら `gha-pool` を持つ runner が無い | runner group 設定を確認し、runner にラベルを追加するか `runner` / `post-feedback-runner` 入力で既存ラベルを指定する（`docs/self-hosted-runner.md`） |
 | `sudo -n true` の fail-closed 検証で失敗する | ジョブ実行ユーザーが passwordless sudo を持っている | runner のジョブユーザーを sudoers から外す |
 | `bwrap: No permissions to create a new namespace`（codex のみ） | unprivileged user namespace が禁止されている | seccomp / AppArmor プロファイルで userns 作成を許可する |
 | CLI インストールに失敗する | runner から `registry.npmjs.org` へ到達できない | runner のネットワーク・プロキシ設定を確認する |
