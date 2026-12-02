@@ -165,5 +165,8 @@ bash secret-scan/tests/test.sh "$(command -v bash)" secret-scan/scripts
 
 ### 受容しているリスク
 
-- 除外の一覧は呼び出し側の workflow に書くので、PR がその一覧を広げれば、その PR 自身の走査を外せる。同じ check 名の job を PR が別の workflow で出すこともできる。どちらも対象の repo へ push できる主体に限られ、PR のレビューで見る前提とする（2026-12-02 オーナー判断。org ルールセットで検出器を固定する方式はやめた）。
+本リポジトリでの受容は、リポジトリ直下の [`README.md`](../README.md)「受容済み残留リスク」節（2026-12-02 オーナー判断）による。利用側の repo で必須チェックにするときも、同じ前提を確認する。
+
+- 除外の一覧（`exclude`）と検査の呼び出しは呼び出し側の workflow にあり、pull_request では PR の版が使われる。書き込み権限を持つメンバーは、PR で `exclude` を広げたり job を差し替えたりして、その PR の同じ名前の check を合格にできる。
+- 外部の fork の PR は、組織の Actions 設定（fork の PR の workflow の実行承認を `all_external_contributors`）により、メンバーが承認するまで workflow が動かない。承認者は workflow と `exclude` の変更を確認してから承認する。承認者の見落としは受容する。
 - 検出器の版は `@latest`（main の先端）に従う。
