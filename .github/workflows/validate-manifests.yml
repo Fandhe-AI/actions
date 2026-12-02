@@ -1,22 +1,28 @@
-# 組織の ruleset が必須にする manifest の検証（位置づけと運用は docs/manifest-validation.md）。
+# manifest の検証（位置づけと運用は docs/manifest-validation.md）。
 #
-# ruleset は本ファイルを commit SHA で固定する。検証器はこのジョブを定義した commit
-# （job.workflow_repository / job.workflow_sha）から取り、PR の版は使わない。
-# PR のマージ結果はデータとして読むだけで実行しない。
+# 通常の pull_request の CI として動き、本リポジトリの ruleset `main-protection` が job 名
+# `validate manifests` を必須チェック（strict）にする。job 名を変えると必須の check が出なくなり、
+# 全 PR が止まるので変えない。on.pull_request に branches / paths の絞りを付けない（絞ると
+# 対象外の PR で必須の check が出ず、マージできなくなる）。
+#
+# 検証器は PR の base の commit（github.event.pull_request.base.sha）から取り、PR の版の
+# scripts/ は使わない。PR が検証器を変えても、その PR 自身の検査には効かない（マージ後の PR から効く）。
+# PR のマージ結果（github.sha）はデータとして読むだけで実行しない。
 # 外部の action とトークンは使わない（public の repo を匿名で取得する）。
-# 検査は本 repo の構成を前提にするので、ruleset の対象は本 repo だけにする。
 #
-# 組織の ruleset の必須 workflow は trigger に pull_request を要するが、ruleset から呼ぶ実行は
-# branches の絞りに関係なく動く。普通の pull_request では動かさないよう、使わない名前に絞る
-# （この絞りは固定の根拠ではない。固定の効力は workflows ルールから来る）。
-# workflows ルールを名前での必須化（required_status_checks）だけに置き換えない（PR の版から
-# 同じ名前の check を出せるため）。
+# 本ファイル自体は PR の版（マージ結果）が動くので、PR で本ファイルを書き換えれば同じ名前の
+# check を緑にできる。組織の ruleset（workflows ルールで本ファイルを commit SHA で固定）による
+# 改ざん耐性は、push できる同じ組織のメンバーによる偽装のリスクを受け入れたうえで廃止した
+# （オーナー判断 2026-12-02）。本ファイルの変更はレビューで確認する。
+#
+# main への push では main-full-check.yml が workflow_call で呼び、main の HEAD（github.sha）を
+# 検証器と対象の両方に使う（push には base が無い）。検査は本リポジトリの構成を前提にするので、
+# 本リポジトリ専用にする。他のリポジトリから呼ぶと検証器の取得で失敗する（fail-closed）。
 name: validate-manifests
 
 on:
   pull_request:
-    branches:
-      - required-workflow-only-never-matches
+  workflow_call:
 
 permissions: {}
 
@@ -28,36 +34,39 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     steps:
-      - name: Fetch the pinned validator
+      - name: Fetch the validator from the base commit
         shell: bash
         env:
           WORKSPACE: ${{ github.workspace }}
           SERVER_URL: ${{ github.server_url }}
-          VALIDATOR_REPOSITORY: ${{ job.workflow_repository }}
-          VALIDATOR_SHA: ${{ job.workflow_sha }}
+          REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GIT_TERMINAL_PROMPT: "0"
           GIT_CONFIG_NOSYSTEM: "1"
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           set -euo pipefail
-          fail() { echo "::error::固定された検証器を取得できない"; exit 2; }
-          [ "${VALIDATOR_REPOSITORY}" = "Fandhe-AI/actions" ] || fail
-          [[ "${VALIDATOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
-          # 設定の誤りへの保険。固定の根拠は workflows ルールと、有効化手順の validator: の照合
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            { [ "${VALIDATOR_SHA}" != "${MERGE_SHA}" ] && [ "${VALIDATOR_SHA}" != "${PR_HEAD_SHA}" ]; } || fail
-          fi
+          fail() { echo "::error::検証器を取得できない"; exit 2; }
+          [ "${REPOSITORY}" = "Fandhe-AI/actions" ] || fail
+          # PR は base の commit、main への push（main-full-check.yml からの呼び出し）は main の HEAD。
+          # それ以外のイベントでは動かさない
+          case "${EVENT_NAME}" in
+            pull_request) validator_sha="${BASE_SHA}" ;;
+            push) [ "${REF}" = "refs/heads/main" ] || fail; validator_sha="${MERGE_SHA}" ;;
+            *) fail ;;
+          esac
+          [[ "${validator_sha}" =~ ^[0-9a-f]{40}$ ]] || fail
           dir="${WORKSPACE}/trusted"
           git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
           git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
-            "${SERVER_URL}/${VALIDATOR_REPOSITORY}.git" "${VALIDATOR_SHA}" > /dev/null 2>&1 || fail
+            "${SERVER_URL}/${REPOSITORY}.git" "${validator_sha}" > /dev/null 2>&1 || fail
           git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
-          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${VALIDATOR_SHA}" ] || fail
-          echo "validator: ${VALIDATOR_SHA}"
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${validator_sha}" ] || fail
+          echo "validator: ${validator_sha}"
 
       - name: Fetch the merge result
         shell: bash
@@ -87,7 +96,7 @@ jobs:
           [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${MERGE_SHA}" ] || fail
           echo "target: ${MERGE_SHA}"
 
-      - name: Validate with the pinned validator
+      - name: Validate with the base validator
         shell: bash
         env:
           WORKSPACE: ${{ github.workspace }}
