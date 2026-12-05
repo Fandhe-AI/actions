@@ -14,7 +14,7 @@ provider は 2 方式に分かれる。
 
 | provider | 方式 | 実行 | 読み取り専用の担保 | schema 強制 | 既定 runner | 既定 model | 認証 |
 |---|---|---|---|---|---|---|---|
-| `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/codex`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
+| `codex` | agentic | CLI 0.170.0（0.131.0 以上） | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/codex`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
 | `claude` | agentic | CLI 2.1.280 | `claude -p --restricted --safe-mode --tools Read,Grep,Glob --permission-mode dontAsk` | `--json-schema` | `claude`（用途ラベル） | `claude-sonnet-5` | home-dir（`CLAUDE_CONFIG_DIR`、変数 `CLAUDE_HOME_DIR`）または API_KEY（Anthropic API キー → `ANTHROPIC_API_KEY`、`claude setup-token` の OAuth トークン `sk-ant-oat…` → `CLAUDE_CODE_OAUTH_TOKEN`） |
 | `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/gemini`）または API_KEY（`GEMINI_API_KEY`） |
 | `antigravity` | agentic | Antigravity CLI（`agy`）1.5.25（版付きの tarball を workflow に固定した sha512 で照合） | `agy -p --settings`（この実行だけの拒否の規則: `write_file(*)`・`command(*)`・`read_url(*)`・`execute_url(*)`・`mcp(*)`・資格情報の置き場所の `read_file`。Web 検索 `search_web` は許可） | `--json-schema`（`status` が `SUCCESS` で `structured_output` があるときだけ成功） | `antigravity`（用途ラベル） | `gemini-4-neon-low`（effort は slug の末尾） | `fixed-home-dir: true` の `/opt/antigravity` だけ（`HOME` として使い、読み取り専用で mount。変数・API_KEY は使わない） |
@@ -144,6 +144,11 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   `.env` は削除し、削除できたことを確かめる（`.agent` / `_agents` / `_agent` は Antigravity CLI が
   `.agents` と同じく読み、hooks・MCP・plugins を信頼の確認なしに動かすため。provider によらず消す）
 - CLI は `$RUNNER_TEMP` へ固定バージョンで導入する（`latest` 等の可変 dist-tag は拒否）
+- codex はセッションの記録・入力の履歴をログイン情報ディレクトリ（`CODEX_HOME`）に残さない
+  （`--ephemeral`・`history.persistence="none"`。self-hosted runner ではこのディレクトリが永続し、
+  ジョブ・リポジトリをまたいで共有されるため）。CLI の利用統計・メトリクス・`/feedback` の送信も止める
+  （`analytics.enabled=false`・`otel.metrics_exporter="none"`・`feedback.enabled=false`）。
+  `--ephemeral` のため `cli-version` は 0.131.0 以上が必要（未満は `preflight` が失敗させる）
 - API モードは差分・未解決レビュースレッド一覧等を毎回ランダムな nonce 区切りで埋め込み
   （データ区切りの偽装によるプロンプトインジェクションを防ぐ。スレッド本文など PR 参加者が
   書けるデータは指示文側へ連結しない）、リダイレクトを拒否する（別ホストへの Authorization ヘッダ持ち越し
@@ -510,7 +515,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `gha-pool` / public: `ubuntu-latest`。`gha-pool` の付いたランナーが無いと待ち続ける） |
 | `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-low`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex のみ `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini・antigravity は非対応（antigravity は `model` の slug の末尾で選ぶ） |
-| `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
+| `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。codex は 0.131.0 以上（`--ephemeral` のため）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
 | `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key`（antigravity は `api-key` 非対応） |
 | `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity`）を使う（`ai-review-multi.yml` からの呼び出し用。antigravity は変数を持たず、`true` でだけ有効）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider・`auth: api-key` との併用は失敗、パスがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」参照 |
 | `api-base-url` | - | （空） | openai-compatible の OpenAI 互換 base URL。Actions variable `AI_REVIEW_API_BASE_URLS`（カンマ区切りの許可リスト）のいずれかと完全一致が必要（不一致は失敗、許可リスト未設定・空は skip）。grok は `https://api.x.ai/v1` 固定で指定不可 |
