@@ -524,9 +524,15 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 
 **ドキュメントに書かれていないこと**: 入れ子（2 段目）で呼ばれたジョブの照合に使う ref が、直前の
 呼び出し元（`ai-review-multi.yml`）が書いた `@latest` なのか、そのとき `refs/tags/latest` として照合される
-のか。上の「直接定義している workflow」の記載からは、`ai-review.yml@refs/tags/latest` の行で許可される
-と推測するが、未確認である。実機での確認は、multi を使う最初の repo への切り替え（Fandhe-AI/actions#366）で
-行う。許可されなかった場合、`review` ジョブは割り当て先が無く待ち続ける（上記の割り当て待ち）。
+のか。
+
+**実機での確認（2026-12-06、Fandhe-AI/actions#366 の切り替えの PR）**: ワークフロー制限で
+`Fandhe-AI/actions/.github/workflows/ai-review.yml@refs/tags/latest` だけを許可したランナーグループのもとで、
+利用側 → `ai-review-multi.yml@latest` → `ai-review.yml@latest` の入れ子で呼ばれた codex・antigravity の
+`review` ジョブが、そのグループの self-hosted ランナーに割り当てられて実行された。ジョブのログの
+`Uses:` は `Fandhe-AI/actions/.github/workflows/ai-review.yml@refs/tags/latest` で、照合はジョブを直接定義
+している `ai-review.yml` の `refs/tags/latest` で行われた（`ai-review-multi.yml` の行は要らない）。
+許可されない書き方にした場合、`review` ジョブは割り当て先が無く待ち続ける（上記の割り当て待ち）。
 
 ## Inputs
 

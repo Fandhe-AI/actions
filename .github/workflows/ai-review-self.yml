@@ -31,7 +31,11 @@ jobs:
   # ジョブ ID が check 名の先頭になる（ai-review / ai-review-gate・ai-review / codex / review・
   # ai-review / antigravity / review など）。ruleset の required status checks は集約の判定
   # `ai-review / ai-review-gate` を登録する（gate は always() で必ず走り、各 provider の
-  # preflight・review・post_feedback のどれかが success でなければ失敗する fail-closed）
+  # preflight・review・post_feedback のどれかが success でなければ失敗する fail-closed）。
+  # codex から切り替えると旧名（codex / preflight・codex / review・codex / post_feedback）の check は
+  # 出なくなる。切り替えは ai-review/README.md「移行手順」のとおり、新しい check の通過を確かめてから
+  # マージの直前に ruleset の required status checks を旧名の 3 つから ai-review / ai-review-gate へ
+  # 置き換え、そのうえでマージする（ruleset の変更は人が行う。#366）
   ai-review:
     # 呼び出し先は可変タグ @latest（main へ自動追従）で参照する
     uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest
