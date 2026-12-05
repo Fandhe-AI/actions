@@ -438,7 +438,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '' } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -465,7 +465,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
-    writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
+    if (usageSummary) writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
     const eventsFile = join(root, 'codex-events.jsonl');
     writeFileSync(eventsFile, codexEvents);
     if (installSeconds !== null) writeFileSync(join(runnerTemp, 'agy-install-seconds'), `${installSeconds}\n`);
@@ -744,6 +744,25 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   // トークンの内訳を数字だけ 1 行で出し、イベント列の本文は出さず、一時ファイルを消す
   assert.match(r.stdout, /AI レビューのトークン: provider=codex input=29120 cached_input=17408 output=2310 reasoning=1536 turns=1 tool_calls=1/);
   assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|SECRET-COMMAND/);
+  assert.equal(r.leftovers, false);
+});
+
+test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    agyOutput: '',
+    agyExit: 1,
+    usageSummary: false,
+    codexEvents: [
+      { type: 'item.completed', item: { type: 'agent_message', text: 'MESSAGE-SHOULD-NOT-LEAK' } },
+      { type: 'error', message: 'unexpected status 401 Unauthorized org-AbCdEf1234567890 someone@example.com' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /codex error: unexpected status 401 Unauthorized \[REDACTED_ID\] \[REDACTED_EMAIL\]/);
+  assert.match(r.stdout, /AI レビューの実行に失敗しました/);
+  assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|AbCdEf1234567890|someone@example\.com/);
   assert.equal(r.leftovers, false);
 });
 

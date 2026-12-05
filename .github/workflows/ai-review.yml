@@ -1211,8 +1211,10 @@ jobs:
           raw="$RUNNER_TEMP/ai-review-raw.txt"
           out="$RUNNER_TEMP/ai-review.json"
           log="$RUNNER_TEMP/ai-review-exec.log"
-          # codex の --json のイベント列（推論・ツールの出力の本文を含むため公開しない）
+          # codex の --json のイベント列（推論・ツールの出力の本文を含むため公開しない）。
+          # 途中で失敗・中断しても残さないよう、step の終わりに必ず消す
           codex_events="$RUNNER_TEMP/ai-review-codex-events.jsonl"
+          trap 'rm -f "${codex_events}"' EXIT
           cli="$RUNNER_TEMP/ai-cli/bin/${AI_REVIEW_PROVIDER}"
           if [ "${AI_REVIEW_PROVIDER}" = antigravity ]; then cli="$RUNNER_TEMP/ai-cli/bin/agy"; fi
 
@@ -1626,13 +1628,26 @@ jobs:
             status=0
             rm -f "${raw}" "${out}" "${codex_events}"
             : > "${log}"
+            if [ "${AI_REVIEW_PROVIDER}" = codex ]; then
+              # 本人だけが読める形で先に作る（codex は既存のファイルへ書く）
+              ( umask 077 && : > "${codex_events}" )
+            fi
             run_provider || status=$?
             # トークンの内訳を数字だけ 1 行でログへ出す（出力の削減の効果を測るため。本文は出さない）。
             # codex はイベント列のエラーのメッセージも出す（下の一時エラーの判定に使う）。
             # API provider は api-review.mjs が同じ形の行を出す。失敗してもレビューの成否に影響させない
             case "${AI_REVIEW_PROVIDER}" in
               codex)
-                node "${bundle}/usage-summary.mjs" codex "${codex_events}" >> "${log}" 2>&1 || true
+                # 要約に失敗したときは、一時エラーの判定が効くよう error・turn.failed のメッセージだけを
+                # 同じマスク（ID・メールアドレス）を通して出す
+                if ! node "${bundle}/usage-summary.mjs" codex "${codex_events}" >> "${log}" 2>&1; then
+                  grep -E '"type":"(error|turn\.failed)"' "${codex_events}" 2>/dev/null \
+                    | grep -oE '"message":"[^"]*' \
+                    | sed -E -e 's/^"message":"/codex error: /' \
+                      -e 's/(org|req|user|proj|sess|resp|thread)[-_][A-Za-z0-9]{8,}/[REDACTED_ID]/g' \
+                      -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[REDACTED_EMAIL]/g' \
+                    | cut -c 1-520 >> "${log}" || true
+                fi
                 rm -f "${codex_events}"
                 ;;
               claude|gemini|antigravity) node "${bundle}/usage-summary.mjs" "${AI_REVIEW_PROVIDER}" "${raw}" >> "${log}" 2>&1 || true ;;

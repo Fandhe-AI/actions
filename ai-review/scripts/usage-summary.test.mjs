@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatLine, summarize } from './usage-summary.mjs';
+import { formatLine, maskMessage, summarize } from './usage-summary.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'usage-summary.mjs');
 const jsonl = events => events.map(e => JSON.stringify(e)).join('\n') + '\n';
@@ -32,6 +32,15 @@ test('codex: error・turn.failed のメッセージを 1 行ずつ出す（一�
   assert.equal(lines[0], 'codex error: stream disconnected before completion');
   assert.equal(lines[1], 'codex error: unexpected status 503 Service Unavailable');
   assert.equal(lines[2], 'AI レビューのトークン: provider=codex tool_calls=0');
+});
+
+test('codex: エラーのメッセージの ID・メールアドレスを伏せ、ステータスは残す', () => {
+  const [line] = summarize('codex', jsonl([
+    { type: 'error', message: 'unexpected status 429 Too Many Requests: org-AbCdEf1234567890 req_0123456789abcdef user-xyzXYZ12345678 for someone@example.com' },
+  ]));
+  assert.equal(line, 'codex error: unexpected status 429 Too Many Requests: [REDACTED_ID] [REDACTED_ID] [REDACTED_ID] for [REDACTED_EMAIL]');
+  assert.equal(maskMessage('stream disconnected before completion'), 'stream disconnected before completion');
+  assert.equal(maskMessage('x'.repeat(600)).length, 500);
 });
 
 test('codex: 壊れた行・空の入力でも落ちない', () => {

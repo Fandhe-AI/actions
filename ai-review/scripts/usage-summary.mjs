@@ -143,10 +143,19 @@ export const fromAntigravity = w => {
   return pairs.slice(0, 24);
 };
 
+// エラーのメッセージに入りうる識別子（組織・要求・利用者などの ID）とメールアドレスを伏せる。
+// HTTP のステータス・エラーの種類の文言は残す（一時エラーの判定に使う）
+export const maskMessage = m =>
+  String(m)
+    .replace(/\s+/g, ' ')
+    .replace(/(?:org|req|user|proj|sess|resp|thread)[-_][A-Za-z0-9]{8,}/g, '[REDACTED_ID]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .slice(0, 500);
+
 export const summarize = (provider, text) => {
   if (provider === 'codex') {
     const { pairs, errors } = fromCodexEvents(text);
-    return [...errors.map(e => `codex error: ${e.replace(/\s+/g, ' ').slice(0, 500)}`), formatLine(provider, pairs)];
+    return [...errors.map(e => `codex error: ${maskMessage(e)}`), formatLine(provider, pairs)];
   }
   const w = parseWrapper(text);
   if (!w || typeof w !== 'object') return [formatLine(provider, [])];
