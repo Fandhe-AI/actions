@@ -210,3 +210,15 @@ const usage = data?.usage ?? {};
 console.log(
   `API 応答を受信しました（model=${JSON.stringify(data?.model ?? model)} prompt_tokens=${usage.prompt_tokens ?? '?'} completion_tokens=${usage.completion_tokens ?? '?'}）`,
 );
+// トークンの内訳を agentic provider と同じ形の 1 行で出す（数値だけ。usage-summary.mjs と同じ形式）
+const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const usageParts = [
+  ['input', count(usage.prompt_tokens)],
+  ['cached_input', count(usage.prompt_tokens_details?.cached_tokens)],
+  ['output', count(usage.completion_tokens)],
+  ['reasoning', count(usage.completion_tokens_details?.reasoning_tokens)],
+  ['turns', 1],
+]
+  .filter(([, v]) => v !== null)
+  .map(([k, v]) => `${k}=${v}`);
+console.log(`AI レビューのトークン: provider=${process.env.AI_REVIEW_PROVIDER === 'grok' ? 'grok' : 'openai-compatible'} ${usageParts.join(' ')}`);
