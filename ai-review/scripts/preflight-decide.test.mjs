@@ -428,7 +428,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {} } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -463,10 +463,13 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     const stubBin = join(root, 'stub-bin');
     mkdirSync(stubBin);
     if (mountOptions !== null) writeFileSync(join(stubBin, 'findmnt'), `#!/bin/sh\necho '${mountOptions}'\n`, { mode: 0o755 });
-    writeFileSync(join(bin, 'agy'), [
+    // codex の代役は結果を --output-last-message のファイルへ書く（agy は stdout）
+    writeFileSync(join(bin, cliName), [
       '#!/bin/bash',
       `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))' '${record}' "$@"`,
-      `cat '${outFile}'`,
+      cliName === 'codex'
+        ? `prev=''; for a in "$@"; do if [ "$prev" = --output-last-message ]; then cat '${outFile}' > "$a"; fi; prev="$a"; done`
+        : `cat '${outFile}'`,
       `exit ${agyExit}`,
     ].join('\n') + '\n', { mode: 0o755 });
     // findmnt を PATH から外す（null の場合）ため、PATH は代役の後に node・基本コマンドの場所だけを並べる
@@ -682,4 +685,39 @@ test('run: 作業ツリーに .agent 等が残っていれば agy を呼ばず�
     assert.notEqual(r.status, 0, d);
     assert.equal(r.rec, null, d);
   }
+});
+
+// ---- codex: テレメトリと履歴の保存を止める ----
+
+test('codex: 下限の表に無い model でも cli-version は 0.131.0 以上（--ephemeral のため）', () => {
+  fails(decide({ VAR_CODEX_HOME_DIR: '/opt/codex-home', MODEL: 'gpt-x', CLI_VERSION: '0.130.0' }), /codex CLI 0\.131\.0 以降が必要です（履歴を残さない --ephemeral/);
+  fails(decide({ VAR_CODEX_HOME_DIR: '/opt/codex-home', MODEL: 'gpt-x', CLI_VERSION: '0.131.0-alpha.1' }), /0\.131\.0 以降が必要/);
+  const r = decide({ VAR_CODEX_HOME_DIR: '/opt/codex-home', MODEL: 'gpt-x', CLI_VERSION: '0.131.0' });
+  reviews(r, 'home-dir', '/opt/codex-home');
+  assert.equal(r.outputs['cli-version'], '0.131.0');
+  // model ごとの下限（いずれも 0.131.0 より上）は従来どおり
+  fails(decide({ VAR_CODEX_HOME_DIR: '/opt/codex-home', CLI_VERSION: '0.159.0' }), /model gpt-6\.1-sol は codex CLI 0\.159\.1 以降が必要/);
+});
+
+test('run: codex に --ephemeral とテレメトリ・履歴を止める --config を渡す', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const { argv, env } = r.rec;
+  assert.equal(argv[0], 'exec');
+  assert.equal(argValue(argv, '--sandbox'), 'read-only');
+  assert.ok(argv.includes('--ephemeral'));
+  const configs = argv.filter((_, i) => i > 0 && argv[i - 1] === '--config');
+  for (const c of ['project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+    'otel.metrics_exporter="none"', 'feedback.enabled=false', 'model="gpt-6.1-sol"', 'model_reasoning_effort="low"']) {
+    assert.ok(configs.includes(c), c);
+  }
+  assert.ok(argv.includes('--output-last-message'));
+  assert.equal(env.CODEX_HOME, r.home);
+  assert.equal(r.out.review_completed, true);
 });

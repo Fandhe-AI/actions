@@ -19,7 +19,7 @@ name: AI PR review (reusable)
 #
 # provider と実行方式:
 # - agentic（CLI がツールでファイルを読む）: codex（`codex exec --sandbox read-only
-#   --output-schema`）/ claude（`claude -p --restricted --safe-mode --tools Read,Grep,Glob
+#   --ephemeral --output-schema`）/ claude（`claude -p --restricted --safe-mode --tools Read,Grep,Glob
 #   --json-schema`）/ gemini（`gemini -p --approval-mode plan` + 読み取り系以外を全拒否する
 #   admin policy）/ antigravity（Antigravity CLI の `agy -p --json-schema --settings`。書き込み・
 #   コマンド・URL の取得・MCP・資格情報の置き場所の読み取りを拒否。Web 検索は許可）。sandbox
@@ -132,7 +132,7 @@ on:
         default: ""
       cli-version:
         description: >-
-          agentic provider の CLI 固定バージョン（latest 不可）。既定 codex: 0.170.0 /
+          agentic provider の CLI 固定バージョン（latest 不可）。既定 codex: 0.170.0（0.131.0 以上）/
           claude: 2.1.280 / gemini: 0.60.0 / antigravity: 1.5.25（antigravity は workflow の
           sha512 の表にある版だけ）
         type: string
@@ -478,12 +478,16 @@ jobs:
             # 気づかないよう、ここで止める（10# は先頭ゼロの版を 8 進数と解釈させないため。
             # SemVer では prerelease は同じ版の正式版より前なので、0.159.1-xxx は 0.159.1 未満
             # として拒否する）
+            # 上の表に無い model でも、codex exec に渡す --ephemeral（0.131.0 で追加。履歴を残さない）
+            # のため 0.131.0 未満は拒否する（引数の解釈で失敗させず、履歴を残す実行にも倒さない）
             min_version=""
+            min_reason=""
             if [ "${PROVIDER}" = codex ]; then
               case "${model}" in
                 gpt-6.2-sol) min_version=0.166.0 ;;
                 gpt-6.1-sol) min_version=0.159.1 ;;
                 gpt-6-sol) min_version=0.156.1 ;;
+                *) min_version=0.131.0; min_reason=ephemeral ;;
               esac
             fi
             if [ -n "${min_version}" ]; then
@@ -492,6 +496,9 @@ jobs:
               v_pre=0
               [[ "${cli_version}" == *-* ]] && v_pre=1
               if (( 10#${v_major} < m_major || (10#${v_major} == m_major && (10#${v_minor} < m_minor || (10#${v_minor} == m_minor && (10#${v_patch} < m_patch || (10#${v_patch} == m_patch && v_pre == 1))))) )); then
+                if [ "${min_reason}" = ephemeral ]; then
+                  fail "codex provider は codex CLI ${min_version} 以降が必要です（履歴を残さない --ephemeral のため。cli-version を ${min_version} 以上にしてください）"
+                fi
                 fail "model ${model} は codex CLI ${min_version} 以降が必要です（cli-version を ${min_version} 以上にするか、model を明示してください）"
               fi
             fi
@@ -1487,10 +1494,22 @@ jobs:
                 fi
                 # --config project_doc_max_bytes=0: cwd 配下の AGENTS.md 自動注入を無効化する
                 # （作業ツリー正規化との多重防御。base 版 AGENTS.md はレビュー入力で渡す）
+                # --ephemeral: セッションの記録（sessions/ の rollout・スレッド履歴の DB）を CODEX_HOME に
+                #   書かない（0.131.0 以降。preflight で版を確かめる）。self-hosted runner ではログイン
+                #   情報ディレクトリが永続し、ジョブ・リポジトリをまたいで共有されるため。レビューは毎回
+                #   使い捨てで resume しない（結果は --output-last-message で受け取る）
+                # history.persistence="none": 入力の履歴（history.jsonl）も保存しない
+                # analytics.enabled=false / otel.metrics_exporter="none" / feedback.enabled=false:
+                #   CLI の利用統計・メトリクス（既定は statsig）の送信と /feedback の送信を止める
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
                 CODEX_HOME="${auth_home}" "${with_timeout[@]}" "${cli}" exec \
                   --sandbox read-only \
+                  --ephemeral \
                   --config project_doc_max_bytes=0 \
+                  --config 'history.persistence="none"' \
+                  --config analytics.enabled=false \
+                  --config 'otel.metrics_exporter="none"' \
+                  --config feedback.enabled=false \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
                   --output-schema "$RUNNER_TEMP/review-schema.json" \

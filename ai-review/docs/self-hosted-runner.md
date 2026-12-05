@@ -72,6 +72,10 @@ bubblewrap による read-only sandbox のため **unprivileged user namespace**
 
 **CODEX_HOME**: ホスト側ディレクトリ（例 `/opt/codex-home`、パーミッション `700`、所有者
 runner のジョブユーザー uid）をコンテナへ **rw** mount する（refresh token 更新のため）。
+workflow は `codex exec --ephemeral`・`history.persistence="none"` で実行するため、新しいレビューの
+セッションの記録（`sessions/`・`thread_history_*.sqlite`）と入力の履歴（`history.jsonl`）はここに
+増えない。これより前の実行で残った分は消えないため、必要ならランナーを止めた状態で消す
+（`auth.json` は消さない）。
 
 ```bash
 CODEX_HOME=<dir> codex login --device-auth
