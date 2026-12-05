@@ -14,9 +14,9 @@ provider は 2 方式に分かれる。
 
 | provider | 方式 | 実行 | 読み取り専用の担保 | schema 強制 | 既定 runner | 既定 model | 認証 |
 |---|---|---|---|---|---|---|---|
-| `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
+| `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/codex`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
 | `claude` | agentic | CLI 2.1.280 | `claude -p --restricted --safe-mode --tools Read,Grep,Glob --permission-mode dontAsk` | `--json-schema` | `claude`（用途ラベル） | `claude-sonnet-5` | home-dir（`CLAUDE_CONFIG_DIR`、変数 `CLAUDE_HOME_DIR`）または API_KEY（Anthropic API キー → `ANTHROPIC_API_KEY`、`claude setup-token` の OAuth トークン `sk-ant-oat…` → `CLAUDE_CODE_OAUTH_TOKEN`） |
-| `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`）または API_KEY（`GEMINI_API_KEY`） |
+| `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/gemini`）または API_KEY（`GEMINI_API_KEY`） |
 | `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
 | `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意 |
 
@@ -124,7 +124,10 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - fork からの PR ではジョブを実行しない（`preflight` の `if`）
 - イベント発生者（`github.actor`）が write 以上でない場合（許可 bot を除く）は `preflight` を失敗させる
   （既定。`collaborators-only`、判定不能時も失敗。`skip-branch-prefixes` や資格情報の判定より前に行う）
-- 資格情報未設定の間は review ジョブを skip する（有効化スイッチ。設定が唯一の有効化操作）
+- 資格情報未設定の間は review ジョブを skip する（有効化スイッチ。`fixed-home-dir` を指定しない直接の
+  呼び出しでは、設定が唯一の有効化操作）。`fixed-home-dir: true`（`ai-review-multi.yml` からの呼び出し用）
+  では、変数が無くても provider ごとに workflow へ固定した決まったパスを使い、skip しない（後述「ランナー内の
+  決まったパス（`fixed-home-dir`）」）
 - passwordless sudo を持つ runner では agentic レビューを拒否する（`Verify sudo is not
   available`。API provider はツールを持たないため対象外）
 - prompt / schema / `AGENTS.md` 等の制御ファイルは PR の base コミット（信頼済み参照）から
@@ -181,8 +184,9 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    gh variable set AI_REVIEW_API_BASE_URLS --repo Fandhe-AI/<repo> --body http://<llm-node>:8000/v1
    ```
 
-   **資格情報・送信先は Actions variable / secret からのみ解決する**。`home-dir` は
-   `*_HOME_DIR` 変数だけから読み（input では受け取らない）、grok の送信先は
+   **資格情報・送信先は Actions variable / secret からのみ解決する**（例外は `fixed-home-dir: true`
+   の決まったパスで、パスは workflow に固定。後述）。`home-dir` は
+   `*_HOME_DIR` 変数から読み（パスを input では受け取らない）、grok の送信先は
    `https://api.x.ai/v1` 固定、openai-compatible の `api-base-url` は許可リスト
    `AI_REVIEW_API_BASE_URLS` との完全一致を必須とする（PR が書き換えられる wrapper の input
    だけで API キー・差分の送信先や CLI の設定ディレクトリが変わらないようにする多層防御）。
@@ -222,6 +226,33 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    | `AGENTS.md` | リポジトリ固有の規約・レビュー基準 |
    | `.github/ai-review/prompts/review.md` | レビュー指示文そのもの（`prompt-path` 入力で変更可） |
    | `.github/ai-review/review-schema.json` | 出力 schema（`schema-path` 入力で変更可。`summary`/`findings`/`review_completed` は必須のまま維持する） |
+
+## ランナー内の決まったパス（`fixed-home-dir`）
+
+`ai-review-multi.yml` から呼ぶとき（GitHub 側の変数・secret で provider を有効にしない構成）に、
+ランナーのコンテナ内のログイン済みディレクトリを Actions variable なしで使うための input。
+`fixed-home-dir: true` のときの home-dir の解決は次のとおり。
+
+| provider | 決まったパス（コンテナ内） | 解決 |
+|---|---|---|
+| `codex` | `/opt/codex` | 変数 `CODEX_HOME_DIR` があれば変数、無ければ決まったパス |
+| `gemini` | `/opt/gemini` | 変数 `GEMINI_HOME_DIR` があれば変数、無ければ決まったパス |
+| `claude` | なし | 変数 `CLAUDE_HOME_DIR` があれば変数、無ければ `preflight` が失敗する |
+| `grok` / `openai-compatible` | なし | `preflight` が失敗する（未対応） |
+
+- パスは provider ごとに workflow 本体へ固定で書き、input からは指定できない（input で選べるのは
+  決まったパスを使うかどうかだけ）。PR が書き換えられる wrapper の input で CLI の設定ディレクトリを
+  PR checkout 内などへ向けられない点は、変数の方式と同じ
+- 変数が設定されていれば変数を優先する（変数の値の検証も従来どおり）
+- 決まったパスを使えない組み合わせ（上表の「なし」・`auth: api-key` との併用）は skip せず
+  `preflight` を失敗にする。決まったパスがランナーに無いときも、`review` ジョブが
+  「home-dir … が runner 上に存在しません」で失敗する（skip にしない）。PR の checkout・
+  `$RUNNER_TEMP` の内側を指していないかの検証も変数の方式と同じく行う
+- `fixed-home-dir` を指定しない直接の呼び出し（既定 `false`）の挙動は変わらない（変数が無ければ
+  skip）
+- 変わる点: `fixed-home-dir: true` を書いた wrapper では、変数を設定しなくてもレビューが有効になる。
+  wrapper を書き換えられる主体は元々 run ステップを足せるため、境界の後退にはならない。fork PR は
+  従来どおり対象外（`preflight` の `if`）
 
 ## runner の切り替え
 
@@ -270,6 +301,110 @@ required にする運用のどちらかを選ぶ。
 - 推奨構成例: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で見落としの型を分散し、
   local LLM で従量課金を抑える）
 
+## ai-review-multi.yml（複数の provider を 1 回の呼び出しで）
+
+[`.github/workflows/ai-review-multi.yml`](../.github/workflows/ai-review-multi.yml) は、中で provider
+ごとに `ai-review.yml` を呼び、集約の判定ジョブ `ai-review-gate` を持つ reusable workflow。利用側の
+wrapper は本 workflow を 1 つ呼ぶだけでよく、provider の追加・削除は本リポジトリの変更だけで済む
+（利用側の必須チェックも `<ジョブ ID> / ai-review-gate` の 1 本にできる）。
+
+```yaml
+jobs:
+  ai-review:
+    uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest
+    # 中の ai-review.yml の post_feedback が PR レビューを投稿するため pull-requests: write を渡す
+    # （入れ子の呼び出しでは権限を広げられない。下記）
+    permissions:
+      contents: read
+      pull-requests: write
+```
+
+concurrency は従来どおり利用側の wrapper で設定する（reusable workflow のトップレベルでは効かない）。
+
+### 呼ぶ provider と有効化
+
+| provider | 資格情報 | review の runner |
+|---|---|---|
+| `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
+| `gemini` | `fixed-home-dir: true`（変数 `GEMINI_HOME_DIR` があれば変数、無ければ `/opt/gemini`） | `gemini`（用途ラベル） |
+
+- GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
+  ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
+- provider を足すときは、その provider のランナー（ラベルは provider 名）を先に用意してから、足す変更を
+  マージする。マージで `latest` が動いた時点で、本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。
+  ランナーが 1 台も無いと `review` は割り当て待ちのまま進まず（GitHub の上限の 24 時間を超えると失敗・
+  取り消し）、`ai-review-gate` もその間は結果が出ない
+- 各 provider のジョブ ID（`codex` / `gemini`）が check 名の 2 段目になる（例
+  `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
+
+### 集約の判定（`ai-review-gate`）
+
+fail-closed。呼ぶ provider はすべて必須で、次のときだけ成功する。
+
+- 全 provider のジョブ結果が `success` で、かつレビューを実行した（`reviewed == true`）
+- 例外 1: fork の PR（`ai-review.yml` は fork の PR で全ジョブを実行しない）。判定は gate 自身が
+  `github.event.pull_request.head.repo.full_name` で行い、レビューが 1 つでも実行されていれば失敗にする
+- 例外 2: `skip-branch-prefixes` に一致した PR。全 provider の `skip-reason` が `branch-prefix` で、かつ
+  gate 自身の接頭辞の判定（`preflight` と同じ trim・リテラルの前方一致）も一致したときだけ通す
+  （受容済み残留リスクは「`skip-branch-prefixes` の受容済み残留リスク」節）
+
+それ以外（`not-configured` などの skip・失敗・取り消し・output の欠落・`pull_request` 以外のイベント）は
+失敗にする。gate は `if: always()` で、provider のジョブが失敗・取り消しでも必ず走る（走らずに skipped に
+なると、skipped は必須チェックを満たしてしまうため）。
+
+### ai-review-multi.yml の Inputs
+
+全 provider に同じ値を渡す。provider ごとの `model`・`reasoning-effort`・`cli-version`・`runner` は本
+workflow が決め、利用側からは変えない。
+
+| 名前 | 必須 | デフォルト | 説明 |
+|---|---|---|---|
+| `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り）。`ai-review.yml` の同名 input と同じ（受容済み残留リスク） |
+| `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
+| `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
+| `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合） |
+| `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
+| `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
+| `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
+| `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
+
+secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
+
+### 入れ子の呼び出しの制約（GitHub のドキュメントで確認。2026-12-05）
+
+呼び出しは「利用側の wrapper → `ai-review-multi.yml` → `ai-review.yml`」の 3 段になる。
+
+| 項目 | ドキュメントの記載 | 本 workflow での扱い |
+|---|---|---|
+| 段数・数 | 最上位の呼び出し元を含めて 10 段まで。1 つの workflow ファイルから入れ子の木全体で 50 種まで。ループは不可（[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#nesting-reusable-workflows)・[Limitations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#limitations-of-reusable-workflows)） | 3 段・2 種で収まる（`validate manifests` も段数・循環を検査する） |
+| アクセス | 入れ子の workflow のどれかが最初の呼び出し元から見えなければ失敗する | 本リポジトリは public |
+| permissions | `GITHUB_TOKEN` の権限は段を下るごとに同じか狭くしかできない。呼び出す側のジョブで `permissions` を省くと、呼ばれた側は既定の権限になる | 利用側のジョブで `contents: read` と `pull-requests: write` を渡す。本 workflow は provider のジョブに同じ権限を明示し、gate は `{}` |
+| secrets | 直接呼んだ workflow にだけ渡る。入れ子の先へは各段で渡し直す必要がある（[Passing secrets to nested workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#passing-secrets-to-nested-workflows)） | secret は使わず、渡さない |
+| outputs | `on.workflow_call.outputs` の値は呼ばれた側のジョブ出力に結びつけ、呼び出し側の後続ジョブは `needs.<job>.outputs.*` で読む | gate が `needs.<provider>.outputs.reviewed` / `skip-reason` / `blocking-count` を読む |
+| 参照 | `./.github/workflows/...` は「呼び出し元と同じ commit」の workflow を指す（[`jobs.<job_id>.uses`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iduses)）。別リポジトリから呼ばれた中間の workflow での解決先は明記されていない | `Fandhe-AI/actions/.github/workflows/ai-review.yml@latest` と完全な形で書く（`./` は使わない） |
+| 割り当て待ち | 一致する runner が無いジョブはキューで待ち、24 時間を超えると失敗（取り消し）する（[Self-hosted runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)） | provider のランナーを先に用意する（上記） |
+
+### ランナーグループのワークフロー制限との照合
+
+ランナーグループの「Selected workflows」（ワークフロー制限）について、ドキュメント
+（[Managing access to self-hosted runners](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access#changing-which-workflows-can-access-a-runner-group)）の記載は次のとおり。
+
+- 「Only jobs directly defined within the selected workflows will have access to the runner group.」:
+  照合されるのはジョブを**直接定義している** workflow。`review` ジョブは `ai-review.yml` に定義されて
+  いるので、入れ子でも照合の対象は `ai-review.yml` の行になる。`ai-review-multi.yml` の行は要らない
+- 本 workflow の `ai-review-gate` は `ai-review-multi.yml` に定義されるので、`ai-review.yml` だけを許可した
+  グループでは動かない。gate と各 provider の `preflight` / `post_feedback` は `post-feedback-runner`
+  （既定 `gha-pool` / `ubuntu-latest`）で動き、資格情報を持つランナーのグループを使わない
+- 再利用 workflow はブランチ・タグ・完全な SHA で固定でき、曖昧な ref は完全な形（`refs/heads/main` など）で
+  書くのがよいとされる。例は `@refs/tags/v2` と `@v2` の両方の書き方が載っている
+
+**ドキュメントに書かれていないこと**: 入れ子（2 段目）で呼ばれたジョブの照合に使う ref が、直前の
+呼び出し元（`ai-review-multi.yml`）が書いた `@latest` なのか、そのとき `refs/tags/latest` として照合される
+のか。上の「直接定義している workflow」の記載からは、`ai-review.yml@refs/tags/latest` の行で許可される
+と推測するが、未確認である。実機での確認は、multi を使う最初の repo への切り替え（Fandhe-AI/actions#366）で
+行う。許可されなかった場合、`review` ジョブは割り当て先が無く待ち続ける（上記の割り当て待ち）。
+
 ## Inputs
 
 | 名前 | 必須 | デフォルト | 説明 |
@@ -283,6 +418,7 @@ required にする運用のどちらかを選ぶ。
 | `reasoning-effort` | - | （空。codex のみ `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini は非対応 |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0`） | agentic provider の CLI 固定バージョン（`latest` 不可） |
 | `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key` |
+| `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini`）を使う（`ai-review-multi.yml` からの呼び出し用）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider・`auth: api-key` との併用は失敗、パスがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」参照 |
 | `api-base-url` | - | （空） | openai-compatible の OpenAI 互換 base URL。Actions variable `AI_REVIEW_API_BASE_URLS`（カンマ区切りの許可リスト）のいずれかと完全一致が必要（不一致は失敗、許可リスト未設定・空は skip）。grok は `https://api.x.ai/v1` 固定で指定不可 |
 | `api-response-format` | - | `json_schema` | `json_schema` / `json_object` / `none` |
 | `max-diff-bytes` | - | `300000` | API provider で prompt に埋め込む差分の上限バイト数。超過時は未完了扱い |
@@ -454,5 +590,7 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 | `review_completed: false`（指摘が処理上限超過） | 指摘が 200 件を超えた（一部だけを完了扱いで投稿すると欠落するため未完了にする） | PR を分割する、または生成ファイル等の指摘が集中する原因を差分から外す |
 | `review_completed: false`（差分超過） | `max-diff-bytes` 超過（API provider） | `max-diff-bytes` を引き上げる、または PR を分割する |
 | preflight が「api-base-url が … 許可リストに含まれていません」で失敗する | `api-base-url` が Actions variable `AI_REVIEW_API_BASE_URLS` のどの値とも完全一致しない（末尾 `/` の有無も区別する） | 許可リストへ同じ文字列を登録する |
+| review ジョブが「home-dir … が runner 上に存在しません」で失敗する | `*_HOME_DIR` 変数のパス、または `fixed-home-dir: true` の決まったパス（`/opt/codex` / `/opt/gemini`）が runner（コンテナ内）に無い | runner のマウント設定を確認する（`docs/self-hosted-runner.md`） |
+| preflight が「決まったパスがありません」「fixed-home-dir: true に対応していません」で失敗する | 決まったパスを持たない provider（claude・grok・openai-compatible）、または `auth: api-key` に `fixed-home-dir: true` を指定した | `fixed-home-dir` を外す（claude は変数 `CLAUDE_HOME_DIR` を設定してもよい） |
 | review ジョブが「home-dir が PR の作業ディレクトリまたはジョブ一時領域の内側を指しています」で失敗する | `*_HOME_DIR` 変数が `$GITHUB_WORKSPACE` / `$RUNNER_TEMP` 配下（symlink 解決後）を指している | runner のマウント先（例 `/opt/codex-home`）へ変更する |
 | `Not logged in`（agentic provider） | home-dir の認証切れ | `docs/self-hosted-runner.md` の該当 provider の再ログイン手順を実施する |

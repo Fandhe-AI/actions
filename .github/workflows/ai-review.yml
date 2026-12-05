@@ -30,17 +30,23 @@ name: AI PR review (reusable)
 # 認証（provider ごとに 2 方式。`auth` input で選択、既定 auto）:
 # - home-dir: self-hosted runner 上のログイン済みディレクトリ（codex: CODEX_HOME /
 #   claude: CLAUDE_CONFIG_DIR / gemini: GEMINI_CLI_HOME）。パスは Actions variable
-#   `CODEX_HOME_DIR` / `CLAUDE_HOME_DIR` / `GEMINI_HOME_DIR` だけから解決する（PR が
-#   書き換えられる wrapper の input からは受け取らない。サブスクリプション枠で動作）
+#   `CODEX_HOME_DIR` / `CLAUDE_HOME_DIR` / `GEMINI_HOME_DIR` から解決する（PR が
+#   書き換えられる wrapper の input からはパスを受け取らない。サブスクリプション枠で動作）。
+#   variable が未設定で `fixed-home-dir: true` のときだけ、本ファイルに固定で書いた
+#   ランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini）を使う
+#   （ai-review-multi.yml からの呼び出し用。input で選べるのは「決まったパスを使うか」だけで、
+#   パスそのものは選べない。決まったパスを持たない provider で true にすると失敗し、
+#   パスがランナーに無ければ review ジョブが失敗する。skip にはしない）
 # - api-key: 呼び出し側が `secrets: API_KEY:` で渡す API キー（従量課金）
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
-# 設定が唯一の有効化操作）。fork からの PR では全ジョブを実行しない。また既定では、イベント
+# `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
+# fork からの PR では全ジョブを実行しない。また既定では、イベント
 # 発生者（github.actor）が write 以上の権限を持たない場合（許可 bot を除く）は preflight を
 # 失敗させ、レビューを実行しない（collaborators-only。fail-closed）。
 #
 # 資格情報・ファイルシステム・ネットワークに届く値（home-dir・API の送信先）は、PR が
 # 書き換えられる呼び出し側 wrapper の input だけでは決めない（home-dir は Actions variable
-# のみ、grok の送信先は固定、openai-compatible の送信先は Actions variable
+# または本ファイルに固定した決まったパス、grok の送信先は固定、openai-compatible の送信先は Actions variable
 # AI_REVIEW_API_BASE_URLS の許可リストとの完全一致を必須とする）。なお wrapper を書き換え
 # られる主体は run ステップの追加等で secret を直接扱えるため、これは PR 由来の値で
 # 資格情報の送信先が静かに変わる経路を塞ぐ多層防御であり、その主体に対する境界ではない。
@@ -129,10 +135,22 @@ on:
         description: >-
           認証方式。auto（Actions variable CODEX_HOME_DIR / CLAUDE_HOME_DIR / GEMINI_HOME_DIR
           が設定されていれば home-dir、無ければ secret API_KEY）/ home-dir / api-key。
-          いずれの資格情報も無い場合はレビュージョブを skip する
+          いずれの資格情報も無い場合はレビュージョブを skip する（fixed-home-dir: true のときは
+          決まったパスの home-dir を使い、skip しない）
         type: string
         required: false
         default: auto
+      fixed-home-dir:
+        description: >-
+          true のとき、home-dir の Actions variable（CODEX_HOME_DIR / GEMINI_HOME_DIR）が未設定なら、
+          本 workflow に固定で書いたランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini）を
+          home-dir に使う（ai-review-multi.yml からの呼び出し用）。パスは input から指定できない。
+          variable が設定されていれば variable を優先する。決まったパスを持たない provider
+          （claude・grok・openai-compatible）や auth: api-key との併用は失敗、パスがランナーに無ければ
+          review ジョブが失敗する（skip にしない）。既定 false（variable 未設定なら skip する従来の挙動）
+        type: boolean
+        required: false
+        default: false
       api-base-url:
         description: >-
           openai-compatible provider の OpenAI 互換 base URL（/chat/completions の手前まで。
@@ -331,6 +349,7 @@ jobs:
           EFFORT: ${{ inputs.reasoning-effort }}
           CLI_VERSION: ${{ inputs.cli-version }}
           AUTH: ${{ inputs.auth }}
+          FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
           API_BASE_URL: ${{ inputs.api-base-url }}
           API_RESPONSE_FORMAT: ${{ inputs.api-response-format }}
           SKIP_PREFIXES: ${{ inputs.skip-branch-prefixes }}
@@ -469,6 +488,22 @@ jobs:
             *) fail "api-response-format input が json_schema / json_object / none のいずれでもありません（値は表示しません）" ;;
           esac
 
+          # fixed-home-dir（ランナー内の決まったパスを使うか）。パスは provider ごとに下の
+          # 有効化判定へ固定で書き、input からは受け取らない。使えない組み合わせは skip に
+          # せず失敗にする（multi から呼ぶ provider を黙って skip させない）
+          case "${FIXED_HOME_DIR}" in
+            true|false) ;;
+            *) fail "fixed-home-dir input が true / false のいずれでもありません（値は表示しません）" ;;
+          esac
+          if [ "${FIXED_HOME_DIR}" = true ]; then
+            if [ "${mode}" != agentic ]; then
+              fail "grok / openai-compatible provider は fixed-home-dir: true に対応していません"
+            fi
+            if [ "${AUTH}" = api-key ]; then
+              fail "fixed-home-dir: true は auth: api-key と併用できません（auth は auto か home-dir にしてください）"
+            fi
+          fi
+
           # skip 判定（head branch 名の接頭辞のみ。受容済み残留リスクは ai-review/README.md
           # 「skip-branch-prefixes の受容済み残留リスク」）。入力検証の後に行い、設定ミスは
           # skip 対象ブランチでも顕在化させる。有効化判定より前に行い、資格情報の有無に
@@ -502,14 +537,23 @@ jobs:
           base_url=""
           path_re='^/[A-Za-z0-9._/-]+$'
           if [ "${mode}" = agentic ]; then
+            # fixed_home: fixed-home-dir: true のときに使うランナー内の決まったパス（コンテナ内の
+            # ログイン済みディレクトリ。ai-review/docs/self-hosted-runner.md）。空は決まったパスなし
             case "${PROVIDER}" in
-              codex) var_home="${VAR_CODEX_HOME_DIR}" ;;
-              claude) var_home="${VAR_CLAUDE_HOME_DIR}" ;;
-              gemini) var_home="${VAR_GEMINI_HOME_DIR}" ;;
+              codex) var_home="${VAR_CODEX_HOME_DIR}"; fixed_home=/opt/codex ;;
+              claude) var_home="${VAR_CLAUDE_HOME_DIR}"; fixed_home="" ;;
+              gemini) var_home="${VAR_GEMINI_HOME_DIR}"; fixed_home=/opt/gemini ;;
             esac
-            # home-dir は Actions variable のみから解決する（PR が書き換えられる input で
-            # CLI の設定ディレクトリを PR checkout 内等へ向けさせない）
+            # home-dir は Actions variable、または上の固定値から解決する（PR が書き換えられる
+            # input でパスを決めさせず、CLI の設定ディレクトリを PR checkout 内等へ向けさせない）。
+            # variable が設定されていれば variable を優先する
             candidate="${var_home}"
+            if [ -z "${candidate}" ] && [ "${FIXED_HOME_DIR}" = true ]; then
+              if [ -z "${fixed_home}" ]; then
+                fail "${PROVIDER} provider にはランナー内の決まったパスがありません（fixed-home-dir: true は codex / gemini のみ。Actions variable ${PROVIDER^^}_HOME_DIR を設定するか、fixed-home-dir を外してください）"
+              fi
+              candidate="${fixed_home}"
+            fi
             case "${AUTH}" in
               auto)
                 if [ -n "${candidate}" ]; then auth_mode=home-dir
@@ -1175,7 +1219,7 @@ jobs:
           if [ "${AI_REVIEW_AUTH_MODE}" = home-dir ]; then
             auth_home="${AI_REVIEW_HOME_DIR}"
             if [ ! -d "${auth_home}" ]; then
-              echo "::error::home-dir（ログイン済みディレクトリ）が runner 上に存在しません（runner のマウント設定を確認してください）"
+              echo "::error::home-dir（ログイン済みディレクトリ。Actions variable の値、または fixed-home-dir の決まったパス）が runner 上に存在しません。skip せずレビューを中止します（runner のマウント設定を確認してください）"
               exit 1
             fi
             # PR checkout・ジョブ一時領域の内側（PR が内容を用意できる場所）を CLI の設定
