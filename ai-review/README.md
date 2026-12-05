@@ -397,8 +397,9 @@ required にする運用のどちらかを選ぶ。
 - 同じ provider を複数ジョブ（例: local LLM 2 モデル）で使う場合は `reviewer-id` を必ず
   ジョブごとに分ける（自動 resolve の識別マーカーが reviewer-id 単位のため）
 - quota・API 課金は reviewer の数だけ消費される
-- 推奨構成例: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で見落としの型を分散し、
-  local LLM で従量課金を抑える）
+- 構成例（provider ごとのジョブを並べる場合）: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で
+  見落としの型を分散し、local LLM で従量課金を抑える）。`ai-review-multi.yml` が呼ぶ provider とは別
+  （multi は codex と antigravity）。gemini は OAuth ログインでは動かない（#382）
 
 ## ai-review-multi.yml（複数の provider を 1 回の呼び出しで）
 

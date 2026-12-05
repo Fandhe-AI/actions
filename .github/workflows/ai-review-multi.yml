@@ -120,7 +120,7 @@ jobs:
       diff-context-lines: ${{ inputs.diff-context-lines }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
-  # Gemini CLI（gemini provider）は個人のサブスクのリクエストを受け付けなくなったため、Antigravity CLI に
+  # Gemini CLI（gemini provider）は OAuth ログインでのリクエストを受け付けなくなったため、Antigravity CLI に
   # 置き換えた（#382・#387）。model は ai-review.yml の既定（gemini-4-neon-low）
   antigravity:
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest

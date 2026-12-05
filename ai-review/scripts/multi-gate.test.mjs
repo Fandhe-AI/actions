@@ -76,6 +76,35 @@ test('workflow の needs・env・PROVIDERS が同じ provider の集合になっ
   }
 });
 
+// provider のジョブの本文（`  <provider>:` から次の 2 字下げのキーの手前まで。コメント行は除く）
+function jobBlock(name) {
+  const start = workflow.findIndex((l) => l === `  ${name}:`);
+  assert.ok(start >= 0, `${name} のジョブが無い`);
+  const lines = [];
+  for (let i = start + 1; i < workflow.length; i += 1) {
+    const l = workflow[i];
+    if (/^ {2}\S/.test(l)) break;
+    if (/^\s*#/.test(l) || l.trim() === '') continue;
+    lines.push(l);
+  }
+  return lines;
+}
+
+test('各 provider のジョブは同名の provider を fixed-home-dir で呼び、権限は contents: read と pull-requests: write だけ', () => {
+  for (const p of PROVIDERS) {
+    const b = jobBlock(p);
+    assert.ok(b.includes(`      provider: ${p}`), `${p}: provider が ${p} でない`);
+    assert.ok(b.includes('      fixed-home-dir: true'), `${p}: fixed-home-dir: true が無い`);
+    const at = b.indexOf('    permissions:');
+    assert.ok(at >= 0, `${p}: permissions が無い`);
+    const perms = [];
+    for (let i = at + 1; i < b.length && /^ {6}\S/.test(b[i]); i += 1) perms.push(b[i].trim());
+    assert.deepEqual(perms.sort(), ['contents: read', 'pull-requests: write'], `${p}: permissions が想定と違う`);
+    assert.equal(b.filter((l) => /^ {4}permissions:/.test(l)).length, 1, `${p}: permissions が複数ある`);
+    assert.ok(!b.some((l) => /^ {4}secrets:/.test(l)), `${p}: secrets を渡している`);
+  }
+});
+
 test('全 provider が success でレビューを実行したら通す', () => {
   const r = gate();
   passes(r);
