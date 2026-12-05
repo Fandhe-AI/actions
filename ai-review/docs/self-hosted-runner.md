@@ -175,3 +175,4 @@ GEMINI_CLI_HOME=<dir> gemini /auth        # または CLI の対応するステ�
 - [`runner-exception.md`](runner-exception.md) — public リポジトリでの runner 例外
 - [`grok-cli.md`](grok-cli.md) — Grok Build CLI（`grok`）を CI で使うための調査と、人が試す手順書
 - [`muse-code.md`](muse-code.md) — Muse Code（`muse`）を CI で使うための調査と、人が試す手順書
+- [`antigravity-cli.md`](antigravity-cli.md) — Antigravity CLI（`agy`）を CI で使うための調査と、人が試す手順書
