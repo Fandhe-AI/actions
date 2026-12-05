@@ -1,0 +1,479 @@
+# crates.io 公開の共通ワークフローの設計
+
+組織内の Rust リポジトリが crates.io へ公開する処理を、本リポジトリの reusable workflow `crates-release` にまとめるための設計。ツリー #394 の Phase 1（#396）の後続 issue（#398〜#406）は本書を正本として実装する。本書の時点では実装は無い。
+
+抽出元は fandhe-frontend の `.github/workflows/release.yml`（package / build / verify / publish の 4 ジョブ）と `tools/ci/release-*.sh`（設定ガード・rustup・ダイジェスト・検証ビルド・verify・publish）。以下で「抽出元」と書くときはこの 2 つを指す。
+
+## 1. 決定事項
+
+| 項目 | 決定 | 根拠 |
+|---|---|---|
+| 起動 | 呼び出し側は `workflow_dispatch` だけで起動する。タグの push による起動（fandhe-backend の現状）はやめる | ユーザー判断（2026-12-06） |
+| 承認 SHA | `expected_sha` は `mode: publish` で必須。`github.sha` と一致しなければ全ジョブを止める | ユーザー判断（2026-12-06） |
+| 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
+| 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応し、段階的に OIDC へ移す（Phase 3、#418） | ユーザー判断（2026-12-06） |
+| action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
+| 複数クレート | パッケージ化と dry-run は cargo の複数パッケージの機能を使い、アップロードはスクリプトが依存順に 1 件ずつ行う（§6） | 本書 |
+
+固定する action の SHA は抽出元の release.yml と同じ版にする。本リポジトリの他の workflow は `actions/checkout` v6.0.3 を使っているが、本ワークフローは抽出元と揃えるため v7.0.1 にする（意図した差）。
+
+| action | 版 | SHA |
+|---|---|---|
+| `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
+| `rust-lang/crates-io-auth-action` | v1.0.6 | `3268eb413133e2960fa4ae0e963ca76380c54cd9` |
+
+どちらも軽量タグで、タグの指すオブジェクトがそのままコミットであることを `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` で確かめた（2026-12-06）。
+
+## 2. 置き場所
+
+```text
+.github/workflows/
+├── crates-release.yml        # 本体（on: workflow_call）
+└── crates-release-test.yml   # fixture に対して mode: dry-run-only で本体を呼ぶテスト（#405）
+crates-release/
+├── README.md                 # 利用者向け（README 規約に従う。#406）
+├── scripts/                  # 各ジョブが呼ぶスクリプト（§5）
+├── templates/
+│   └── release.yml           # 呼び出し側の雛形（#406）
+└── tests/
+    ├── test.sh               # スクリプトのテスト（cargo・curl はスタブ。#405）
+    └── fixture/              # 2 クレートの小さな workspace（#405）
+```
+
+スクリプトは呼ばれる側の `job.workflow_repository` / `job.workflow_sha` から取得する（secret-scan と同じ方式。§4.1）。呼び出し側の checkout には置かず、`${RUNNER_TEMP}/crates-release/tools` に置く。
+
+## 3. 呼び出し側の形と入力
+
+### 3.1 呼び出し側（雛形の骨子）
+
+雛形の正は #406 で置く `crates-release/templates/release.yml`。ファイル名は Trusted Publishing の登録に使うので `release.yml` にする（§7.3）。
+
+```yaml
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        type: choice
+        required: true
+        options: [<公開するクレート名>]
+      version:
+        type: string
+        required: true
+      mode:
+        type: choice
+        required: true
+        default: dry-run-only
+        options: [dry-run-only, publish]
+      expected_sha:
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# reusable workflow のトップレベルの concurrency は効かないため、呼び出し側で直列化する
+concurrency:
+  group: crates-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: read
+      id-token: write # auth: token でも必要（§7.5）
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁の SHA> # main YYYY-MM-DD
+    with:
+      crates: ${{ inputs.crate }}
+      version: ${{ inputs.version }}
+      mode: ${{ inputs.mode }}
+      expected_sha: ${{ inputs.expected_sha }}
+      auth: oidc
+    # auth: token のときだけ渡す。secrets: inherit は使わない（§7.6）
+    # secrets:
+    #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+```
+
+SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、呼び出し側の PR で更新する。
+
+### 3.2 入力
+
+`workflow_call` は `choice` 型を持たないので、`mode`・`auth` などの列挙も文字列で受け、呼ばれる側で検証する（§3.4）。
+
+| 名前 | 型 | 必須 | 既定 | 説明 |
+|---|---|---|---|---|
+| `crates` | string | ※ | `""` | 公開するパッケージ名。空白・改行区切りで 1 件以上。`workspace: true` と同時には指定しない |
+| `workspace` | boolean | ※ | `false` | `true` なら `workspace-dir` の workspace のメンバーのうち crates.io へ公開できるもの全部を対象にする（`cargo publish --workspace` 相当） |
+| `version` | string | 必須 | - | 公開する版。対象の全パッケージの `Cargo.toml` の `version` と一致すること |
+| `mode` | string | 必須 | - | `dry-run-only`（検証だけ）または `publish` |
+| `expected_sha` | string | - | `""` | 承認したコミットの 40 桁の SHA（小文字 16 進）。`mode: publish` では必須。`dry-run-only` でも指定すれば照合する |
+| `auth` | string | 必須 | - | `oidc` または `token`。既定を置かず、呼び出し側に明示させる |
+| `environment` | string | - | `crates-io-release` | publish ジョブの environment 名（呼び出し側リポジトリの environment として解決される。§7.4） |
+| `workspace-dir` | string | - | `.` | Cargo の workspace のルートのディレクトリ（checkout のルートからの相対パス）。cargo はこのディレクトリで実行する |
+| `cargo-config-sha256` | string | - | `""` | `.cargo/config.toml` の扱い。`""` は内容を照合しない、`absent` は存在してはならない、64 桁の 16 進はその sha256 と一致すること（§4.2） |
+| `rust-toolchain-sha256` | string | - | `""` | `rust-toolchain.toml` の扱い。値の意味は `cargo-config-sha256` と同じ |
+| `build-setup-script` | string | - | `""` | 検証ビルドの前提（apt パッケージ・環境変数・ディスクの確保など）を整える呼び出し側のスクリプト（checkout のルートからの相対パス）。build と verify のジョブだけで実行する（§4.3） |
+| `build-check-script` | string | - | `""` | build ジョブで検証ビルドの後に実行する呼び出し側のスクリプト（ビルドした実行ファイルの smoke など） |
+| `build-runners` | string | - | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列。matrix として全 runner で検証ビルドする（例: `["ubuntu-latest","macos-latest"]`） |
+| `build-timeout-minutes` | number | - | `30` | build ジョブの上限（分）。10 以上 360 以下 |
+| `verify-timeout-minutes` | number | - | `30` | verify ジョブの上限（分）。10 以上 360 以下 |
+| `publish-timeout-minutes` | number | - | `55` | publish ジョブの上限（分）。55 以上 360 以下（§6.5） |
+| `rate-limit-retries` | number | - | `12` | crates.io が 429 を返したときに 1 クレートあたり再試行する回数の上限。0 以上 20 以下 |
+| `rate-limit-wait-seconds` | number | - | `300` | 429 の後の待ち時間（秒）。30 以上 900 以下 |
+
+※ `crates` と `workspace: true` のどちらか一方だけを指定する。両方・どちらも無しは失敗にする。
+
+### 3.3 secrets と出力
+
+| secret | 必須 | 説明 |
+|---|---|---|
+| `CARGO_REGISTRY_TOKEN` | `auth: token` のときだけ | crates.io の API トークン。publish ジョブの公開のステップだけで使う（§7.6） |
+
+| 出力 | 説明 |
+|---|---|
+| `crates-json` | package ジョブが確定した公開対象。公開順の JSON 配列 `[{"name": …, "version": …, "sha256": …}]`。呼び出し側の後続ジョブ（公開後の smoke など）が使う |
+
+### 3.4 入力の検証規則
+
+検証は各ジョブの先頭の `guard-inputs.sh`（§5）が行う。入力は `env:` 経由でだけ受け取り、`run:` に式を展開しない。`::error::` の行には固定文と検証済みの値（パッケージ名・版）だけを出す。
+
+| 入力 | 規則 |
+|---|---|
+| `crates` | 各名前が `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。重複は失敗。50 件まで。workspace のメンバーであり、`publish` が crates.io を許す（`cargo metadata` の `publish` が `null` か `crates-io` を含む）ことは package・build・verify の `resolve` で確かめる |
+| `workspace: true` | 解決した対象が 0 件なら失敗 |
+| `version` | 単一行の `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`。bash の `[[ =~ ]]` の全体一致で判定する（`echo` から `grep -E` へ渡す行単位の判定は複数行を通すので使わない。fandhe-db の穴） |
+| `mode` | `dry-run-only` / `publish` の完全一致 |
+| `expected_sha` | 空か `^[0-9a-f]{40}$`。`mode: publish` で空なら失敗。空でなければ `github.sha`（呼び出し側の run が解決したコミット）と一致すること |
+| `auth` | `oidc` / `token` の完全一致。publish ジョブでは `auth: token` なのに secret が空なら失敗。`auth: oidc` で secret が渡されていれば notice を出す（失敗にはしない） |
+| `environment` | `^[A-Za-z0-9._-]{1,255}$` |
+| `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` を持つこと |
+| `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$` のいずれか |
+| `build-runners` | JSON の配列で、要素は `^[A-Za-z0-9._-]+$` の文字列、1〜4 件 |
+| 数値の入力 | 上の表の範囲の整数 |
+
+## 4. ジョブ構成
+
+| ジョブ | needs | 条件 | runner | 上限 | 権限 | environment | 出力 |
+|---|---|---|---|---|---|---|---|
+| package | - | 常に | `ubuntu-latest` | 20 分 | `contents: read` | - | `crates_json` |
+| build | package | 常に | `build-runners` の matrix（fail-fast） | `build-timeout-minutes` | `contents: read` | - | なし |
+| verify | - | 常に（package と並行） | `ubuntu-latest` | `verify-timeout-minutes` | `contents: read` | - | なし |
+| publish | package・build・verify | `inputs.mode == 'publish'` | `ubuntu-latest` | `publish-timeout-minutes` | `contents: read`・`id-token: write` | `inputs.environment` | なし |
+
+- workflow のトップレベルは `permissions: {}` とし、ジョブごとに付ける。`id-token: write` を持つのは publish だけ。
+- package と publish は `ubuntu-latest` に固定する。使い捨ての VM であること（前の run の状態が残らない）と GNU coreutils（`sha256sum`・`timeout`）を前提にするため。build と verify はビルドコードを動かすジョブで、runner は入力で選べる（verify は ubuntu 固定、build は matrix）。組織の 7 リポジトリはすべて public で、GitHub ホステッドの方針（[runner-policy.md](runner-policy.md)）と合う。private リポジトリでの self-hosted の利用は対象外とする。
+- ビルドコード（依存の `build.rs`・proc-macro）と呼び出し側のスクリプトを動かすのは build と verify だけで、どちらもジョブ出力を持たず、`GITHUB_OUTPUT` に書かない。publish が照合に使う値は package ジョブの出力だけ。
+- `CARGO_TARGET_DIR` は各ステップの `env` で `${{ runner.temp }}/crates-release-<用途>-target` にする（`runner` はジョブの `env` では使えない）。呼び出し側のビルドと共有しない。target のキャッシュは使わない。
+
+### 4.1 全ジョブの先頭
+
+各ジョブは次の順で始める。
+
+1. **tools の取得**: `job.workflow_repository` と `job.workflow_sha` を形式検証（`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`・`^[0-9a-f]{40}$`）し、`${RUNNER_TEMP}/crates-release` を作り直してから、`git init` → `git fetch --depth=1 <server>/<repo>.git <sha>`（匿名、`core.hooksPath=/dev/null`・`transfer.fsckObjects=true`、`GIT_CONFIG_GLOBAL=/dev/null`）→ `checkout --detach FETCH_HEAD` → `rev-parse HEAD` が SHA と一致することを確かめる。secret-scan の「Fetch the detector」と同じ形で、入力を使わない固定の `run:` にする。ログに `tools: <repo>@<sha>` を 1 行出す。
+2. **入力と承認 SHA の検証**: `guard-inputs.sh`（§3.4）。checkout より前に走る。
+3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
+4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
+5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。
+6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
+
+公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。
+
+### 4.2 設定の検査（`config-guard.sh`）
+
+抽出元の `release-config-guard.sh` を一般化する。抽出元は `crates/` の存在と 2 つのファイルの sha256 を直書きしていたが、共通側では入力で受ける。
+
+- `workspace-dir` から checkout のルートまでの各ディレクトリについて、`.cargo` がシンボリックリンクでないこと、レガシーの `.cargo/config`・`rust-toolchain` が無いことを確かめる（cargo と rustup は実行ディレクトリから親へ設定を探すため）。
+- `.cargo/config.toml` と `rust-toolchain.toml` は、上のディレクトリのどこかにあれば通常ファイルであること（シンボリックリンクは失敗）。入力が `absent` なら、どこにも無いこと。64 桁の値なら、ちょうど 1 か所にあり、その sha256 が一致すること。`""` なら内容は照合しない。
+- `workspace-dir` より下のディレクトリ（`workspace-dir` 自身と、`target/`・`.git/` を除く）に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する（抽出元の `crates/` 配下の検査の一般化）。`workspace-dir` 自身とその親から checkout のルートまでにあるものは、上の 2 項目の検査と sha256 の照合の対象で、この検査では拒否しない（`workspace-dir: .` のときのルートの `.cargo/config.toml` と `rust-toolchain.toml` は pin できる）。
+- cargo も rustup も呼ばない。
+
+照合しない場合、`.cargo/config.toml` の `build.rustc-wrapper` などや `rust-toolchain.toml` の `path` で、呼び出し側の設定が package・publish ジョブでもコードを動かせる。呼び出し側の設定は公開するコードと同じく呼び出し側の承認 SHA の一部なので信頼の範囲は変わらないが、pin しておくと変更が release.yml の差分として見える。雛形では pin を推奨する。
+
+### 4.3 呼び出し側のスクリプト
+
+`build-setup-script` と `build-check-script` は呼び出し側の承認 SHA の checkout にあるファイルで、公開するコードと同じ信頼の範囲にある。
+
+| スクリプト | 実行するジョブ・位置 | 受け取る環境変数 |
+|---|---|---|
+| `build-setup-script` | build: ダイジェスト照合と展開の後、検証ビルドの直前。verify: `--list` の後、dry-run の直前 | `CRATES_RELEASE_PHASE`（`build` / `verify`）・`CRATES_RELEASE_PACKAGES`（空白区切りの検証済みの名前）・`RUNNER_OS` |
+| `build-check-script` | build: 検証ビルドの後（ジョブの最後） | 上に加えて `CRATES_RELEASE_TARGET_DIR`（検証ビルドの step の `CARGO_TARGET_DIR`。1 件の `cargo build` も 2 件以上の `cargo package` の検証も、成果物はこの下の `debug/` に出る。§6.3） |
+
+- package と publish では実行しない（両ジョブで実行してよいのは cargo の `metadata`・`pkgid`・`package --no-verify`・`publish --no-verify` と、curl・jq・coreutils だけ）。
+- `bash -- <path>` で、作業ディレクトリは checkout のルートにして呼ぶ。スクリプトは `GITHUB_ENV` に書いて後続のステップの環境変数（`LLVM_OBJDUMP` など）を足してよい。後続はビルドのステップだけなので、ガードや照合を欺く経路にはならない。
+- パスの検証（§3.4）に通らなければ失敗する。指定が空なら何もしない。
+
+### 4.4 package
+
+公開物（.crate）のダイジェストを、ビルドコードを動かさないジョブで確定する（抽出元 #3943 の設計）。
+
+| 順 | ステップ | 内容 |
+|---|---|---|
+| 1〜6 | 先頭 | §4.1 |
+| 7 | パッケージのダイジェスト | `package-digest.sh emit`。`cargo package --no-verify --locked -p <対象…>` を 1 回で実行し（2 件以上でも 1 回。cargo が依存順にパッケージ化する）、各パッケージの .crate がちょうど 1 件であることを確かめて sha256 を求め、公開順の JSON をジョブ出力 `crates_json` に書く。ログに `crates-release-sha256 <name> <version> <sha256>` を 1 件ずつ出す |
+
+### 4.5 build
+
+package ジョブのダイジェストと照合した .crate を検証ビルドする。
+
+| 順 | ステップ | 内容 |
+|---|---|---|
+| 1〜6 | 先頭 | §4.1 |
+| 7 | ダイジェスト照合と展開 | `package-digest.sh extract`。`crates_json` を厳密に検証し（要素の形式・件数・`plan.json` との一致）、§4.4 と同じコマンドで .crate を作り直して全件の sha256 を照合する。1 件のときは、一致したファイルを `${RUNNER_TEMP}/crates-release/extract` に展開し、展開先を読み取り専用にする（展開先が既にあれば止める）。2 件以上のときは展開しない（§6.3） |
+| 8 | 準備 | `build-setup-script`（指定時） |
+| 9 | 検証ビルド | `build.sh`。1 件: 展開したパッケージを `cargo build --locked --manifest-path <展開先>/Cargo.toml` でビルドする（作業ディレクトリは `workspace-dir`）。2 件以上: `cargo package --locked -p <対象…>`（検証あり）を実行する（理由は §6.3） |
+| 10 | 確認 | `build-check-script`（指定時） |
+
+sha256 は Linux では `sha256sum`、macOS では `shasum -a 256` で求める（`lib.sh` で吸収）。
+
+### 4.6 verify
+
+ガードと、`cargo package --list`・dry-run を行う。package を待たずに並行して走り、ジョブ出力を持たない。
+
+| 順 | ステップ | 内容 |
+|---|---|---|
+| 1〜6 | 先頭 | §4.1 |
+| 7 | 版の一致 | `verify.sh cargo-version`。対象ごとに `cargo pkgid -p <name> --locked` の版が入力と一致すること |
+| 8 | 公開状況 | `verify.sh published`。sparse index（`https://index.crates.io/<index-path>`）で対象ごとに版の有無を見る。1 件のとき、公開済みなら失敗する。2 件以上のとき、全件が公開済みなら失敗し、一部が公開済みなら notice を出して未公開のものを dry-run の対象にする（再開の扱いは §6.4。公開済みのものの cksum の照合は publish ジョブが行う）。結果は `plan.json` に書き足す |
+| 9 | 同梱ファイル | `verify.sh list`。対象ごとの `cargo package --list -p <name> --locked` を Step Summary に記録する |
+| 10 | 準備 | `build-setup-script`（指定時） |
+| 11 | dry-run | `verify.sh dry-run`。未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。ジョブの最後に置く |
+
+index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字は `3/<先頭 1 文字>/<name>`、4 文字以上は `<先頭 2 文字>/<次の 2 文字>/<name>`）で計算する。名前は小文字にしてから計算する。HTTP 404 は未公開、2xx は本文を jq で解析（解析できなければ失敗）、それ以外と curl の失敗は失敗にする。
+
+### 4.7 publish
+
+| 順 | ステップ | 上限 | 内容 |
+|---|---|---|---|
+| 1〜2 | 先頭 | - | §4.1 の 1・2。あわせて開始時刻を `${RUNNER_TEMP}/crates-release/started` に書く |
+| 3 | checkout | 3 分 | §4.1 の 3 |
+| 4 | 設定の検査 | - | §4.1 の 4 |
+| 5 | Rust の準備 | 5 分 | §4.1 の 5 |
+| 6 | 対象の解決 | 2 分 | §4.1 の 6 |
+| 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのものは、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
+| 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
+| 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する |
+| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で 1 件ずつ公開し、index の cksum で事後照合する |
+
+公開のステップの `env` で `CARGO_REGISTRY_TOKEN: ${{ inputs.auth == 'oidc' && steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}` を渡す。トークンを持つのはこのステップだけ。スクリプトは開始直後にトークンをシェル変数へ移して `unset CARGO_REGISTRY_TOKEN` し、`cargo publish` の起動のときだけ `CARGO_REGISTRY_TOKEN="${token}" timeout … cargo publish …` で渡す（curl・jq・`cargo package` には渡さない）。
+
+publish ジョブでは呼び出し側のスクリプトを動かさず、ビルドコードも動かさない（`--no-verify`）。
+
+## 5. スクリプト
+
+置き場所は `crates-release/scripts/`。各スクリプトは `set -euo pipefail`、作業ディレクトリは `workspace-dir`（`config-guard.sh` と呼び出し側のスクリプトの起動だけ checkout のルート）。ジョブの YAML の `run:` は固定の 1 行でスクリプトを呼び、式を展開しない（例外は §4.1 の 1 の tools の取得）。
+
+| ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
+|---|---|---|---|---|
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み書き） | 各スクリプトの重複部分 |
+| `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
+| `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2） | `release-config-guard.sh` |
+| `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
+| `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
+| `package-digest.sh` | `emit` / `extract` / `check` | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
+| `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
+| `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
+| `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
+| `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
+
+テスト（#405）は `crates-release/tests/test.sh` で、cargo・curl をスタブにして各サブコマンドの成功と失敗を確かめる。index の応答はディレクトリで差し替えられるようにする（fandhe-browser の `RELEASE_INDEX_DIR` と同じ考え方。本番の経路では使えないよう、テスト用の変数は `CRATES_RELEASE_TEST_` 接頭辞にし、`GITHUB_ACTIONS=true` のときは無視する）。
+
+## 6. 複数クレートの公開
+
+### 6.1 比較
+
+| 観点 | A: cargo の複数パッケージ公開（`cargo publish --workspace` / `-p … -p …`） | B: スクリプトが依存順に 1 件ずつ `cargo publish -p <name>` |
+|---|---|---|
+| 依存順 | cargo が決める | `resolve.sh` が決める |
+| 未公開の依存を含む検証 | 可能。cargo が手元で作った .crate を registry に重ねて解決する（PR #15636 の説明、§6.3 で確認） | 1 件ずつの dry-run はできない（依存が registry に無い）。dry-run だけ A の方式を使えばよい |
+| 途中で失敗したとき | 非アトミック。公開済みと未公開が混じる（Cargo 1.90 の CHANGELOG） | 同じく非アトミック。ただしどこまで公開したかをスクリプトが把握し、Step Summary に残せる |
+| 再開 | 選んだ中に公開済みの版があると止まる。飛ばす機能は cargo#13397（open、2026-12-06 時点）で未実装 | index を見て公開済みを飛ばせる |
+| 429（レート制限） | cargo が失敗して終わる | 待って有界に再試行できる（fandhe-browser の先例） |
+| 事後照合 | 全件の公開後にまとめて見るしかない | 1 件ごとに index の cksum を照合し、不一致なら次を公開しない |
+| OIDC の 30 分 | 長い待ちを挟めない | 残り時間を見て、間に合わない公開を始めない（§6.5） |
+| Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.91 以上。§4.1 の 6） |
+
+### 6.2 決定
+
+パッケージ化（package・build・publish の照合）と dry-run（verify）は A を使い、アップロードは B にする。
+
+1. package ジョブは `cargo package --no-verify --locked -p <全対象>` を 1 回で実行してダイジェストを確定する。
+2. verify ジョブは未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。
+3. publish ジョブは公開順に次を繰り返す。
+   1. index を見て、公開済みで cksum が一致すれば飛ばす（不一致なら失敗。§6.4）。
+   2. `timeout --kill-after=10s 300s cargo package --no-verify --locked -p <name>` で、このクレートだけを作り直し、package ジョブの値と一致することを確かめる。一致しない・時間切れなら、このクレートを公開せずに止める。依存先は前の周回で公開して index の cksum を照合済みなので、単独でも解決できる。
+   3. 時間の予算（§6.5）を確かめ、足りなければ公開を始めずに止める。作り直しの後、`cargo publish` の直前に確かめるので、作り直しにかかった時間も予算に入る。
+   4. `timeout --kill-after=30s 600s cargo publish -p <name> --locked --no-verify`。出力を一時ファイルにも残す。
+   5. 出力に `status 429 Too Many Requests` か `failed to get a 200 OK response, got 429` があり、index に版が無ければ、`rate-limit-wait-seconds` 待って 2. から再試行する（`rate-limit-retries` 回まで。待つ前にも予算を確かめる）。
+   6. index の当該版の `cksum` を 20 秒間隔で最大 15 回取得し、package ジョブの値と照合する。一致すれば次へ。現れない・不一致なら失敗して残りを公開しない（文言は §8）。
+
+1 件のときもこの手順で動き、抽出元の publish ジョブと同じ照合（認証の前の照合・公開・事後照合）になる。
+
+理由:
+
+- 再開と 429 の再試行は #404 の受け入れ条件で、A では満たせない（cargo#13397 が未実装）。
+- 1 件ごとの事後照合で、不一致や未確認の公開の後に次のクレートを重ねない。公開は取り消せないので、止める位置を細かくする。
+- dry-run とパッケージ化は、未公開の依存を含む検証ができる A しか選択肢が無い。
+
+### 6.3 ローカルで確かめたこと
+
+cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの workspace（どちらも crates.io に無い名前）を作って確かめた。
+
+| 確認 | 結果 |
+|---|---|
+| `cargo package --no-verify --locked -p a -p b` | 成功。`-p` の順を入れ替えても各 .crate の sha256 は同じ。ファイルの mtime を変えても同じ |
+| `cargo package --no-verify --locked -p b`（`a` が未公開） | 失敗（`no matching package named a found`） |
+| `b` の .crate に入る `Cargo.lock` | `a` を `source = "registry+https://github.com/rust-lang/crates.io-index"`、`checksum` = `a` の .crate の sha256 で記録する |
+| `a` の .crate を置いた local-registry を crates.io の代わりにして `cargo package --no-verify --locked -p b` | 成功し、sha256 は 1 行目の `b` と一致した（§6.2 の 3.2 の根拠） |
+| `b` の .crate を workspace の外に展開して `cargo build --locked` | 失敗（`a` を registry に見つけられない）。`[patch]` で `a` を差し替えると `--locked` で失敗する |
+| `cargo publish --dry-run --locked -p b -p a` | 成功。`a`、`b` の順にパッケージ化・検証ビルドし、アップロードを中止する |
+| `cargo package --locked -p a -p b`（検証あり） | 成功。.crate の sha256 は `--no-verify` と同じ。検証ビルドの成果物は `CARGO_TARGET_DIR/debug/` に出る（Cargo 1.91 の「Always reuse the workspace's target-dir during the package verification」と一致） |
+
+このため、2 件以上の build ジョブは抽出元の「照合した .crate そのものを展開してビルドする」をそのまま使えない。build ジョブでは、全件のダイジェストを照合してから `cargo package --locked -p <対象…>`（検証あり）で cargo が作り直した .crate を検証ビルドする。保証は「照合した .crate と同じ入力から作り直したものをビルドした」までに弱まる（抽出元の verify の dry-run と同じ限界）。1 件のときは抽出元と同じ保証のまま。照合した .crate を crates.io の他の依存と合わせて解決する方法（local-registry に全依存を集めるなど）は、必要になったら別 issue で検討する。
+
+### 6.4 再開
+
+- 同じ run の「Re-run failed jobs」で publish ジョブだけを再実行すると、package ジョブの出力（ダイジェスト）がそのまま使われ、公開済みの分は飛ばされる。OIDC のトークンも取り直す。これを再開の標準の手順にする。
+- 新しい run で再開してもよい。package ジョブが作り直したダイジェストと index の cksum が一致する公開済みのクレートは飛ばす（同じコミット・同じツールチェーンなら一致する。.crate は `.cargo_vcs_info.json` にコミットの SHA を含むので、一致すれば同じコミットから作ったものでもある。fandhe-browser の `.cargo_vcs_info.json` の照合を包む）。
+- 公開済みで cksum が一致しないものがあれば失敗する（別のコミット・別のツールチェーンで作られたもの）。所有者が判断する。
+- 1 件の公開で、その版が既に公開済みなら verify が失敗する（抽出元と同じ）。
+
+### 6.5 時間の予算
+
+1 件のアップロードと事後照合の最悪の所要時間を W = 600 + 30（`cargo publish` の上限と KILL までの猶予）+ 730（事後照合 15 × 30 + 14 × 20）= 1360 秒とする。その前の単独の作り直し（§6.2 の 3.2）は 300 + 10 秒で打ち切る。
+
+- **ジョブの上限**: 作り直しの後、`cargo publish` の直前（§6.2 の 3.3）と 429 の待ちの前に、`現在 + W + 240 ≤ 開始時刻 + publish-timeout-minutes × 60` を確かめる（429 の待ちの前は `現在 + 待ち時間 + 310 + W + 240`）。作り直しの途中でジョブの上限に達しても、アップロードは始まっていないので公開は起きない。満たさなければ公開を始めずに止める（失敗。済み・未着手を Step Summary に出し、再開の手順を案内する）。
+- **公開より前のステップ**: checkout 3 分・Rust の準備 5 分・解決 2 分・照合 10 分・認証 2 分の上限で合計 1320 秒。1 件なら 1320 + 310（作り直し）+ 1360 + 240 = 3230 秒（53 分 50 秒）。抽出元の 45 分（照合 5 分・解決なし・作り直しなし）より大きいので、`publish-timeout-minutes` の既定と下限を 55 分にする。複数件は呼び出し側が件数に応じて上げる（上限 360 分）。
+- **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、作り直しの後、`cargo publish` の直前に `現在 + 630 + 60 ≤ 期限` を確かめ、満たすときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、作り直しと事後照合は使わない）。満たさなければ止め、「Re-run failed jobs で再開する」と案内する。
+- **429**: 待ちの前にも上の 2 つを確かめる。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）は初回公開で起き、初回公開はトークンで行う（Trusted Publishing は既存のクレートにしか登録できない）。OIDC で 429 に当たるのは既存クレートの新しい版の制限で、その値は未確認（§10）。
+
+## 7. 信頼モデル
+
+### 7.1 何を信頼するか
+
+| 対象 | 取得元 | 固定のしかた |
+|---|---|---|
+| 本ワークフロー | `Fandhe-AI/actions` | 呼び出し側の `uses:` の 40 桁の SHA |
+| スクリプト | 同上 | `job.workflow_sha`（呼び出し側が固定した SHA と同じコミット） |
+| `actions/checkout`・`crates-io-auth-action` | 第三者 | 本ワークフローの中の 40 桁の SHA |
+| 公開するコード・`Cargo.lock`・設定・呼び出し側のスクリプト | 呼び出し側 | `expected_sha` = `github.sha` |
+| ツールチェーン | rustup（runner に導入済み） | 呼び出し側の `rust-toolchain.toml`（任意で sha256 を固定） |
+
+### 7.2 呼び出し側を SHA で固定する理由
+
+- crates.io の Trusted Publishing は、どの reusable workflow が動いたか（`job_workflow_ref`）を見ない（§7.3）。`@latest` のままだと、本リポジトリの main に入った変更が、各リポジトリの `id-token: write` と environment の下で、次の公開からそのまま動く。誤りでも侵害でも、全リポジトリの全クレートの公開物を差し替えられる。
+- SHA で固定すれば、本ワークフローの変更は呼び出し側の PR（SHA の更新）を経てから効く。差分は呼び出し側のレビューで見える。
+- GitHub の文書も「Using the commit SHA is the safest option for stability and security.」とする（[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)）。
+- 代わりに SHA の更新の手間が増える。公開は頻度が低く、更新を急ぐ必要がない処理なので受け入れる。
+
+この例外は本ワークフローだけに適用する。次の規約の文書に例外を書く必要がある（#406 で対応。本書は規約を変えない）。
+
+- `CLAUDE.md` の「利用側の参照方法」（#406 の受け入れ条件にある）
+- `AGENTS.md` §1 の「アクション参照」（AI レビューの基準。base の版が読まれるので、#406 の PR より前に呼び出し側の SHA 固定を持ち込む PR があると指摘されうる）
+- `.claude/rules/coding-actions.md` の「利用側の参照」
+
+### 7.3 Trusted Publishing が照合するもの
+
+crates.io の実装（[`trustpub/tokens/exchange`](https://github.com/rust-lang/crates.io/blob/main/src/controllers/trustpub/tokens/exchange/mod.rs)、`crates_io_trustpub/src/github/{claims.rs,workflows.rs}`）を読んだ結果:
+
+- `repository`（owner/name、大小を区別しない）と `repository_owner_id`
+- `workflow_ref` から取り出したファイル名だけ（`([^/]+\.(yml|yaml))(@.+)`）
+- `environment`（crates.io 側の設定に environment があるときだけ一致を要求する）
+- `job_workflow_ref` は見ない。`workflow_run`・`pull_request_target` のイベントは拒否する
+
+reusable workflow の中のジョブでも、`repository` と `workflow_ref` は呼び出し側のもの（GitHub の [OIDC with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)）。したがって登録は「呼び出し側のリポジトリ・`release.yml`・environment 名」で、本ワークフローのファイルは登録しない。実機では未確認（§10）。
+
+帰結として、crates.io から見ると呼び出し側の `release.yml` を書き換えられる者は誰でも公開できる。呼び出し側のリポジトリへの書き込み権限と environment の保護ルール（承認者・ブランチの制限）が防御で、本ワークフローの SHA 固定は本リポジトリ側の変更から守るためのもの。
+
+### 7.4 environment
+
+- `environment:` は呼ばれる側の publish ジョブに書く（呼び出し側のジョブは `environment` を書けない）。GitHub の文書: 「To use an environment secret in a reusable workflow, set `environment` on the job in the reusable workflow.」「The job that calls the reusable workflow can't use the `environment` keyword.」
+- environment は呼び出し側のリポジトリの environment として解決され、その保護ルール（required reviewers・deployment branch policy）と environment secret が効く見込み。文書に明記は無く、未確認（§10）。
+- `mode: dry-run-only` では publish ジョブ自体が skip され、environment に触れない。
+- ブランチの制限（fandhe-browser・fandhe-ai の「main からだけ公開」）は、共通側では入力にせず、environment の deployment branch policy で行う。`expected_sha` がコミットを固定し、branch policy がどのブランチから起動できるかを決める。
+
+### 7.5 権限
+
+- 呼び出し側の `uses:` のジョブに `contents: read` と `id-token: write` を付ける。呼ばれる側は権限を上げられない（「permissions can only be maintained or reduced—not elevated」）。
+- publish ジョブは `id-token: write` を静的に宣言するため、`auth: token` でも呼び出し側は `id-token: write` を付ける必要がある。付けないと、ジョブの条件（`if`）に関係なく run の開始時に失敗する見込み（未確認、§10）。
+- package・build・verify は `contents: read` だけ。
+
+### 7.6 トークン
+
+- `auth: token` のトークンは secret `CARGO_REGISTRY_TOKEN` で受ける。呼び出し側は明示的に 1 つだけ渡し、`secrets: inherit` は使わない（全 secret を渡さないため）。
+- environment secret（fandhe-db）を使う場合、呼び出し側のジョブは environment を持たないので secret を渡せない。publish ジョブの `environment` によって呼ばれる側で environment secret が読める見込みだが、`on.workflow_call.secrets` で宣言した同名の secret との関係（呼び出し側が渡さないときに environment secret が入るか）は未確認（§10）。
+- どちらの方式でも、トークンを持つのは公開のステップだけで、`cargo publish` の起動時だけに渡す（§4.7）。ログに出さない。
+
+## 8. エラー時の振る舞い
+
+`::error::` は固定文で、値（パッケージ名・版・ダイジェスト）は検証済みのものだけを使う。ダイジェストは秘密ではないので、不一致のときは別の行に期待値と実際の値を出す。
+
+| 状況 | ジョブ | 振る舞い |
+|---|---|---|
+| 入力の形式が違う・`expected_sha` が無い／一致しない | 全部 | 先頭で失敗。checkout もしない |
+| tools の取得に失敗 | 全部 | 失敗（fail-closed） |
+| 設定の検査に失敗 | 全部 | rustup・cargo を呼ばずに失敗 |
+| rustup が無い | 全部 | 失敗。rustup は導入しない |
+| 対象が workspace に無い・公開できない・版が違う・依存が循環・2 件以上で cargo が 1.91 未満 | 全部 | 失敗 |
+| .crate が 1 件に定まらない | package / build / publish | 失敗 |
+| ダイジェストの不一致 | build / publish の照合 | 失敗。ツールチェーンや cargo の差の可能性を出す。publish では認証より前 |
+| 1 件の対象が公開済み | verify | 失敗 |
+| 全件が公開済み | verify / publish | 失敗 |
+| 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
+| index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
+| 予算が足りない（§6.5） | publish | 公開を始めずに失敗。済み・未着手を Step Summary に出し、再開を案内する |
+| 単独の作り直しのダイジェストが違う・時間切れ（§6.2 の 3.2） | publish | そのクレートを公開せずに失敗 |
+| 429 | publish | 待って再試行。上限か予算を超えたら失敗 |
+| `cargo publish` が失敗・時間切れ | publish | 事後照合へ進む。cksum が一致すれば「照合済みで公開済み。同じ版を再公開しない」として失敗、版が現れなければ「公開されたかは未確認。所有者が crates.io と index を確かめる」として失敗 |
+| 事後照合で cksum が一致しない | publish | 「取り消せない。所有者が yank を判断する」として失敗。残りは公開しない |
+| すべて公開し照合が一致 | publish | 成功。公開したクレートと cksum を Step Summary に出す |
+
+## 9. 各リポジトリの差分の吸収
+
+Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `release.yml` を呼び出し側として書き直し、既存の release 系ファイルは消す。
+
+| リポジトリ | 現状 | 共通側での形 |
+|---|---|---|
+| fandhe-frontend（#408） | 1 件ずつ（choice 14 件）。OIDC。設定 2 ファイルの sha256 を直書き。契約テスト（`workflow_release_expected_sha_contract.rs` など）が release.yml とスクリプトを全文固定 | `crates: ${{ inputs.crate }}`・`auth: oidc`・`cargo-config-sha256`・`rust-toolchain-sha256` に現在の値。依存順の注意（headless-ui → pre-styled-ui など）は 1 件ずつの運用のまま、または `crates` に複数を並べて 1 回にできる。契約テストは呼び出し側の内容（SHA・入力）の固定へ縮める。dist-server の WASM の前提は従来どおり対象外（必要なら `build-setup-script`） |
+| fandhe-backend（#412） | タグの push と dispatch。fmt・clippy・test・deny・audit の後に `cargo publish --workspace`。environment に required reviewers。org secret | dispatch だけにする。`workspace: true`・`auth: token`（Phase 3 で OIDC）。fmt などの品質検査は共通側に入れず、呼び出し側の前段のジョブにして `release` ジョブの `needs` にする。required reviewers はそのまま効く（§7.4 の確認が前提） |
+| fandhe-ai（#413） | `release.yml`（1 件）と `release-all.yml`（`-p` で 9 件一括）の 2 ファイル。`concurrency: crates-io-release` で相互排他。org secret。`::error::` に入力を展開している | `release.yml` 1 本にまとめ、choice に `all` を足す。`crates` には式で、`inputs.crate` が `all` なら 9 件を空白区切りで並べた文字列、それ以外なら `inputs.crate` を渡す。`release-all.yml` は消す（Trusted Publishing の登録は `release.yml` だけにする）。入力の展開の問題は共通側の検証で無くなる |
+| fandhe-browser（#414） | `all` と 9 件。本体の workspace 8 件と別 workspace の Servo ホスト。ubuntu と macOS の検証、Servo の前提（apt・libclang・bubblewrap・`LLVM_OBJDUMP`・ディスクの確保）、公開後の `cargo install` の smoke、required reviewers の API 検査、429 の再試行、`.cargo_vcs_info.json` の照合による再開 | 呼び出し側に 2 つのジョブ: 本体（`workspace-dir: .`）と Servo ホスト（`workspace-dir: servo-host`）。どちらも `build-runners: '["ubuntu-latest","macos-latest"]'`、`build-setup-script` に `RUNNER_OS` で ubuntu / macos を分ける薄い wrapper（`scripts/release-host-env.sh` を呼ぶ）、`build-check-script` に `--selftest` と `release-smoke.sh`。公開後の smoke（smoke-macos・smoke-ubuntu）は呼び出し側のジョブのまま `needs` で後ろに置く。required reviewers の検査は呼び出し側の前段のジョブに残す。429 と再開は共通側（§6.4・§6.5）。`publish-timeout-minutes` は件数に合わせて上げる |
+| fandhe-db（#415） | 2 件と `all`（`--workspace`）。environment secret。版の形式検証が `echo` から `grep -Eq` へ渡す行単位の判定（複数行を通す） | `crates` か `workspace: true`。`auth: token`。environment secret の扱いは §7.6 の確認の結果に従う。版の検証は共通側で直る。`expected_sha` が新たに必須になる |
+| fandhe-container（#416）・fandhe-edge-model（#417） | 雛形だけ（inputs はコメントアウト）。全パッケージが `publish = false`。実行履歴なし | 雛形を置き換える。公開できるパッケージが無いうちは `workspace: true` で実行しても resolve で失敗する（fail-closed） |
+
+## 10. 未確認の前提
+
+| 前提 | 根拠の現状 | 確かめ方 |
+|---|---|---|
+| reusable workflow の中のジョブの OIDC トークンで、`repository`・`workflow_ref` が呼び出し側のものになり、crates.io の照合が呼び出し側の `release.yml` で通る | GitHub の文書と crates.io の実装を読んだ。実機は未確認 | (1) 公開しない確認: 呼び出し側（または本リポジトリの使い捨てのブランチ）から、`id-token: write` と `environment` を持つジョブの reusable workflow を呼び、ID トークンを取得して claim（`repository`・`workflow_ref`・`job_workflow_ref`・`environment`）だけをデコードして表示する（トークン自体は出さない）。(2) 最終確認: Phase 2 の fandhe-frontend（#408、OIDC 登録済み）の最初の `mode: publish`。照合が通らなければ認証のステップで止まり、アップロードは起きない |
+| environment が呼び出し側のリポジトリの environment として解決され、保護ルール（required reviewers・branch policy）が効く | 文書に明記が無い | 上の (1) のジョブで、deployment が呼び出し側のリポジトリに作られること、branch policy で許可していないブランチからの起動が止まることを見る |
+| environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
+| `auth: token` でも呼び出し側に `id-token: write` が要り、付けないと run の開始時に失敗する | 文書の「権限は上げられない」から導いた | #405 のテストの PR で、呼び出し側の権限から `id-token` を外した run を 1 回起こして結果を見る（その後戻す） |
+| `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
+| 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 の test.sh に local-registry で同じ確認を入れる |
+| macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
+| 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時） |
+| 同じコミット・同じツールチェーンなら新しい run の package ジョブでも同じダイジェストになる（§6.4） | 抽出元の運用（初回公開の手順でログの値を照合している）と §6.3 の mtime の確認 | #405 のテストで、同じ fixture を 2 回 checkout して比べる |
+| `rustup show` が `rust-toolchain.toml` のツールチェーンを導入する | 抽出元が `ubuntu-latest` で動いている。rustup の版による挙動の差は未調査 | #405 の fixture に `rust-toolchain.toml` を置き、ログで導入されたツールチェーンを見る |
+
+## 11. 後続の issue との対応
+
+| issue | 本書の該当箇所 |
+|---|---|
+| #399 入力の検証・承認 SHA・設定ガード | §3、§4.1、§4.2、`guard-inputs.sh`・`config-guard.sh`・`rustup-setup.sh`・`resolve.sh` |
+| #400 package と build | §4.4、§4.5、§4.3、§6.3 |
+| #401 verify | §4.6 |
+| #403 単一クレートの publish | §4.7、§6.2（1 件のとき）、§6.5、§7 |
+| #404 複数クレート | §6 |
+| #405 テスト | §5 の末尾、§10 の確かめ方 |
+| #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
+| #407 以降（Phase 2） | §9 |
+
+## 出典
+
+- Cargo CHANGELOG の Cargo 1.90「Stabilize multi-package publishing … Note that `cargo publish` is still non-atomic at this time.」（[CHANGELOG](https://doc.rust-lang.org/cargo/CHANGELOG.html)、[rust-lang/cargo#15636](https://github.com/rust-lang/cargo/pull/15636)）
+- Cargo CHANGELOG の Cargo 1.91「cargo-package: Always reuse the workspace's target-dir during the package verification.」（[rust-lang/cargo#15783](https://github.com/rust-lang/cargo/pull/15783)）
+- 公開済みのパッケージを飛ばす機能: [rust-lang/cargo#13397](https://github.com/rust-lang/cargo/issues/13397)（2026-12-06 時点で open）
+- [cargo publish](https://doc.rust-lang.org/cargo/commands/cargo-publish.html)・[cargo package](https://doc.rust-lang.org/cargo/commands/cargo-package.html) のコマンドの説明（複数パッケージの依存順・重ね合わせの記述は無い）
+- [Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)、[OIDC with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
+- crates.io の Trusted Publishing の実装: [`src/controllers/trustpub/tokens/exchange/mod.rs`](https://github.com/rust-lang/crates.io/blob/main/src/controllers/trustpub/tokens/exchange/mod.rs)
