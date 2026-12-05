@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +153,16 @@ test('fixed-home-dir: 決まったパスの無い provider・api-key との併�
 
 test('fixed-home-dir: claude でも variable があれば variable を使う', () => {
   reviews(decide({ PROVIDER: 'claude', FIXED_HOME_DIR: 'true', VAR_CLAUDE_HOME_DIR: '/srv/claude' }), 'home-dir', '/srv/claude');
+});
+
+test('effort: claude も既定は low（default でモデル既定に戻す・明示した値は保つ）', () => {
+  const r = decide({ PROVIDER: 'claude', VAR_CLAUDE_HOME_DIR: '/srv/claude' });
+  reviews(r, 'home-dir', '/srv/claude');
+  assert.equal(r.outputs.effort, 'low');
+  assert.equal(decide({ PROVIDER: 'claude', VAR_CLAUDE_HOME_DIR: '/srv/claude', EFFORT: 'default' }).outputs.effort, '');
+  assert.equal(decide({ PROVIDER: 'claude', VAR_CLAUDE_HOME_DIR: '/srv/claude', EFFORT: 'high' }).outputs.effort, 'high');
+  assert.equal(decide({ VAR_CODEX_HOME_DIR: '/srv/codex' }).outputs.effort, 'low');
+  assert.equal(decide({ PROVIDER: 'gemini', VAR_GEMINI_HOME_DIR: '/srv/gemini' }).outputs.effort, '');
 });
 
 test('fixed-home-dir: 設定ミスは skip 対象のブランチでも失敗にする', () => {
@@ -428,7 +438,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy' } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -455,6 +465,9 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
+    if (usageSummary) writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
+    const eventsFile = join(root, 'codex-events.jsonl');
+    writeFileSync(eventsFile, codexEvents);
     if (installSeconds !== null) writeFileSync(join(runnerTemp, 'agy-install-seconds'), `${installSeconds}\n`);
     const record = join(root, 'agy-record.json');
     const outFile = join(root, 'agy-output.json');
@@ -468,7 +481,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
       '#!/bin/bash',
       `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))' '${record}' "$@"`,
       cliName === 'codex'
-        ? `prev=''; for a in "$@"; do if [ "$prev" = --output-last-message ]; then cat '${outFile}' > "$a"; fi; prev="$a"; done`
+        ? `prev=''; for a in "$@"; do if [ "$prev" = --output-last-message ]; then cat '${outFile}' > "$a"; fi; prev="$a"; done; cat '${eventsFile}'`
         : `cat '${outFile}'`,
       `exit ${agyExit}`,
     ].join('\n') + '\n', { mode: 0o755 });
@@ -502,7 +515,8 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     try { rec = JSON.parse(readFileSync(record, 'utf8')); } catch { /* 呼ばれていない */ }
     let out = null;
     try { out = JSON.parse(readFileSync(join(runnerTemp, 'ai-review.json'), 'utf8')); } catch { /* 無い */ }
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, rec, out, home, input };
+    const leftovers = existsSync(join(runnerTemp, 'ai-review-codex-events.jsonl'));
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr, rec, out, home, input, leftovers };
   } finally {
     spawnSync('chmod', ['-R', 'u+w', root]);
     rmSync(root, { recursive: true, force: true });
@@ -702,6 +716,12 @@ test('codex: 下限の表に無い model でも cli-version は 0.131.0 以上�
 test('run: codex に --ephemeral とテレメトリ・履歴を止める --config を渡す', () => {
   const r = runAntigravity({
     cliName: 'codex',
+    codexEvents: [
+      { type: 'thread.started', thread_id: 'thread-should-not-leak' },
+      { type: 'item.completed', item: { type: 'command_execution', command: 'cat SECRET-COMMAND', aggregated_output: 'OUTPUT-SHOULD-NOT-LEAK' } },
+      { type: 'item.completed', item: { type: 'agent_message', text: 'MESSAGE-SHOULD-NOT-LEAK' } },
+      { type: 'turn.completed', usage: { input_tokens: 29120, cached_input_tokens: 17408, output_tokens: 2310, reasoning_output_tokens: 1536 } },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
     agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
     setupHome: () => {},
     readOnlyHome: false,
@@ -718,6 +738,37 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
     assert.ok(configs.includes(c), c);
   }
   assert.ok(argv.includes('--output-last-message'));
+  assert.ok(argv.includes('--json'));
   assert.equal(env.CODEX_HOME, r.home);
   assert.equal(r.out.review_completed, true);
+  // トークンの内訳を数字だけ 1 行で出し、イベント列の本文は出さず、一時ファイルを消す
+  assert.match(r.stdout, /AI レビューのトークン: provider=codex input=29120 cached_input=17408 output=2310 reasoning=1536 turns=1 tool_calls=1/);
+  assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|SECRET-COMMAND/);
+  assert.equal(r.leftovers, false);
+});
+
+test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    agyOutput: '',
+    agyExit: 1,
+    usageSummary: false,
+    codexEvents: [
+      { type: 'item.completed', item: { type: 'agent_message', text: 'MESSAGE-SHOULD-NOT-LEAK' } },
+      { type: 'error', message: 'unexpected status 401 Unauthorized org-AbCdEf1234567890 someone@example.com' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /codex error: unexpected status 401 Unauthorized \[REDACTED_ID\] \[REDACTED_EMAIL\]/);
+  assert.match(r.stdout, /AI レビューの実行に失敗しました/);
+  assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|AbCdEf1234567890|someone@example\.com/);
+  assert.equal(r.leftovers, false);
+});
+
+test('run: antigravity の usage を数字だけ 1 行で出す', () => {
+  const r = runAntigravity({ agyOutput: trialResult({ usage: { input_tokens: 1200, output_tokens: 300, detail: { thinking_tokens: 90, label: 'x' } } }) });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /AI レビューのトークン: provider=antigravity input_tokens=1200 output_tokens=300 detail_thinking_tokens=90 turns=1/);
+  assert.doesNotMatch(r.stdout + r.stderr, /conv-should-not-leak|RESPONSE-BODY/);
 });

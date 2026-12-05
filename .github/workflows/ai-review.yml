@@ -123,7 +123,7 @@ on:
         default: ""
       reasoning-effort:
         description: >-
-          推論量。codex: low〜ultra（既定 low）/ claude: low〜max（既定はモデル既定）/
+          推論量。codex: low〜ultra（既定 low）/ claude: low〜max（既定 low）/
           API provider: minimal〜max を reasoning_effort として送信。gemini・antigravity は非対応
           （antigravity は model の slug の末尾で選ぶ）。
           "default" を渡すと指定を省略してモデル既定に従う
@@ -436,11 +436,12 @@ jobs:
           fi
 
           effort="${EFFORT}"
-          if [ -z "${effort}" ] && [ "${PROVIDER}" = codex ]; then
+          if [ -z "${effort}" ] && { [ "${PROVIDER}" = codex ] || [ "${PROVIDER}" = claude ]; }; then
             # codex は gpt-6-astra 時代に ChatGPT Pro の共有 quota が上限に達した経緯から
             # low を明示固定する（codex-review.yml と同じ既定。既定 model の gpt-6.1-sol は
             # サーバー既定も low だが、モデル差し替えでサーバー既定が変わっても消費が
-            # 増えないよう既定に依存しない）
+            # 増えないよう既定に依存しない）。claude も推論（出力トークン）を抑えるため low を
+            # 既定にする（ほかの provider と同じ水準。"default" でモデル既定に戻せる）
             effort=low
           fi
           if [ "${effort}" = default ]; then
@@ -743,7 +744,7 @@ jobs:
           bundle="$RUNNER_TEMP/ai-review-bundle"
           rm -rf "${bundle}"
           mkdir -p "${bundle}"
-          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs; do
+          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs; do
             src="._ai_review_defaults/ai-review/${f}"
             if [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::同梱ファイル ai-review/${f} が取得できていません（checkout 失敗・symlink を拒否）"
@@ -1210,6 +1211,10 @@ jobs:
           raw="$RUNNER_TEMP/ai-review-raw.txt"
           out="$RUNNER_TEMP/ai-review.json"
           log="$RUNNER_TEMP/ai-review-exec.log"
+          # codex の --json のイベント列（推論・ツールの出力の本文を含むため公開しない）。
+          # 途中で失敗・中断しても残さないよう、step の終わりに必ず消す
+          codex_events="$RUNNER_TEMP/ai-review-codex-events.jsonl"
+          trap 'rm -f "${codex_events}"' EXIT
           cli="$RUNNER_TEMP/ai-cli/bin/${AI_REVIEW_PROVIDER}"
           if [ "${AI_REVIEW_PROVIDER}" = antigravity ]; then cli="$RUNNER_TEMP/ai-cli/bin/agy"; fi
 
@@ -1499,6 +1504,9 @@ jobs:
                 #   情報ディレクトリが永続し、ジョブ・リポジトリをまたいで共有されるため。レビューは毎回
                 #   使い捨てで resume しない（結果は --output-last-message で受け取る）
                 # history.persistence="none": 入力の履歴（history.jsonl）も保存しない
+                # --json: 進捗を JSONL のイベントとして stdout へ出す。公開しない一時ファイルへ受け、
+                #   トークンの内訳（turn.completed の usage）とエラーのメッセージだけを usage-summary.mjs で
+                #   ログへ出す（推論・ツールの出力の本文はログに出さない）
                 # analytics.enabled=false / otel.metrics_exporter="none" / feedback.enabled=false:
                 #   CLI の利用統計・メトリクス（既定は statsig）の送信と /feedback の送信を止める
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
@@ -1512,9 +1520,10 @@ jobs:
                   --config feedback.enabled=false \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
+                  --json \
                   --output-schema "$RUNNER_TEMP/review-schema.json" \
                   --output-last-message "${raw}" \
-                  - < "${prompt_input}" >> "${log}" 2>&1
+                  - < "${prompt_input}" > "${codex_events}" 2>> "${log}"
                 ;;
               claude)
                 if [ -n "${AI_REVIEW_REASONING_EFFORT}" ]; then
@@ -1617,9 +1626,32 @@ jobs:
           attempt=1
           while :; do
             status=0
-            rm -f "${raw}" "${out}"
+            rm -f "${raw}" "${out}" "${codex_events}"
             : > "${log}"
+            if [ "${AI_REVIEW_PROVIDER}" = codex ]; then
+              # 本人だけが読める形で先に作る（codex は既存のファイルへ書く）
+              ( umask 077 && : > "${codex_events}" )
+            fi
             run_provider || status=$?
+            # トークンの内訳を数字だけ 1 行でログへ出す（出力の削減の効果を測るため。本文は出さない）。
+            # codex はイベント列のエラーのメッセージも出す（下の一時エラーの判定に使う）。
+            # API provider は api-review.mjs が同じ形の行を出す。失敗してもレビューの成否に影響させない
+            case "${AI_REVIEW_PROVIDER}" in
+              codex)
+                # 要約に失敗したときは、一時エラーの判定が効くよう error・turn.failed のメッセージだけを
+                # 同じマスク（ID・メールアドレス）を通して出す
+                if ! node "${bundle}/usage-summary.mjs" codex "${codex_events}" >> "${log}" 2>&1; then
+                  grep -E '"type":"(error|turn\.failed)"' "${codex_events}" 2>/dev/null \
+                    | grep -oE '"message":"[^"]*' \
+                    | sed -E -e 's/^"message":"/codex error: /' \
+                      -e 's/(org|req|user|proj|sess|resp|thread)[-_][A-Za-z0-9]{8,}/[REDACTED_ID]/g' \
+                      -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[REDACTED_EMAIL]/g' \
+                    | cut -c 1-520 >> "${log}" || true
+                fi
+                rm -f "${codex_events}"
+                ;;
+              claude|gemini|antigravity) node "${bundle}/usage-summary.mjs" "${AI_REVIEW_PROVIDER}" "${raw}" >> "${log}" 2>&1 || true ;;
+            esac
             # claude / gemini はエラー内容（HTTP ステータス等）を stdout の JSON に出すため、
             # 失敗時はリトライ判定・診断用にログへ合流させる（公開は print_log のマスク経由）
             if [ "${status}" -ne 0 ] && [ -s "${raw}" ]; then

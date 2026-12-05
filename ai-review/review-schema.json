@@ -7,7 +7,7 @@
   "properties": {
     "summary": {
       "type": "string",
-      "description": "PR 全体の総評（日本語、2〜4 文）。review_completed が false の場合はレビューを完遂できなかった理由（読めなかった入力・実行できなかった操作とエラー内容）を書く"
+      "description": "PR 全体の総評（日本語、1〜2 文。個々の指摘の内容は繰り返さない）。review_completed が false の場合はレビューを完遂できなかった理由（読めなかった入力・実行できなかった操作とエラー内容）を書く"
     },
     "review_completed": {
       "type": "boolean",
@@ -52,7 +52,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "問題の内容・根拠（違反した規約名）・推奨する修正方針（日本語）"
+            "description": "問題の内容・根拠（違反した規約名）・推奨する修正方針（日本語。簡潔に、目安 2〜4 文。コードの引用は問題の行だけ）"
           }
         }
       }
