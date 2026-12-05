@@ -1,0 +1,250 @@
+name: AI PR review multi (reusable)
+
+# 1 つの PR を複数の provider で同時にレビューし、結果を 1 つの判定（ai-review-gate）にまとめる
+# reusable workflow。中で provider ごとに ai-review.yml を呼ぶ。利用側の repo は wrapper に
+# 本 workflow を 1 つ書くだけにし、provider の追加を本リポジトリの変更だけで済ませる
+# （Fandhe-AI/actions#362）:
+#
+#   jobs:
+#     ai-review:
+#       uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest
+#       permissions:
+#         contents: read
+#         pull-requests: write
+#
+# 呼ぶ provider と有効化:
+# - 初版は codex と gemini。どちらも ai-review.yml の `fixed-home-dir: true` で、ランナーのコンテナ内の
+#   決まったパス（/opt/codex・/opt/gemini）から資格情報を読む。GitHub 側の Actions variable・secret で
+#   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
+# - provider を足す・外すのは本ファイルの変更で行う。足すときは、その provider のランナー（ラベルは
+#   provider 名）を先に用意してからマージする（マージで latest が動いた時点で、本 workflow を使う
+#   全 repo のジョブがそのランナーへ並ぶ。ランナーが 1 台も無いとジョブは割り当て待ちのまま進まない）
+#
+# 入れ子の呼び出し:
+# - ai-review.yml は `Fandhe-AI/actions/.github/workflows/ai-review.yml@latest` で呼ぶ。`./` の相対参照は
+#   最上位の呼び出し元の repo を指すので使わない
+# - 呼び出しは利用側 → 本 workflow → ai-review.yml の 3 段（上限は 10 段）。GITHUB_TOKEN の権限は
+#   段を下るごとに維持か縮小しかできないので、利用側のジョブは contents: read と pull-requests: write を
+#   渡す（post_feedback が PR レビューを投稿するため）。secret は使わない
+# - 詳細と、ランナーグループのワークフロー制限との照合は ai-review/README.md「ai-review-multi.yml」
+#
+# 集約の判定（ai-review-gate。利用側の必須チェックはこの 1 本にできる）:
+# - 呼ぶ provider はすべて必須。各 provider のジョブ結果が success で、かつレビューを実行した
+#   （outputs.reviewed == true）ときだけ、その provider を合格とする
+# - 例外は 2 つだけ: fork の PR（ai-review.yml が全ジョブを実行しない）と、skip-branch-prefixes に
+#   一致した PR（全 provider の skip-reason が branch-prefix で、かつ本ジョブ自身の接頭辞の判定も一致
+#   した場合に限る）。それ以外の skip（not-configured 等）・失敗・取り消し・判定不能は失敗にする
+# - fork の判定と接頭辞の判定は、本ジョブがイベントの値から自分で行う（呼ばれた側の output だけを
+#   信じない）
+
+on:
+  workflow_call:
+    inputs:
+      skip-branch-prefixes:
+        description: >-
+          レビューを skip する head branch 名の接頭辞（カンマ区切り）。全 provider に同じ値を渡す。
+          判定は接頭辞のリテラル前方一致のみで、push できる主体はブランチ名で gate を回避できる
+          （受容済み残留リスク。ai-review/README.md 参照）。既定は空（全 PR をレビュー）
+        type: string
+        required: false
+        default: ""
+      collaborators-only:
+        description: >-
+          イベント発生者が write 以上（または allowed-bot-actors に一致）のときだけレビューする。
+          満たさない・判定不能なら各 provider の preflight と ai-review-gate が失敗する。全 provider に渡す
+        type: boolean
+        required: false
+        default: true
+      allowed-bot-actors:
+        description: >-
+          collaborators-only 有効時に権限によらず許可する bot の login（カンマ区切り、完全一致、
+          "<name>[bot]" 形式）。全 provider に渡す
+        type: string
+        required: false
+        default: "dependabot[bot]"
+      post-feedback-runner:
+        description: >-
+          資格情報に触れないジョブ（各 provider の preflight / post_feedback と ai-review-gate）の runner。
+          単一ラベルまたは JSON 配列。既定は private なら gha-pool・public なら ubuntu-latest
+        type: string
+        required: false
+        default: ""
+      block-priorities:
+        description: >-
+          ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合。全 provider に渡す
+        type: string
+        required: false
+        default: "P0,P1"
+      prompt-path:
+        description: 呼び出し側リポジトリのレビュー prompt パス（base に無ければ同梱既定版）。全 provider に渡す
+        type: string
+        required: false
+        default: .github/ai-review/prompts/review.md
+      schema-path:
+        description: 呼び出し側リポジトリの出力 schema パス（base に無ければ同梱既定版）。全 provider に渡す
+        type: string
+        required: false
+        default: .github/ai-review/review-schema.json
+      diff-context-lines:
+        description: レビュー入力の差分の文脈行数（git diff --unified）。全 provider に渡す
+        type: number
+        required: false
+        default: 10
+      timeout-minutes:
+        description: 各 provider の review ジョブの timeout（分）
+        type: number
+        required: false
+        default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  # ジョブ ID が check 名の 2 段目になる（例: <利用側のジョブ ID> / codex / review）
+  codex:
+    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      provider: codex
+      fixed-home-dir: true
+      post-feedback-runner: ${{ inputs.post-feedback-runner }}
+      skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
+      collaborators-only: ${{ inputs.collaborators-only }}
+      allowed-bot-actors: ${{ inputs.allowed-bot-actors }}
+      block-priorities: ${{ inputs.block-priorities }}
+      prompt-path: ${{ inputs.prompt-path }}
+      schema-path: ${{ inputs.schema-path }}
+      diff-context-lines: ${{ inputs.diff-context-lines }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+
+  gemini:
+    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      provider: gemini
+      fixed-home-dir: true
+      post-feedback-runner: ${{ inputs.post-feedback-runner }}
+      skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
+      collaborators-only: ${{ inputs.collaborators-only }}
+      allowed-bot-actors: ${{ inputs.allowed-bot-actors }}
+      block-priorities: ${{ inputs.block-priorities }}
+      prompt-path: ${{ inputs.prompt-path }}
+      schema-path: ${{ inputs.schema-path }}
+      diff-context-lines: ${{ inputs.diff-context-lines }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+
+  # 集約の判定（fail-closed）。always() で、provider のジョブが失敗・取り消しでも必ず走らせる
+  # （走らずに skipped になると、skipped は必須チェックを満たしてしまう）。
+  # needs と env の列挙は上の provider のジョブと揃えること（PROVIDERS も同じ）
+  ai-review-gate:
+    name: ai-review-gate
+    if: always()
+    needs: [codex, gemini]
+    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Aggregate provider results
+        shell: bash
+        env:
+          PROVIDERS: "codex gemini"
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          SKIP_PREFIXES: ${{ inputs.skip-branch-prefixes }}
+          R_CODEX: ${{ needs.codex.result }}
+          D_CODEX: ${{ needs.codex.outputs.reviewed }}
+          S_CODEX: ${{ needs.codex.outputs.skip-reason }}
+          B_CODEX: ${{ needs.codex.outputs.blocking-count }}
+          R_GEMINI: ${{ needs.gemini.result }}
+          D_GEMINI: ${{ needs.gemini.outputs.reviewed }}
+          S_GEMINI: ${{ needs.gemini.outputs.skip-reason }}
+          B_GEMINI: ${{ needs.gemini.outputs.blocking-count }}
+        run: |
+          set -euo pipefail
+          # 値は workflow command 行へ展開しない（::error:: には固定文と数だけを出す）
+          {
+            echo "## AI レビュー集約"
+            echo
+            echo "| provider | ジョブ結果 | レビュー実行 | skip 理由 | ブロック対象の指摘 |"
+            echo "|---|---|---|---|---|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          read -r -a providers <<<"${PROVIDERS}"
+          for p in "${providers[@]}"; do
+            u="${p^^}"; u="${u//-/_}"
+            r_var="R_${u}"; d_var="D_${u}"; s_var="S_${u}"; b_var="B_${u}"
+            printf '| %s | %s | %s | %s | %s |\n' "${p}" "${!r_var:--}" "${!d_var:-false}" "${!s_var:--}" "${!b_var:--}" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+          if [ "${EVENT_NAME}" != pull_request ]; then
+            echo "::error::ai-review-multi は pull_request イベントでだけ判定できます（fail-closed）"
+            exit 1
+          fi
+          if [ -z "${HEAD_REPO}" ]; then
+            echo "::error::PR の head の repo を特定できません（fail-closed）"
+            exit 1
+          fi
+          # fork の PR: ai-review.yml は資格情報を扱うジョブを一切実行しない（仕様）。何も実行されて
+          # いないことも確かめてから通す
+          if [ "${HEAD_REPO}" != "${REPOSITORY}" ]; then
+            for p in "${providers[@]}"; do
+              u="${p^^}"; u="${u//-/_}"
+              d_var="D_${u}"
+              if [ "${!d_var:-}" = true ]; then
+                echo "::error::fork の PR なのにレビューが実行されています（判定不能のため fail-closed）"
+                exit 1
+              fi
+            done
+            echo "fork の PR のため AI レビューの対象外（集約 gate 通過）"
+            exit 0
+          fi
+
+          # 接頭辞の判定を本ジョブでも行う（ai-review.yml の preflight と同じ規則: trim・リテラルの前方一致）
+          prefix_match=false
+          while IFS= read -r q; do
+            q="${q#"${q%%[![:space:]]*}"}"
+            q="${q%"${q##*[![:space:]]}"}"
+            if [ -n "${q}" ] && [ -n "${HEAD_REF}" ]; then
+              case "${HEAD_REF}" in
+                "${q}"*) prefix_match=true ;;
+              esac
+            fi
+          done < <(printf '%s\n' "${SKIP_PREFIXES}" | tr ',' '\n')
+
+          failed=0
+          prefix_skipped=0
+          for p in "${providers[@]}"; do
+            u="${p^^}"; u="${u//-/_}"
+            r_var="R_${u}"; d_var="D_${u}"; s_var="S_${u}"
+            result="${!r_var:-}"
+            reviewed="${!d_var:-}"
+            reason="${!s_var:-}"
+            if [ "${result}" != success ]; then
+              echo "::error::${p}: ジョブ結果が success ではありません（ブロック対象の指摘・レビュー未完了・実行エラー・取り消し・非 collaborator による起動。各ジョブと PR レビューを参照）"
+              failed=$((failed + 1))
+            elif [ "${reviewed}" = true ]; then
+              :
+            elif [ "${reason}" = branch-prefix ]; then
+              prefix_skipped=$((prefix_skipped + 1))
+            else
+              echo "::error::${p}: レビューが実行されていません（skip は fork の PR と skip-branch-prefixes の一致のときだけ認める）"
+              failed=$((failed + 1))
+            fi
+          done
+          if [ "${failed}" -gt 0 ]; then
+            exit 1
+          fi
+          if [ "${prefix_skipped}" -gt 0 ]; then
+            if [ "${prefix_skipped}" -ne "${#providers[@]}" ] || [ "${prefix_match}" != true ]; then
+              echo "::error::skip-branch-prefixes による skip の判定が provider 間または本ジョブと一致しません（fail-closed）"
+              exit 1
+            fi
+            echo "全 provider が skip-branch-prefixes に一致したためレビュー対象外（集約 gate 通過。受容済み残留リスク: ai-review/README.md）"
+            exit 0
+          fi
+          echo "集約 gate 通過（全 ${#providers[@]} provider がレビューを実行し、失敗 0 件）"

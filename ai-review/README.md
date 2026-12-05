@@ -301,6 +301,110 @@ required にする運用のどちらかを選ぶ。
 - 推奨構成例: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で見落としの型を分散し、
   local LLM で従量課金を抑える）
 
+## ai-review-multi.yml（複数の provider を 1 回の呼び出しで）
+
+[`.github/workflows/ai-review-multi.yml`](../.github/workflows/ai-review-multi.yml) は、中で provider
+ごとに `ai-review.yml` を呼び、集約の判定ジョブ `ai-review-gate` を持つ reusable workflow。利用側の
+wrapper は本 workflow を 1 つ呼ぶだけでよく、provider の追加・削除は本リポジトリの変更だけで済む
+（利用側の必須チェックも `<ジョブ ID> / ai-review-gate` の 1 本にできる）。
+
+```yaml
+jobs:
+  ai-review:
+    uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest
+    # 中の ai-review.yml の post_feedback が PR レビューを投稿するため pull-requests: write を渡す
+    # （入れ子の呼び出しでは権限を広げられない。下記）
+    permissions:
+      contents: read
+      pull-requests: write
+```
+
+concurrency は従来どおり利用側の wrapper で設定する（reusable workflow のトップレベルでは効かない）。
+
+### 呼ぶ provider と有効化
+
+| provider | 資格情報 | review の runner |
+|---|---|---|
+| `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
+| `gemini` | `fixed-home-dir: true`（変数 `GEMINI_HOME_DIR` があれば変数、無ければ `/opt/gemini`） | `gemini`（用途ラベル） |
+
+- GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
+  ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
+- provider を足すときは、その provider のランナー（ラベルは provider 名）を先に用意してから、足す変更を
+  マージする。マージで `latest` が動いた時点で、本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。
+  ランナーが 1 台も無いと `review` は割り当て待ちのまま進まず（GitHub の上限の 24 時間を超えると失敗・
+  取り消し）、`ai-review-gate` もその間は結果が出ない
+- 各 provider のジョブ ID（`codex` / `gemini`）が check 名の 2 段目になる（例
+  `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
+
+### 集約の判定（`ai-review-gate`）
+
+fail-closed。呼ぶ provider はすべて必須で、次のときだけ成功する。
+
+- 全 provider のジョブ結果が `success` で、かつレビューを実行した（`reviewed == true`）
+- 例外 1: fork の PR（`ai-review.yml` は fork の PR で全ジョブを実行しない）。判定は gate 自身が
+  `github.event.pull_request.head.repo.full_name` で行い、レビューが 1 つでも実行されていれば失敗にする
+- 例外 2: `skip-branch-prefixes` に一致した PR。全 provider の `skip-reason` が `branch-prefix` で、かつ
+  gate 自身の接頭辞の判定（`preflight` と同じ trim・リテラルの前方一致）も一致したときだけ通す
+  （受容済み残留リスクは「`skip-branch-prefixes` の受容済み残留リスク」節）
+
+それ以外（`not-configured` などの skip・失敗・取り消し・output の欠落・`pull_request` 以外のイベント）は
+失敗にする。gate は `if: always()` で、provider のジョブが失敗・取り消しでも必ず走る（走らずに skipped に
+なると、skipped は必須チェックを満たしてしまうため）。
+
+### ai-review-multi.yml の Inputs
+
+全 provider に同じ値を渡す。provider ごとの `model`・`reasoning-effort`・`cli-version`・`runner` は本
+workflow が決め、利用側からは変えない。
+
+| 名前 | 必須 | デフォルト | 説明 |
+|---|---|---|---|
+| `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り）。`ai-review.yml` の同名 input と同じ（受容済み残留リスク） |
+| `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
+| `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
+| `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合） |
+| `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
+| `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
+| `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
+| `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
+
+secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
+
+### 入れ子の呼び出しの制約（GitHub のドキュメントで確認。2026-12-05）
+
+呼び出しは「利用側の wrapper → `ai-review-multi.yml` → `ai-review.yml`」の 3 段になる。
+
+| 項目 | ドキュメントの記載 | 本 workflow での扱い |
+|---|---|---|
+| 段数・数 | 最上位の呼び出し元を含めて 10 段まで。1 つの workflow ファイルから入れ子の木全体で 50 種まで。ループは不可（[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#nesting-reusable-workflows)・[Limitations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#limitations-of-reusable-workflows)） | 3 段・2 種で収まる（`validate manifests` も段数・循環を検査する） |
+| アクセス | 入れ子の workflow のどれかが最初の呼び出し元から見えなければ失敗する | 本リポジトリは public |
+| permissions | `GITHUB_TOKEN` の権限は段を下るごとに同じか狭くしかできない。呼び出す側のジョブで `permissions` を省くと、呼ばれた側は既定の権限になる | 利用側のジョブで `contents: read` と `pull-requests: write` を渡す。本 workflow は provider のジョブに同じ権限を明示し、gate は `{}` |
+| secrets | 直接呼んだ workflow にだけ渡る。入れ子の先へは各段で渡し直す必要がある（[Passing secrets to nested workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#passing-secrets-to-nested-workflows)） | secret は使わず、渡さない |
+| outputs | `on.workflow_call.outputs` の値は呼ばれた側のジョブ出力に結びつけ、呼び出し側の後続ジョブは `needs.<job>.outputs.*` で読む | gate が `needs.<provider>.outputs.reviewed` / `skip-reason` / `blocking-count` を読む |
+| 参照 | `./.github/workflows/...` は「呼び出し元と同じ commit」の workflow を指す（[`jobs.<job_id>.uses`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iduses)）。別リポジトリから呼ばれた中間の workflow での解決先は明記されていない | `Fandhe-AI/actions/.github/workflows/ai-review.yml@latest` と完全な形で書く（`./` は使わない） |
+| 割り当て待ち | 一致する runner が無いジョブはキューで待ち、24 時間を超えると失敗（取り消し）する（[Self-hosted runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)） | provider のランナーを先に用意する（上記） |
+
+### ランナーグループのワークフロー制限との照合
+
+ランナーグループの「Selected workflows」（ワークフロー制限）について、ドキュメント
+（[Managing access to self-hosted runners](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access#changing-which-workflows-can-access-a-runner-group)）の記載は次のとおり。
+
+- 「Only jobs directly defined within the selected workflows will have access to the runner group.」:
+  照合されるのはジョブを**直接定義している** workflow。`review` ジョブは `ai-review.yml` に定義されて
+  いるので、入れ子でも照合の対象は `ai-review.yml` の行になる。`ai-review-multi.yml` の行は要らない
+- 本 workflow の `ai-review-gate` は `ai-review-multi.yml` に定義されるので、`ai-review.yml` だけを許可した
+  グループでは動かない。gate と各 provider の `preflight` / `post_feedback` は `post-feedback-runner`
+  （既定 `gha-pool` / `ubuntu-latest`）で動き、資格情報を持つランナーのグループを使わない
+- 再利用 workflow はブランチ・タグ・完全な SHA で固定でき、曖昧な ref は完全な形（`refs/heads/main` など）で
+  書くのがよいとされる。例は `@refs/tags/v2` と `@v2` の両方の書き方が載っている
+
+**ドキュメントに書かれていないこと**: 入れ子（2 段目）で呼ばれたジョブの照合に使う ref が、直前の
+呼び出し元（`ai-review-multi.yml`）が書いた `@latest` なのか、そのとき `refs/tags/latest` として照合される
+のか。上の「直接定義している workflow」の記載からは、`ai-review.yml@refs/tags/latest` の行で許可される
+と推測するが、未確認である。実機での確認は、multi を使う最初の repo への切り替え（Fandhe-AI/actions#366）で
+行う。許可されなかった場合、`review` ジョブは割り当て先が無く待ち続ける（上記の割り当て待ち）。
+
 ## Inputs
 
 | 名前 | 必須 | デフォルト | 説明 |
