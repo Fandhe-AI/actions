@@ -4,7 +4,7 @@
 
 本リポジトリで作業するすべての AI エージェント・人間レビュアーが共通で用いるレビュー観点集。
 AI による PR 自動レビュー（`.github/workflows/ai-review-self.yml`。本リポジトリ自身の
-ai-review reusable workflow を呼び出す self wrapper）は、PR の base コミットの本ファイルを
+ai-review-multi reusable workflow を呼び出す self wrapper）は、PR の base コミットの本ファイルを
 レビュー基準として読む。運用ガイドの正は `CLAUDE.md`、実装規約の詳細は `.claude/rules/`
 （`coding-actions.md` / `security.md`）と `docs/`（`runner-policy.md`）・
 `ai-review/docs/`（`runner-exception.md`）を参照し、本書は重複させずレビュー判定基準に絞る。
@@ -152,8 +152,9 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   動く構成への変更は従来どおり P0。
   同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
   に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。同節の
-  「受容の範囲外」に当たる変更は従来どおり P0/P1。fork の PR では ai-review が skipped になり
-  必須の `codex / review` を満たすので、`codex / review` を fork の PR を止める根拠にしない
+  「受容の範囲外」に当たる変更は従来どおり P0/P1。fork の PR では各 provider のジョブが実行されず、
+  必須の `ai-review / ai-review-gate` は fork の PR として通過するので、`ai-review / ai-review-gate` を
+  fork の PR を止める根拠にしない
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意
