@@ -118,7 +118,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `build-runners` | string | - | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列。matrix として全 runner で検証ビルドする（例: `["ubuntu-latest","macos-latest"]`） |
 | `build-timeout-minutes` | number | - | `30` | build ジョブの上限（分） |
 | `verify-timeout-minutes` | number | - | `30` | verify ジョブの上限（分） |
-| `publish-timeout-minutes` | number | - | `50` | publish ジョブの上限（分）。50 以上 360 以下（§6.5） |
+| `publish-timeout-minutes` | number | - | `55` | publish ジョブの上限（分）。55 以上 360 以下（§6.5） |
 | `rate-limit-retries` | number | - | `12` | crates.io が 429 を返したときに 1 クレートあたり再試行する回数の上限。0 以上 20 以下 |
 | `rate-limit-wait-seconds` | number | - | `300` | 429 の後の待ち時間（秒）。30 以上 900 以下 |
 
@@ -170,11 +170,11 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 
 各ジョブは次の順で始める。
 
-1. **tools の取得**: `job.workflow_repository` と `job.workflow_sha` を形式検証（`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`・`^[0-9a-f]{40}$`）し、`${RUNNER_TEMP}/crates-release` を作り直してから、`git init` → `git fetch --depth=1 <server>/<repo>.git <sha>`（匿名、`core.hooksPath=/dev/null`・`transfer.fsckObjects=true`、`GIT_CONFIG_GLOBAL=/dev/null`）→ `checkout --detach` → `rev-parse HEAD` が SHA と一致することを確かめる。secret-scan の「Fetch the detector」と同じ形で、入力を使わない固定の `run:` にする。ログに `tools: <repo>@<sha>` を 1 行出す。
+1. **tools の取得**: `job.workflow_repository` と `job.workflow_sha` を形式検証（`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`・`^[0-9a-f]{40}$`）し、`${RUNNER_TEMP}/crates-release` を作り直してから、`git init` → `git fetch --depth=1 <server>/<repo>.git <sha>`（匿名、`core.hooksPath=/dev/null`・`transfer.fsckObjects=true`、`GIT_CONFIG_GLOBAL=/dev/null`）→ `checkout --detach FETCH_HEAD` → `rev-parse HEAD` が SHA と一致することを確かめる。secret-scan の「Fetch the detector」と同じ形で、入力を使わない固定の `run:` にする。ログに `tools: <repo>@<sha>` を 1 行出す。
 2. **入力と承認 SHA の検証**: `guard-inputs.sh`（§3.4）。checkout より前に走る。
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
-5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。対象が 2 件以上なら cargo が 1.90 以上であることを確かめる（§6）。
+5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。対象が 2 件以上なら cargo が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。
 6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
 公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。
@@ -185,7 +185,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 
 - `workspace-dir` から checkout のルートまでの各ディレクトリについて、`.cargo` がシンボリックリンクでないこと、レガシーの `.cargo/config`・`rust-toolchain` が無いことを確かめる（cargo と rustup は実行ディレクトリから親へ設定を探すため）。
 - `.cargo/config.toml` と `rust-toolchain.toml` は、上のディレクトリのどこかにあれば通常ファイルであること（シンボリックリンクは失敗）。入力が `absent` なら、どこにも無いこと。64 桁の値なら、ちょうど 1 か所にあり、その sha256 が一致すること。`""` なら内容は照合しない。
-- `workspace-dir` の配下（`target/`・`.git/` を除く）に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する（抽出元の `crates/` 配下の検査の一般化）。
+- `workspace-dir` より下のディレクトリ（`workspace-dir` 自身と、`target/`・`.git/` を除く）に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する（抽出元の `crates/` 配下の検査の一般化）。`workspace-dir` 自身とその親から checkout のルートまでにあるものは、上の 2 項目の検査と sha256 の照合の対象で、この検査では拒否しない（`workspace-dir: .` のときのルートの `.cargo/config.toml` と `rust-toolchain.toml` は pin できる）。
 - cargo も rustup も呼ばない。
 
 照合しない場合、`.cargo/config.toml` の `build.rustc-wrapper` などや `rust-toolchain.toml` の `path` で、呼び出し側の設定が package・publish ジョブでもコードを動かせる。呼び出し側の設定は公開するコードと同じく呼び出し側の承認 SHA の一部なので信頼の範囲は変わらないが、pin しておくと変更が release.yml の差分として見える。雛形では pin を推奨する。
@@ -197,7 +197,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | スクリプト | 実行するジョブ・位置 | 受け取る環境変数 |
 |---|---|---|
 | `build-setup-script` | build: ダイジェスト照合と展開の後、検証ビルドの直前。verify: `--list` の後、dry-run の直前 | `CRATES_RELEASE_PHASE`（`build` / `verify`）・`CRATES_RELEASE_PACKAGES`（空白区切りの検証済みの名前）・`RUNNER_OS` |
-| `build-check-script` | build: 検証ビルドの後（ジョブの最後） | 上に加えて `CRATES_RELEASE_TARGET_DIR`（検証ビルドの target） |
+| `build-check-script` | build: 検証ビルドの後（ジョブの最後） | 上に加えて `CRATES_RELEASE_TARGET_DIR`（検証ビルドの step の `CARGO_TARGET_DIR`。1 件の `cargo build` も 2 件以上の `cargo package` の検証も、成果物はこの下の `debug/` に出る。§6.3） |
 
 - package と publish では実行しない（両ジョブで実行してよいのは cargo の `metadata`・`pkgid`・`package --no-verify`・`publish --no-verify` と、curl・jq・coreutils だけ）。
 - `bash -- <path>` で、作業ディレクトリは checkout のルートにして呼ぶ。スクリプトは `GITHUB_ENV` に書いて後続のステップの環境変数（`LLVM_OBJDUMP` など）を足してよい。後続はビルドのステップだけなので、ガードや照合を欺く経路にはならない。
@@ -291,7 +291,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | 429（レート制限） | cargo が失敗して終わる | 待って有界に再試行できる（fandhe-browser の先例） |
 | 事後照合 | 全件の公開後にまとめて見るしかない | 1 件ごとに index の cksum を照合し、不一致なら次を公開しない |
 | OIDC の 30 分 | 長い待ちを挟めない | 残り時間を見て、間に合わない公開を始めない（§6.5） |
-| Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.90 以上） |
+| Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.91 以上。§4.1 の 5） |
 
 ### 6.2 決定
 
@@ -301,10 +301,10 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 2. verify ジョブは未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。
 3. publish ジョブは公開順に次を繰り返す。
    1. index を見て、公開済みで cksum が一致すれば飛ばす（不一致なら失敗。§6.4）。
-   2. 時間の予算（§6.5）を確かめ、足りなければ公開を始めずに止める。
-   3. `cargo package --no-verify --locked -p <name>` で、このクレートだけを作り直し、package ジョブの値と一致することを確かめる。一致しなければ、このクレートを公開せずに止める。依存先は前の周回で公開して index の cksum を照合済みなので、単独でも解決できる。
+   2. `timeout --kill-after=10s 300s cargo package --no-verify --locked -p <name>` で、このクレートだけを作り直し、package ジョブの値と一致することを確かめる。一致しない・時間切れなら、このクレートを公開せずに止める。依存先は前の周回で公開して index の cksum を照合済みなので、単独でも解決できる。
+   3. 時間の予算（§6.5）を確かめ、足りなければ公開を始めずに止める。作り直しの後、`cargo publish` の直前に確かめるので、作り直しにかかった時間も予算に入る。
    4. `timeout --kill-after=30s 600s cargo publish -p <name> --locked --no-verify`。出力を一時ファイルにも残す。
-   5. 出力に `status 429 Too Many Requests` か `failed to get a 200 OK response, got 429` があり、index に版が無ければ、`rate-limit-wait-seconds` 待って 3. から再試行する（`rate-limit-retries` 回まで、予算の確認を挟む）。
+   5. 出力に `status 429 Too Many Requests` か `failed to get a 200 OK response, got 429` があり、index に版が無ければ、`rate-limit-wait-seconds` 待って 2. から再試行する（`rate-limit-retries` 回まで。待つ前にも予算を確かめる）。
    6. index の当該版の `cksum` を 20 秒間隔で最大 15 回取得し、package ジョブの値と照合する。一致すれば次へ。現れない・不一致なら失敗して残りを公開しない（文言は §8）。
 
 1 件のときもこの手順で動き、抽出元の publish ジョブと同じ照合（認証の前の照合・公開・事後照合）になる。
@@ -324,10 +324,10 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 | `cargo package --no-verify --locked -p a -p b` | 成功。`-p` の順を入れ替えても各 .crate の sha256 は同じ。ファイルの mtime を変えても同じ |
 | `cargo package --no-verify --locked -p b`（`a` が未公開） | 失敗（`no matching package named a found`） |
 | `b` の .crate に入る `Cargo.lock` | `a` を `source = "registry+https://github.com/rust-lang/crates.io-index"`、`checksum` = `a` の .crate の sha256 で記録する |
-| `a` の .crate を置いた local-registry を crates.io の代わりにして `cargo package --no-verify --locked -p b` | 成功し、sha256 は 1 行目の `b` と一致した（§6.2 の 3.3 の根拠） |
+| `a` の .crate を置いた local-registry を crates.io の代わりにして `cargo package --no-verify --locked -p b` | 成功し、sha256 は 1 行目の `b` と一致した（§6.2 の 3.2 の根拠） |
 | `b` の .crate を workspace の外に展開して `cargo build --locked` | 失敗（`a` を registry に見つけられない）。`[patch]` で `a` を差し替えると `--locked` で失敗する |
 | `cargo publish --dry-run --locked -p b -p a` | 成功。`a`、`b` の順にパッケージ化・検証ビルドし、アップロードを中止する |
-| `cargo package --locked -p a -p b`（検証あり） | 成功。.crate の sha256 は `--no-verify` と同じ |
+| `cargo package --locked -p a -p b`（検証あり） | 成功。.crate の sha256 は `--no-verify` と同じ。検証ビルドの成果物は `CARGO_TARGET_DIR/debug/` に出る（Cargo 1.91 の「Always reuse the workspace's target-dir during the package verification」と一致） |
 
 このため、2 件以上の build ジョブは抽出元の「照合した .crate そのものを展開してビルドする」をそのまま使えない。build ジョブでは、全件のダイジェストを照合してから `cargo package --locked -p <対象…>`（検証あり）で cargo が作り直した .crate を検証ビルドする。保証は「照合した .crate と同じ入力から作り直したものをビルドした」までに弱まる（抽出元の verify の dry-run と同じ限界）。1 件のときは抽出元と同じ保証のまま。照合した .crate を crates.io の他の依存と合わせて解決する方法（local-registry に全依存を集めるなど）は、必要になったら別 issue で検討する。
 
@@ -340,11 +340,11 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 
 ### 6.5 時間の予算
 
-1 件の公開の最悪の所要時間を W = 600 + 30（`cargo publish` の上限と KILL までの猶予）+ 730（事後照合 15 × 30 + 14 × 20）= 1360 秒とする。
+1 件のアップロードと事後照合の最悪の所要時間を W = 600 + 30（`cargo publish` の上限と KILL までの猶予）+ 730（事後照合 15 × 30 + 14 × 20）= 1360 秒とする。その前の単独の作り直し（§6.2 の 3.2）は 300 + 10 秒で打ち切る。
 
-- **ジョブの上限**: 公開を始める前（§6.2 の 3.2）と 429 の待ちの前に、`現在 + W + 240 ≤ 開始時刻 + publish-timeout-minutes × 60` を確かめる。満たさなければ公開を始めずに止める（失敗。済み・未着手を Step Summary に出し、再開の手順を案内する）。
-- **公開より前のステップ**: checkout 3 分・Rust の準備 5 分・解決 2 分・照合 10 分・認証 2 分の上限で合計 1320 秒。1 件なら 1320 + 1360 + 240 = 2920 秒（48 分 40 秒）。抽出元の 45 分（照合 5 分・解決なし）より大きいので、`publish-timeout-minutes` の既定と下限を 50 分にする。複数件は呼び出し側が件数に応じて上げる（上限 360 分）。
-- **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、`現在 + 630 + 60 ≤ 期限` のときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、事後照合は使わない）。満たさなければ止め、「Re-run failed jobs で再開する」と案内する。
+- **ジョブの上限**: 作り直しの後、`cargo publish` の直前（§6.2 の 3.3）と 429 の待ちの前に、`現在 + W + 240 ≤ 開始時刻 + publish-timeout-minutes × 60` を確かめる（429 の待ちの前は `現在 + 待ち時間 + 310 + W + 240`）。作り直しの途中でジョブの上限に達しても、アップロードは始まっていないので公開は起きない。満たさなければ公開を始めずに止める（失敗。済み・未着手を Step Summary に出し、再開の手順を案内する）。
+- **公開より前のステップ**: checkout 3 分・Rust の準備 5 分・解決 2 分・照合 10 分・認証 2 分の上限で合計 1320 秒。1 件なら 1320 + 310（作り直し）+ 1360 + 240 = 3230 秒（53 分 50 秒）。抽出元の 45 分（照合 5 分・解決なし・作り直しなし）より大きいので、`publish-timeout-minutes` の既定と下限を 55 分にする。複数件は呼び出し側が件数に応じて上げる（上限 360 分）。
+- **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、作り直しの後、`cargo publish` の直前に `現在 + 630 + 60 ≤ 期限` を確かめ、満たすときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、作り直しと事後照合は使わない）。満たさなければ止め、「Re-run failed jobs で再開する」と案内する。
 - **429**: 待ちの前にも上の 2 つを確かめる。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）は初回公開で起き、初回公開はトークンで行う（Trusted Publishing は既存のクレートにしか登録できない）。OIDC で 429 に当たるのは既存クレートの新しい版の制限で、その値は未確認（§10）。
 
 ## 7. 信頼モデル
@@ -413,7 +413,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 入力の形式が違う・`expected_sha` が無い／一致しない | 全部 | 先頭で失敗。checkout もしない |
 | tools の取得に失敗 | 全部 | 失敗（fail-closed） |
 | 設定の検査に失敗 | 全部 | rustup・cargo を呼ばずに失敗 |
-| rustup が無い・cargo が 1.90 未満（2 件以上） | 全部 | 失敗。rustup は導入しない |
+| rustup が無い・cargo が 1.91 未満（2 件以上） | 全部 | 失敗。rustup は導入しない |
 | 対象が workspace に無い・公開できない・版が違う・依存が循環 | 全部 | 失敗 |
 | .crate が 1 件に定まらない | package / build / publish | 失敗 |
 | ダイジェストの不一致 | build / publish の照合 | 失敗。ツールチェーンや cargo の差の可能性を出す。publish では認証より前 |
@@ -422,7 +422,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
 | 予算が足りない（§6.5） | publish | 公開を始めずに失敗。済み・未着手を Step Summary に出し、再開を案内する |
-| 単独の作り直しのダイジェストが違う（§6.2 の 3.3） | publish | そのクレートを公開せずに失敗 |
+| 単独の作り直しのダイジェストが違う・時間切れ（§6.2 の 3.2） | publish | そのクレートを公開せずに失敗 |
 | 429 | publish | 待って再試行。上限か予算を超えたら失敗 |
 | `cargo publish` が失敗・時間切れ | publish | 事後照合へ進む。cksum が一致すれば「照合済みで公開済み。同じ版を再公開しない」として失敗、版が現れなければ「公開されたかは未確認。所有者が crates.io と index を確かめる」として失敗 |
 | 事後照合で cksum が一致しない | publish | 「取り消せない。所有者が yank を判断する」として失敗。残りは公開しない |
@@ -450,7 +450,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
 | `auth: token` でも呼び出し側に `id-token: write` が要り、付けないと run の開始時に失敗する | 文書の「権限は上げられない」から導いた | #405 のテストの PR で、呼び出し側の権限から `id-token` を外した run を 1 回起こして結果を見る（その後戻す） |
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
-| 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.3）。#405 の test.sh に local-registry で同じ確認を入れる |
+| 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 の test.sh に local-registry で同じ確認を入れる |
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
 | 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時） |
 | 同じコミット・同じツールチェーンなら新しい run の package ジョブでも同じダイジェストになる（§6.4） | 抽出元の運用（初回公開の手順でログの値を照合している）と §6.3 の mtime の確認 | #405 のテストで、同じ fixture を 2 回 checkout して比べる |
@@ -472,6 +472,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 ## 出典
 
 - Cargo CHANGELOG の Cargo 1.90「Stabilize multi-package publishing … Note that `cargo publish` is still non-atomic at this time.」（[CHANGELOG](https://doc.rust-lang.org/cargo/CHANGELOG.html)、[rust-lang/cargo#15636](https://github.com/rust-lang/cargo/pull/15636)）
+- Cargo CHANGELOG の Cargo 1.91「cargo-package: Always reuse the workspace's target-dir during the package verification.」（[rust-lang/cargo#15783](https://github.com/rust-lang/cargo/pull/15783)）
 - 公開済みのパッケージを飛ばす機能: [rust-lang/cargo#13397](https://github.com/rust-lang/cargo/issues/13397)（2026-12-06 時点で open）
 - [cargo publish](https://doc.rust-lang.org/cargo/commands/cargo-publish.html)・[cargo package](https://doc.rust-lang.org/cargo/commands/cargo-package.html) のコマンドの説明（複数パッケージの依存順・重ね合わせの記述は無い）
 - [Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)、[OIDC with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
