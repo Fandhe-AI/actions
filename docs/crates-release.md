@@ -116,8 +116,8 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `build-setup-script` | string | - | `""` | 検証ビルドの前提（apt パッケージ・環境変数・ディスクの確保など）を整える呼び出し側のスクリプト（checkout のルートからの相対パス）。build と verify のジョブだけで実行する（§4.3） |
 | `build-check-script` | string | - | `""` | build ジョブで検証ビルドの後に実行する呼び出し側のスクリプト（ビルドした実行ファイルの smoke など） |
 | `build-runners` | string | - | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列。matrix として全 runner で検証ビルドする（例: `["ubuntu-latest","macos-latest"]`） |
-| `build-timeout-minutes` | number | - | `30` | build ジョブの上限（分） |
-| `verify-timeout-minutes` | number | - | `30` | verify ジョブの上限（分） |
+| `build-timeout-minutes` | number | - | `30` | build ジョブの上限（分）。10 以上 360 以下 |
+| `verify-timeout-minutes` | number | - | `30` | verify ジョブの上限（分）。10 以上 360 以下 |
 | `publish-timeout-minutes` | number | - | `55` | publish ジョブの上限（分）。55 以上 360 以下（§6.5） |
 | `rate-limit-retries` | number | - | `12` | crates.io が 429 を返したときに 1 クレートあたり再試行する回数の上限。0 以上 20 以下 |
 | `rate-limit-wait-seconds` | number | - | `300` | 429 の後の待ち時間（秒）。30 以上 900 以下 |
@@ -174,10 +174,10 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 2. **入力と承認 SHA の検証**: `guard-inputs.sh`（§3.4）。checkout より前に走る。
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
-5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。対象が 2 件以上なら cargo が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。
+5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。
 6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
-公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。
+公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。
 
 ### 4.2 設定の検査（`config-guard.sh`）
 
@@ -268,8 +268,8 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み書き） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2） | `release-config-guard.sh` |
-| `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show`、cargo の版の確認 | `release-rustup-setup.sh` |
-| `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
+| `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
+| `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
 | `package-digest.sh` | `emit` / `extract` / `check` | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
 | `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
 | `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
@@ -291,7 +291,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | 429（レート制限） | cargo が失敗して終わる | 待って有界に再試行できる（fandhe-browser の先例） |
 | 事後照合 | 全件の公開後にまとめて見るしかない | 1 件ごとに index の cksum を照合し、不一致なら次を公開しない |
 | OIDC の 30 分 | 長い待ちを挟めない | 残り時間を見て、間に合わない公開を始めない（§6.5） |
-| Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.91 以上。§4.1 の 5） |
+| Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.91 以上。§4.1 の 6） |
 
 ### 6.2 決定
 
@@ -413,8 +413,8 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 入力の形式が違う・`expected_sha` が無い／一致しない | 全部 | 先頭で失敗。checkout もしない |
 | tools の取得に失敗 | 全部 | 失敗（fail-closed） |
 | 設定の検査に失敗 | 全部 | rustup・cargo を呼ばずに失敗 |
-| rustup が無い・cargo が 1.91 未満（2 件以上） | 全部 | 失敗。rustup は導入しない |
-| 対象が workspace に無い・公開できない・版が違う・依存が循環 | 全部 | 失敗 |
+| rustup が無い | 全部 | 失敗。rustup は導入しない |
+| 対象が workspace に無い・公開できない・版が違う・依存が循環・2 件以上で cargo が 1.91 未満 | 全部 | 失敗 |
 | .crate が 1 件に定まらない | package / build / publish | 失敗 |
 | ダイジェストの不一致 | build / publish の照合 | 失敗。ツールチェーンや cargo の差の可能性を出す。publish では認証より前 |
 | 1 件の対象が公開済み | verify | 失敗 |
