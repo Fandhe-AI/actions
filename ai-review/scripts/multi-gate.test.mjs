@@ -30,7 +30,7 @@ function runBlock(stepName) {
 }
 
 const gateScript = runBlock('Aggregate provider results');
-const PROVIDERS = ['codex', 'gemini'];
+const PROVIDERS = ['codex', 'antigravity'];
 
 // provider ごとの既定は「success でレビューを実行した」
 const BASE_ENV = {
@@ -60,7 +60,7 @@ function gate(overrides = {}) {
 }
 const passes = (r) => assert.equal(r.status, 0, r.out);
 const fails = (r) => assert.notEqual(r.status, 0, r.out);
-const prefixSkipped = { D_CODEX: 'false', S_CODEX: 'branch-prefix', D_GEMINI: 'false', S_GEMINI: 'branch-prefix' };
+const prefixSkipped = { D_CODEX: 'false', S_CODEX: 'branch-prefix', D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: 'branch-prefix' };
 
 test('workflow の needs・env・PROVIDERS が同じ provider の集合になっている', () => {
   const text = workflow.join('\n');
@@ -84,13 +84,13 @@ test('全 provider が success でレビューを実行したら通す', () => {
 
 test('どれか 1 つでも success 以外（失敗・取り消し・skipped・空）なら失敗', () => {
   for (const v of ['failure', 'cancelled', 'skipped', '']) {
-    fails(gate({ R_GEMINI: v }));
+    fails(gate({ R_ANTIGRAVITY: v }));
   }
 });
 
 test('レビューを実行していない provider があれば失敗（not-configured・理由なし・reviewed 欠落）', () => {
-  fails(gate({ D_GEMINI: 'false', S_GEMINI: 'not-configured' }));
-  fails(gate({ D_GEMINI: 'false', S_GEMINI: '' }));
+  fails(gate({ D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: 'not-configured' }));
+  fails(gate({ D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: '' }));
   fails(gate({ D_CODEX: '', S_CODEX: '' }));
 });
 
@@ -110,9 +110,9 @@ test('一部の provider だけが branch-prefix で skip したら失敗', () =
 });
 
 test('fork の PR は、何も実行されていなければ通す', () => {
-  const none = { R_CODEX: 'skipped', D_CODEX: 'false', R_GEMINI: 'skipped', D_GEMINI: 'false' };
+  const none = { R_CODEX: 'skipped', D_CODEX: 'false', R_ANTIGRAVITY: 'skipped', D_ANTIGRAVITY: 'false' };
   passes(gate({ ...none, HEAD_REPO: 'someone/repo' }));
-  fails(gate({ ...none, HEAD_REPO: 'someone/repo', D_GEMINI: 'true' }));
+  fails(gate({ ...none, HEAD_REPO: 'someone/repo', D_ANTIGRAVITY: 'true' }));
 });
 
 test('pull_request 以外のイベント・head の repo が不明なら失敗', () => {

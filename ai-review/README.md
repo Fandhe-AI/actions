@@ -359,10 +359,10 @@ claude・grok・local LLM を使う場合や、variable / secret で provider �
 
 使い方・集約の判定・Inputs・入れ子の制約は次節「ai-review-multi.yml」。要点:
 
-- 呼ぶ provider（現在は codex と gemini）はすべて必須。`ai-review-gate` は全 provider がレビューを実行して
+- 呼ぶ provider（現在は codex と antigravity。2026-12-06 に gemini から置き換え）はすべて必須。`ai-review-gate` は全 provider がレビューを実行して
   通ったときだけ成功し、skip を認めるのは fork の PR と `skip-branch-prefixes` の一致だけ（fail-closed）
 - 資格情報は各 provider のランナー（ラベルは provider 名）のコンテナ内の決まったパス
-  （codex: `/opt/codex` / gemini: `/opt/gemini`）から読む。ランナーの用意は
+  （codex: `/opt/codex` / antigravity: `/opt/antigravity`〔読み取り専用〕）から読む。ランナーの用意は
   [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)「決まったパス（multi 用）」
 
 **provider を multi に足す順番**（取り違えると、multi を使う全 repo の PR が止まる）:
@@ -425,7 +425,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
 | provider | 資格情報 | review の runner |
 |---|---|---|
 | `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
-| `gemini` | `fixed-home-dir: true`（変数 `GEMINI_HOME_DIR` があれば変数、無ければ `/opt/gemini`） | `gemini`（用途ラベル） |
+| `antigravity` | `fixed-home-dir: true`（変数は持たず、常に `/opt/antigravity`。読み取り専用で mount する） | `antigravity`（用途ラベル） |
 
 - GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
   ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
@@ -433,7 +433,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   マージする。マージで `latest` が動いた時点で、本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。
   ランナーが 1 台も無いと `review` は割り当て待ちのまま進まず（GitHub の上限の 24 時間を超えると失敗・
   取り消し）、`ai-review-gate` もその間は結果が出ない
-- 各 provider のジョブ ID（`codex` / `gemini`）が check 名の 2 段目になる（例
+- 各 provider のジョブ ID（`codex` / `antigravity`）が check 名の 2 段目になる（例
   `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
 
 ### 集約の判定（`ai-review-gate`）

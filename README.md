@@ -17,7 +17,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [project-sync](project-sync/) | Issue/PR の状態変更を GitHub Project (V2) の Status フィールドに自動同期する |
 | [submodule-update](submodule-update/) | git submodule を最新に追従させ、変更があれば PR を自動作成する |
 | [skills-update](skills-update/) | `npx skills` で導入したエージェントスキルを最新に更新し、変更があれば PR を自動作成する |
-| [ai-review](ai-review/) | 複数 AI provider（Codex / Claude / Gemini / Antigravity / Grok / OpenAI 互換 API）による PR 自動レビュー（reusable workflow。複数モデル同時レビュー対応〔`ai-review-multi.yml` を 1 つ呼ぶと codex・gemini のレビューと集約の判定が揃う〕、runner/認証を provider ごとに切替、P0/P1 検出時に CI 失敗） |
+| [ai-review](ai-review/) | 複数 AI provider（Codex / Claude / Gemini / Antigravity / Grok / OpenAI 互換 API）による PR 自動レビュー（reusable workflow。複数モデル同時レビュー対応〔`ai-review-multi.yml` を 1 つ呼ぶと codex・antigravity のレビューと集約の判定が揃う〕、runner/認証を provider ごとに切替、P0/P1 検出時に CI 失敗） |
 | [rust-base-ci](rust-base-ci/) | Rust のベースライン品質ゲート（`cargo fmt` / `clippy` / `test` / `deny`。reusable workflow。runner は inputs で指定、`Cargo.toml` 不在時は安全に skip。`skip-globs` / `affected-mode` で差分実行（既定は無効）） |
 | [pages-deploy](pages-deploy/) | GitHub Pages への deploy（reusable workflow。呼び出し側 build ジョブの dist を artifact で受け取り、Pages artifact 変換〜deploy まで担う） |
 | [update-external](update-external/) | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（reusable workflow。PAT 未設定時は fail-closed、runner・submodule 更新の要否・auto-merge は呼び出し元指定。古い日次更新 PR の自動 close はオプトイン。下流は wrapper 1 ファイルのみ持つ） |

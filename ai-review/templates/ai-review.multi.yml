@@ -2,7 +2,7 @@
 # 呼び出し側リポジトリの .github/workflows/ai-review.yml へコピーして使う。
 # 導入手順は Fandhe-AI/actions の ai-review/README.md「複数モデルでの同時レビュー」を参照。
 #
-# 呼ぶ provider（現在は codex と gemini）と集約の判定（ai-review-gate）は ai-review-multi.yml が持つ。
+# 呼ぶ provider（現在は codex と antigravity）と集約の判定（ai-review-gate）は ai-review-multi.yml が持つ。
 # provider の追加・削除は Fandhe-AI/actions 側の変更だけで済み、この wrapper は変えなくてよい。
 # 資格情報は各 provider のランナー内の決まったパスから読む（Actions variable / secret の設定は要らない）。
 #
