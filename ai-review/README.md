@@ -612,6 +612,21 @@ workflow 本体と同梱既定制御ファイルは常に同一コミットの�
 
    本リポジトリ自身の self wrapper も、この手順で `codex-review-self.yml` から
    `ai-review-self.yml` へ移行済み
+
+   **単一 provider から multi への切り替え**（`<job> / review` 等 → `<job> / ai-review-gate`。
+   本リポジトリでは Fandhe-AI/actions#366 で `codex / preflight`・`codex / review`・`codex / post_feedback`
+   → `ai-review / ai-review-gate`）も同じ順で行う。required status checks の置き換えは次のとおり:
+   - 新しい必須チェックは集約の判定 `<job> / ai-review-gate` の 1 本を、`integration_id` を GitHub Actions
+     （`15368`）に固定して登録する（Any source にしない。ほかのアプリや commit status で偽装されないため）。
+     gate は `always()` で必ず走り、各 provider の preflight・review・post_feedback のどれかが success で
+     なければ失敗する
+   - 置き換えは `required_status_checks` の配列全体を **1 回の保存（ruleset なら 1 回の PUT）** で差し替える。
+     旧名を外して新名を足すまでを分けると、その間は AI レビューの必須チェックが無い窓ができる。新名を
+     先に足して旧名を後で外すと、その間はどの PR もマージできない。配列には、AI レビュー以外の必須
+     チェック（本リポジトリでは `Cursor Bugbot`〔`1210556`〕・`validate manifests`〔`15368`〕）を
+     そのまま残す
+   - 中止する（切り替えの PR をマージしない）ときは、同じく 1 回の保存で旧名の check（`integration_id`
+     `15368`）を含む元の配列へ戻す。置き換えの前に元の配列を控えておく
 3. **旧 codex スレッドの引き継ぎ**: `codex` reviewer は旧 `<!-- codex-review-finding -->`
    マーカーも自分のものとして扱うため、移行後の初回レビューで旧スレッドを自動 resolve する
 
