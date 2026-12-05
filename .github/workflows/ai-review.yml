@@ -1375,14 +1375,27 @@ jobs:
             fi
             # 読み取り専用の mount を前提にする。CLI 自身は会話・ログ・状態を HOME の下へ保存しようとし、
             # 書き込めると資格情報と同じ永続の場所に PR の内容が残る（モデルの write_file の拒否では
-            # 防げない）。HOME と配下のどのディレクトリも書き込めないことを確かめ、書き込めれば中止する
-            # （入れ子の rw の mount も見つける）
+            # 防げない）。(1) HOME を含む mount が ro であること、(2) HOME と配下のディレクトリ・ファイルの
+            # どれも書き込めないこと（入れ子の rw の mount・既存ファイルの上書きも見つける）を確かめ、
+            # 満たさなければ中止する
+            if ! command -v findmnt >/dev/null 2>&1; then
+              echo "::error::findmnt が無いため、antigravity の home-dir が読み取り専用で mount されているかを確かめられません。レビューを中止します"
+              exit 1
+            fi
+            agy_mount_opts="$(findmnt -n -o OPTIONS --target "${auth_home}" 2>/dev/null || true)"
+            case ",${agy_mount_opts}," in
+              *,ro,*) ;;
+              *)
+                echo "::error::antigravity の home-dir が読み取り専用（ro）で mount されていません。会話・状態が資格情報と同じ場所に残るため、レビューを中止します（ai-review/docs/self-hosted-runner.md）"
+                exit 1
+                ;;
+            esac
             agy_writable=false
             while IFS= read -r -d '' d; do
               if [ -w "${d}" ]; then agy_writable=true; break; fi
-            done < <(find "${auth_home}/" -type d -print0 2>/dev/null)
+            done < <(find "${auth_home}/" \( -type d -o -type f \) -print0 2>/dev/null)
             if [ "${agy_writable}" = true ] || [ -w "${auth_home}" ]; then
-              echo "::error::antigravity の home-dir（または配下のディレクトリ）がジョブから書き込めます。会話・状態が資格情報と同じ場所に残るため、レビューを中止します（ランナーでは読み取り専用で mount してください。ai-review/docs/self-hosted-runner.md）"
+              echo "::error::antigravity の home-dir（または配下のディレクトリ・ファイル）がジョブから書き込めます。会話・状態が資格情報と同じ場所に残るため、レビューを中止します（ランナーでは読み取り専用で mount してください。ai-review/docs/self-hosted-runner.md）"
               exit 1
             fi
             # ホーム側の hooks・plugins・MCP は作業ツリーの削除では止まらないため、無いことを確かめる

@@ -279,8 +279,9 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   `GOOGLE_APPLICATION_CREDENTIALS`・`XDG_CONFIG_HOME` は `agy` に渡さない
 - **ログイン情報**: 決まったパス `/opt/antigravity` を `agy` の `HOME` にする（`agy` は置き場所を `HOME`
   でしか変えられない）。`/opt/antigravity/.gemini/antigravity-cli/antigravity-oauth-token` が無い・読めない
-  ときは skip せず失敗する（中身は読まない）。ランナーでは読み取り専用で mount する（`HOME` か配下の
-  どれかのディレクトリが書き込めると失敗する。CLI 自身が会話・状態を資格情報と同じ場所へ残すため）。ホーム側に `.gemini/config/hooks.json`・空でない `plugins/`・MCP サーバーを登録した
+  ときは skip せず失敗する（中身は読まない）。ランナーでは読み取り専用で mount する（`HOME` を含む mount の
+  options に `ro` が無い〔`findmnt` で確かめる。`findmnt` が無いときも〕、または `HOME` か配下のどれかの
+  ディレクトリ・ファイルが書き込めると失敗する。CLI 自身が会話・状態を資格情報と同じ場所へ残すため）。ホーム側に `.gemini/config/hooks.json`・空でない `plugins/`・MCP サーバーを登録した
   `mcp_config.json` があると失敗する
 - **導入**: 版付きの tarball（`storage.googleapis.com`）を取得し、workflow に固定した sha512 と照合して
   から展開する（既定 1.5.25。表に無い版は失敗。署名は配布されていない）。本体と置き場所の書き込み権限を

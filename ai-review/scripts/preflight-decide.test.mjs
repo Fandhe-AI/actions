@@ -428,7 +428,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, extraEnv = {} } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -459,14 +459,19 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     const record = join(root, 'agy-record.json');
     const outFile = join(root, 'agy-output.json');
     writeFileSync(outFile, agyOutput);
+    // findmnt の代役（HOME を含む mount の options を返す。null は findmnt が無い）
+    const stubBin = join(root, 'stub-bin');
+    mkdirSync(stubBin);
+    if (mountOptions !== null) writeFileSync(join(stubBin, 'findmnt'), `#!/bin/sh\necho '${mountOptions}'\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'agy'), [
       '#!/bin/bash',
       `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))' '${record}' "$@"`,
       `cat '${outFile}'`,
       `exit ${agyExit}`,
     ].join('\n') + '\n', { mode: 0o755 });
+    // findmnt を PATH から外す（null の場合）ため、PATH は代役の後に node・基本コマンドの場所だけを並べる
     const env = {
-      PATH: process.env.PATH,
+      PATH: `${stubBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       HOME: root,
       GEMINI_API_KEY: 'should-be-unset',
       GOOGLE_API_KEY: 'should-be-unset',
@@ -574,6 +579,22 @@ test('run: HOME・配下のディレクトリが書き込めれば agy を呼ば
   assert.notEqual(nested.status, 0);
   assert.match(nested.stdout, /書き込めます/);
   assert.equal(nested.rec, null);
+  // ディレクトリはすべて書き込めなくても、既存のファイルが書き込めれば失敗する
+  const file = runAntigravity({
+    agyOutput: trialResult(),
+    afterReadOnly: (home) => spawnSync('chmod', ['u+w', join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')]),
+  });
+  assert.notEqual(file.status, 0);
+  assert.match(file.stdout, /書き込めます/);
+  assert.equal(file.rec, null);
+});
+
+test('run: HOME を含む mount が ro でない・findmnt が無ければ agy を呼ばずに失敗する', () => {
+  for (const mountOptions of ['rw,relatime', 'rw,noatime,errors=remount-ro', '', null]) {
+    const r = runAntigravity({ agyOutput: trialResult(), mountOptions });
+    assert.notEqual(r.status, 0, String(mountOptions));
+    assert.equal(r.rec, null, String(mountOptions));
+  }
 });
 
 test('run: ログイン情報のファイルが無ければ agy を呼ばずに失敗する', () => {

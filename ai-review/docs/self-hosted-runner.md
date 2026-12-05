@@ -148,8 +148,9 @@ Antigravity CLI（`agy`）を個人のサブスク（Google AI Pro / Ultra）の
   しない。workflow は `antigravity-oauth-token` が無い・読めないと skip せず失敗する（中身は読まない）
 - **mount**: ランナーのコンテナの `/opt/antigravity` へ **読み取り専用（`:ro`）** で mount する（試験で、
   読み取り専用の `HOME` でもレビューが成功し、トークンの更新の失敗も見られなかった）。読み取り専用に
-  すると会話・ログ・状態が次のジョブへ残らない。`HOME` か配下のどれかのディレクトリが書き込めると workflow は
-  失敗する（入れ子の rw の mount も含む）。ログインし直すときは
+  すると会話・ログ・状態が次のジョブへ残らない。workflow は、`HOME` を含む mount の options に `ro` が無い
+  （`findmnt` で確かめる。ランナーのイメージに `util-linux` の `findmnt` が要る）か、`HOME` か配下のどれかの
+  ディレクトリ・ファイルが書き込めると失敗する（入れ子の rw の mount も含む）。ログインし直すときは
   ホスト側のディレクトリを書き込める使い捨てのコンテナで行う。1 つのログインを複数のコンテナで同時に
   使ったときの挙動は確かめていない（1 つのログインは 1 つのランナーで使う）
 - **ホーム側に置かないもの**: `.gemini/config/hooks.json`・`.gemini/config/plugins/` の中身・
