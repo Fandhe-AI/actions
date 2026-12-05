@@ -117,7 +117,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   ディレクトリ・`.env` の除去）、claude の `--restricted --safe-mode`、gemini の
   `--admin-policy`（読み取り系以外の全拒否）とそれを無効化するシステムポリシーの
   fail-closed 検証、home-dir・API 送信先を PR が書き換えられる input だけで決めない解決
-  （home-dir は Actions variable のみ、grok 送信先は固定、openai-compatible 送信先は
+  （home-dir は Actions variable、または `fixed-home-dir: true` のときに限り workflow に固定した
+  provider ごとの決まったパス〔input で選べるのは使うかどうかだけ〕、grok 送信先は固定、openai-compatible 送信先は
   許可リスト完全一致）、API モードの nonce 区切り（プロンプト
   インジェクション対策）、`normalize-output.mjs` による出力契約の検証
 - **受容済み残留リスク: レビュー skip のブランチ接頭辞判定**: codex-review の

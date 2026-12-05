@@ -14,9 +14,9 @@ provider は 2 方式に分かれる。
 
 | provider | 方式 | 実行 | 読み取り専用の担保 | schema 強制 | 既定 runner | 既定 model | 認証 |
 |---|---|---|---|---|---|---|---|
-| `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
+| `codex` | agentic | CLI 0.170.0 | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/codex`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
 | `claude` | agentic | CLI 2.1.280 | `claude -p --restricted --safe-mode --tools Read,Grep,Glob --permission-mode dontAsk` | `--json-schema` | `claude`（用途ラベル） | `claude-sonnet-5` | home-dir（`CLAUDE_CONFIG_DIR`、変数 `CLAUDE_HOME_DIR`）または API_KEY（Anthropic API キー → `ANTHROPIC_API_KEY`、`claude setup-token` の OAuth トークン `sk-ant-oat…` → `CLAUDE_CODE_OAUTH_TOKEN`） |
-| `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`）または API_KEY（`GEMINI_API_KEY`） |
+| `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/gemini`）または API_KEY（`GEMINI_API_KEY`） |
 | `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
 | `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意 |
 
@@ -124,7 +124,10 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - fork からの PR ではジョブを実行しない（`preflight` の `if`）
 - イベント発生者（`github.actor`）が write 以上でない場合（許可 bot を除く）は `preflight` を失敗させる
   （既定。`collaborators-only`、判定不能時も失敗。`skip-branch-prefixes` や資格情報の判定より前に行う）
-- 資格情報未設定の間は review ジョブを skip する（有効化スイッチ。設定が唯一の有効化操作）
+- 資格情報未設定の間は review ジョブを skip する（有効化スイッチ。`fixed-home-dir` を指定しない直接の
+  呼び出しでは、設定が唯一の有効化操作）。`fixed-home-dir: true`（`ai-review-multi.yml` からの呼び出し用）
+  では、変数が無くても provider ごとに workflow へ固定した決まったパスを使い、skip しない（後述「ランナー内の
+  決まったパス（`fixed-home-dir`）」）
 - passwordless sudo を持つ runner では agentic レビューを拒否する（`Verify sudo is not
   available`。API provider はツールを持たないため対象外）
 - prompt / schema / `AGENTS.md` 等の制御ファイルは PR の base コミット（信頼済み参照）から
@@ -181,8 +184,9 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    gh variable set AI_REVIEW_API_BASE_URLS --repo Fandhe-AI/<repo> --body http://<llm-node>:8000/v1
    ```
 
-   **資格情報・送信先は Actions variable / secret からのみ解決する**。`home-dir` は
-   `*_HOME_DIR` 変数だけから読み（input では受け取らない）、grok の送信先は
+   **資格情報・送信先は Actions variable / secret からのみ解決する**（例外は `fixed-home-dir: true`
+   の決まったパスで、パスは workflow に固定。後述）。`home-dir` は
+   `*_HOME_DIR` 変数から読み（パスを input では受け取らない）、grok の送信先は
    `https://api.x.ai/v1` 固定、openai-compatible の `api-base-url` は許可リスト
    `AI_REVIEW_API_BASE_URLS` との完全一致を必須とする（PR が書き換えられる wrapper の input
    だけで API キー・差分の送信先や CLI の設定ディレクトリが変わらないようにする多層防御）。
@@ -222,6 +226,33 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    | `AGENTS.md` | リポジトリ固有の規約・レビュー基準 |
    | `.github/ai-review/prompts/review.md` | レビュー指示文そのもの（`prompt-path` 入力で変更可） |
    | `.github/ai-review/review-schema.json` | 出力 schema（`schema-path` 入力で変更可。`summary`/`findings`/`review_completed` は必須のまま維持する） |
+
+## ランナー内の決まったパス（`fixed-home-dir`）
+
+`ai-review-multi.yml` から呼ぶとき（GitHub 側の変数・secret で provider を有効にしない構成）に、
+ランナーのコンテナ内のログイン済みディレクトリを Actions variable なしで使うための input。
+`fixed-home-dir: true` のときの home-dir の解決は次のとおり。
+
+| provider | 決まったパス（コンテナ内） | 解決 |
+|---|---|---|
+| `codex` | `/opt/codex` | 変数 `CODEX_HOME_DIR` があれば変数、無ければ決まったパス |
+| `gemini` | `/opt/gemini` | 変数 `GEMINI_HOME_DIR` があれば変数、無ければ決まったパス |
+| `claude` | なし | 変数 `CLAUDE_HOME_DIR` があれば変数、無ければ `preflight` が失敗する |
+| `grok` / `openai-compatible` | なし | `preflight` が失敗する（未対応） |
+
+- パスは provider ごとに workflow 本体へ固定で書き、input からは指定できない（input で選べるのは
+  決まったパスを使うかどうかだけ）。PR が書き換えられる wrapper の input で CLI の設定ディレクトリを
+  PR checkout 内などへ向けられない点は、変数の方式と同じ
+- 変数が設定されていれば変数を優先する（変数の値の検証も従来どおり）
+- 決まったパスを使えない組み合わせ（上表の「なし」・`auth: api-key` との併用）は skip せず
+  `preflight` を失敗にする。決まったパスがランナーに無いときも、`review` ジョブが
+  「home-dir … が runner 上に存在しません」で失敗する（skip にしない）。PR の checkout・
+  `$RUNNER_TEMP` の内側を指していないかの検証も変数の方式と同じく行う
+- `fixed-home-dir` を指定しない直接の呼び出し（既定 `false`）の挙動は変わらない（変数が無ければ
+  skip）
+- 変わる点: `fixed-home-dir: true` を書いた wrapper では、変数を設定しなくてもレビューが有効になる。
+  wrapper を書き換えられる主体は元々 run ステップを足せるため、境界の後退にはならない。fork PR は
+  従来どおり対象外（`preflight` の `if`）
 
 ## runner の切り替え
 
@@ -283,6 +314,7 @@ required にする運用のどちらかを選ぶ。
 | `reasoning-effort` | - | （空。codex のみ `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini は非対応 |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0`） | agentic provider の CLI 固定バージョン（`latest` 不可） |
 | `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key` |
+| `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini`）を使う（`ai-review-multi.yml` からの呼び出し用）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider・`auth: api-key` との併用は失敗、パスがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」参照 |
 | `api-base-url` | - | （空） | openai-compatible の OpenAI 互換 base URL。Actions variable `AI_REVIEW_API_BASE_URLS`（カンマ区切りの許可リスト）のいずれかと完全一致が必要（不一致は失敗、許可リスト未設定・空は skip）。grok は `https://api.x.ai/v1` 固定で指定不可 |
 | `api-response-format` | - | `json_schema` | `json_schema` / `json_object` / `none` |
 | `max-diff-bytes` | - | `300000` | API provider で prompt に埋め込む差分の上限バイト数。超過時は未完了扱い |
@@ -454,5 +486,7 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 | `review_completed: false`（指摘が処理上限超過） | 指摘が 200 件を超えた（一部だけを完了扱いで投稿すると欠落するため未完了にする） | PR を分割する、または生成ファイル等の指摘が集中する原因を差分から外す |
 | `review_completed: false`（差分超過） | `max-diff-bytes` 超過（API provider） | `max-diff-bytes` を引き上げる、または PR を分割する |
 | preflight が「api-base-url が … 許可リストに含まれていません」で失敗する | `api-base-url` が Actions variable `AI_REVIEW_API_BASE_URLS` のどの値とも完全一致しない（末尾 `/` の有無も区別する） | 許可リストへ同じ文字列を登録する |
+| review ジョブが「home-dir … が runner 上に存在しません」で失敗する | `*_HOME_DIR` 変数のパス、または `fixed-home-dir: true` の決まったパス（`/opt/codex` / `/opt/gemini`）が runner（コンテナ内）に無い | runner のマウント設定を確認する（`docs/self-hosted-runner.md`） |
+| preflight が「決まったパスがありません」「fixed-home-dir: true に対応していません」で失敗する | 決まったパスを持たない provider（claude・grok・openai-compatible）、または `auth: api-key` に `fixed-home-dir: true` を指定した | `fixed-home-dir` を外す（claude は変数 `CLAUDE_HOME_DIR` を設定してもよい） |
 | review ジョブが「home-dir が PR の作業ディレクトリまたはジョブ一時領域の内側を指しています」で失敗する | `*_HOME_DIR` 変数が `$GITHUB_WORKSPACE` / `$RUNNER_TEMP` 配下（symlink 解決後）を指している | runner のマウント先（例 `/opt/codex-home`）へ変更する |
 | `Not logged in`（agentic provider） | home-dir の認証切れ | `docs/self-hosted-runner.md` の該当 provider の再ログイン手順を実施する |
