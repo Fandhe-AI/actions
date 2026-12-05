@@ -428,7 +428,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, extraEnv = {} } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -438,6 +438,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     mkdirSync(home, { recursive: true });
     setupHome(home);
     setupWorkspace(workspace);
+    setupRoot(root);
     const input = join(runnerTemp, 'ai-review-input');
     const bundle = join(runnerTemp, 'ai-review-bundle');
     const bin = join(runnerTemp, 'ai-cli', 'bin');
@@ -451,6 +452,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
+    if (installSeconds !== null) writeFileSync(join(runnerTemp, 'agy-install-seconds'), `${installSeconds}\n`);
     const record = join(root, 'agy-record.json');
     const outFile = join(root, 'agy-output.json');
     writeFileSync(outFile, agyOutput);
@@ -542,7 +544,9 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   assert.equal(settings.toolPermission, 'request-review');
   assert.equal(settings.useG1Credits, false);
   for (const rule of ['write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', `read_file(${r.home})`,
-    `read_file(${r.home}/.gemini)`, `read_file(${r.home}/.config)`]) {
+    `read_file(${r.home}/.gemini)`, `read_file(${r.home}/.config)`,
+    `read_file(${r.home}/.gemini/antigravity-cli/antigravity-oauth-token)`,
+    `read_file(${r.home}/.config/antigravity/credential-user-scope)`]) {
     assert.ok(settings.permissions.deny.includes(rule), rule);
   }
   assert.ok(!settings.permissions.deny.some((d) => d.startsWith('search_web')), 'search_web は許可する');
@@ -608,6 +612,28 @@ test('run: ホーム側の hooks.json・plugins・MCP サーバーがあれば a
     const r = runAntigravity({ agyOutput: trialResult(), setupHome: withToken(extra) });
     assert.equal(r.status, 0, r.stdout + r.stderr);
   }
+});
+
+test('run: レビュー入力の親（$RUNNER_TEMP の側）・agy の HOME に .agents 等があれば agy を呼ばずに失敗する', () => {
+  for (const d of ['.agents', '_agent']) {
+    const r = runAntigravity({ agyOutput: trialResult(), setupRoot: (root) => mkdirSync(join(root, d)) });
+    assert.notEqual(r.status, 0, d);
+    assert.equal(r.rec, null, d);
+  }
+  const withAgents = (home) => {
+    mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+    writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
+    mkdirSync(join(home, '.agents'));
+  };
+  const r = runAntigravity({ agyOutput: trialResult(), setupHome: withAgents });
+  assert.notEqual(r.status, 0);
+  assert.equal(r.rec, null);
+});
+
+test('run: 導入にかかった秒数を agy の上限から差し引く', () => {
+  const r = runAntigravity({ agyOutput: trialResult(), installSeconds: 200 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(argValue(r.rec.argv, '--print-timeout'), '1360s');
 });
 
 test('run: 作業ツリーに .agent 等が残っていれば agy を呼ばずに失敗する', () => {

@@ -791,6 +791,8 @@ jobs:
           CLI_VERSION: ${{ needs.preflight.outputs.cli-version }}
         run: |
           set -euo pipefail
+          # 導入にかかった秒数を Run AI review の実行の上限から差し引く（ジョブの timeout の内に収める）
+          install_started="$(date +%s)"
           case "${CLI_VERSION}" in
             1.5.25)
               dir=1.5.25-4542227695927296
@@ -832,7 +834,7 @@ jobs:
           rm -rf "${prefix}"
           mkdir -p "${prefix}/dl" "${prefix}/bin"
           tarball="${prefix}/dl/agy.tar.gz"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 30 --max-time 600 -o "${tarball}" \
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 30 --max-time 240 -o "${tarball}" \
             "https://storage.googleapis.com/antigravity-public/antigravity-cli/${dir}/${asset}"
           if ! echo "${sha}  ${tarball}" | sha512sum -c --status -; then
             echo "::error::Antigravity CLI の tarball の sha512 が表の値と一致しません。展開せずに中止します"
@@ -854,6 +856,7 @@ jobs:
           mkdir -p "${version_home}"
           HOME="${version_home}" AGY_CLI_DISABLE_AUTO_UPDATE=true "${prefix}/bin/agy" --version
           rm -rf "${version_home}"
+          echo "$(( $(date +%s) - install_started ))" > "$RUNNER_TEMP/agy-install-seconds"
 
       # sandbox 脱出時の権限昇格への多層防御。agentic provider はモデルが実行環境の
       # ツールを使うため、ジョブユーザーが passwordless sudo を保持する runner では実行を
@@ -1390,12 +1393,23 @@ jobs:
               echo "::error::antigravity の home-dir の mcp_config.json に MCP サーバーが登録されているか、内容を解釈できません。レビューを中止します"
               exit 1
             fi
-            # 作業ツリーと追加のディレクトリの .agents 等は前のステップで消したが、設定で止める手段が
-            # 無いため、呼び出しの直前にもう一度無いことを確かめる
-            for d in "${GITHUB_WORKSPACE}" "${input}"; do
+            # 作業ツリーの .agents 等は前のステップで消したが、設定で止める手段が無いため、呼び出しの
+            # 直前にもう一度無いことを確かめる。agy は作業ツリーと --add-dir のディレクトリから親を
+            # 遡って読む（.git のある所で止まる。レビュー入力の $RUNNER_TEMP 側には .git が無い）ので、
+            # 両方の祖先をルートまで、とホーム側（agy の HOME）も確かめる
+            agy_dirs=("${auth_home}")
+            for start in "${GITHUB_WORKSPACE}" "${input}"; do
+              d="$(cd "${start}" && pwd -P)"
+              while :; do
+                agy_dirs+=("${d}")
+                [ "${d}" = / ] && break
+                d="$(dirname "${d}")"
+              done
+            done
+            for d in "${agy_dirs[@]}"; do
               for f in .agents .agent _agents _agent; do
-                if [ -e "${d}/${f}" ] || [ -L "${d}/${f}" ]; then
-                  echo "::error::作業ツリーまたはレビュー入力に Antigravity CLI のプロジェクト設定（${f}）が残っています。レビューを中止します"
+                if [ -e "${d%/}/${f}" ] || [ -L "${d%/}/${f}" ]; then
+                  echo "::error::作業ツリー・レビュー入力・それらの親・agy の HOME のどこかに Antigravity CLI のプロジェクト設定（${f}）があります。レビューを中止します（hooks・MCP が動くため）"
                   exit 1
                 fi
               done
@@ -1406,9 +1420,15 @@ jobs:
             # 情報を確かめるために許可する（2026-12-05 オーナー判断）。AI credits は使わない
             agy_settings="$(node -e '
               const deny = ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"];
-              // 置き場所そのものと、資格情報のある .gemini・.config（試験と同じ形。配下に効くかは未確認）
+              // 置き場所そのもの・資格情報のあるディレクトリ・資格情報のファイルそのもの（ディレクトリの
+              // 拒否が配下に効くかは確かめていないため、ファイルのパスも並べる）
+              const sub = [
+                "", "/.gemini", "/.config",
+                "/.gemini/antigravity-cli", "/.gemini/antigravity-cli/antigravity-oauth-token",
+                "/.config/antigravity", "/.config/antigravity/credential-user-scope",
+              ];
               for (const h of new Set(process.argv.slice(1))) {
-                for (const p of [h, h + "/.gemini", h + "/.config"]) deny.push("read_file(" + p + ")");
+                for (const s of sub) deny.push("read_file(" + h + s + ")");
               }
               process.stdout.write(JSON.stringify({
                 agentMode: "", toolPermission: "request-review", useG1Credits: false, permissions: { deny },
@@ -1419,6 +1439,15 @@ jobs:
           # 1 回の実行のタイムアウト（ハング対策）。ジョブ timeout より短くする
           attempt_timeout=$(( TIMEOUT_MINUTES * 60 - 180 ))
           if [ "${attempt_timeout}" -lt 120 ]; then attempt_timeout=120; fi
+          # antigravity は CLI の取得に時間がかかりうるため、導入にかかった秒数を差し引く
+          if [ "${AI_REVIEW_PROVIDER}" = antigravity ] && [ -f "$RUNNER_TEMP/agy-install-seconds" ]; then
+            install_seconds="$(cat "$RUNNER_TEMP/agy-install-seconds")"
+            case "${install_seconds}" in
+              ''|*[!0-9]*) ;;
+              *) attempt_timeout=$(( attempt_timeout - 10#${install_seconds} )) ;;
+            esac
+            if [ "${attempt_timeout}" -lt 120 ]; then attempt_timeout=120; fi
+          fi
           # agy 自身の上限（既定は無制限）。timeout より先に切れて終了コード 3 で終わるようにする
           agy_print_timeout=$(( attempt_timeout - 60 ))
           with_timeout=()

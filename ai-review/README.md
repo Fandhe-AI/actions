@@ -285,15 +285,16 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
 - **導入**: 版付きの tarball（`storage.googleapis.com`）を取得し、workflow に固定した sha512 と照合して
   から展開する（既定 1.5.25。表に無い版は失敗。署名は配布されていない）。本体と置き場所の書き込み権限を
   外し、`AGY_CLI_DISABLE_AUTO_UPDATE=true` で自動更新を止める。x86_64 は CPU の `pclmulqdq` が無いと
-  導入の前に失敗する
+  導入の前に失敗する。導入にかかった秒数は実行の上限（`--print-timeout`）から差し引く
 - **実行**: `agy -p <指示> --output-format json --json-schema <schema> --settings <拒否の規則>
   --disable-slash-commands --print-timeout <秒> --log-file <一時領域> --add-dir <レビュー入力> --model <slug>`。
   `--settings`（この実行だけ。保存しない）は `agentMode: ""`・`toolPermission: "request-review"`・
   `useG1Credits: false`（AI credits を使わない）と、`permissions.deny` の `write_file(*)`・`command(*)`・
-  `read_url(*)`・`execute_url(*)`・`mcp(*)`・`read_file(<決まったパス>)` と `<決まったパス>/.gemini`・
-`<決まったパス>/.config`（symlink 解決後のパスも）。`read_file` のディレクトリの拒否が配下のファイルにも効くかは
-確かめていない（試験ではモデルがコマンドで一覧を取ろうとし、`command(*)` で拒否された）。出力は公開の前に
-資格情報のパターンを検査する。
+  `read_url(*)`・`execute_url(*)`・`mcp(*)`・`read_file(<決まったパス>)`（`.gemini`・`.config`・
+`.gemini/antigravity-cli`・`.config/antigravity` と、資格情報のファイル `antigravity-oauth-token`・
+`credential-user-scope` そのものも。symlink 解決後のパスも）。ディレクトリの拒否が配下に効くかは確かめて
+いないため、ファイルのパスも並べている（試験ではモデルがコマンドで一覧を取ろうとし、`command(*)` で拒否
+された）。出力は公開の前に資格情報のパターンを検査する。
   Web 検索（`search_web`）は最新の情報を確かめるために許可する（2026-12-05 オーナー判断。検索の
   問い合わせに PR の内容が含まれうる）
 - **成功の判定**: 終了コード 0 で、結果の `status` が `SUCCESS`、`structured_output` が object のときだけ
@@ -306,8 +307,9 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   effort は slug の末尾で選び、`reasoning-effort` は受け付けない（`--effort` と slug の組み合わせは
   確かめていないため）
 - **作業ツリー**: `.agents` に加えて `.agent`・`_agents`・`_agent` を消し（試験で、4 つとも hooks・MCP・
-  plugins が OAuth の方式でも動き、消すと止まった）、`agy` を呼ぶ直前にも作業ツリーとレビュー入力に
-  無いことを確かめる。`AGENTS.md` は base 版、`GEMINI.md` は全体から削除（他の provider と同じ）
+  plugins が OAuth の方式でも動き、消すと止まった）、`agy` を呼ぶ直前にも、作業ツリーとレビュー入力
+  （`--add-dir`）とそれらの親（ルートまで）、`agy` の `HOME` に無いことを確かめる（`agy` は親を `.git` の
+  ある所まで遡って読み、`$RUNNER_TEMP` 側には `.git` が無いため）。`AGENTS.md` は base 版、`GEMINI.md` は全体から削除（他の provider と同じ）
 
 ## runner の切り替え
 
