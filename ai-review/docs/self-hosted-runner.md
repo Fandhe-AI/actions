@@ -1,6 +1,6 @@
 # self-hosted runner 構築（ai-review）
 
-`ai-review` の agentic provider（`codex` / `claude` / `gemini`）と、`openai-compatible`
+`ai-review` の agentic provider（`codex` / `claude` / `gemini` / `antigravity`）と、`openai-compatible`
 provider を local LLM に向ける構成で使う self-hosted runner の構築手順。全体像・provider 別
 の要点・local LLM への接続を扱う。**IP アドレス・実ホスト名・トークン・メールアドレスは
 記載しない**（ホスト名は `<llm-node>` 等のプレースホルダで表す）。
@@ -26,7 +26,7 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 - `docker.sock` をコンテナへ mount しない
 - runner group は信頼できるリポジトリに限定する
 - ラベル: ai-review の `runner` 既定値は provider 名と同名ラベル（`codex` / `claude` /
-  `gemini`）なので、専用プールの `RUNNER_LABELS` に `claude` / `gemini` を追加するか、
+  `gemini` / `antigravity`）なので、専用プールの `RUNNER_LABELS` に `claude` / `gemini` を追加するか、
   wrapper 側で `runner: no-sudo` のように共通ラベルを明示的に渡す
 
 ## 決まったパス（multi 用）
@@ -39,11 +39,14 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 | --- | --- | --- | --- |
 | `codex` | `codex` | `/opt/codex` | ログイン済みの `CODEX_HOME`（`auth.json` 等） |
 | `gemini` | `gemini` | `/opt/gemini` | ログイン済みの `GEMINI_CLI_HOME`（配下に `.gemini/`） |
+| `antigravity` | `antigravity` | `/opt/antigravity` | `agy` の `HOME` として使うログイン済みディレクトリ（`.gemini/antigravity-cli/antigravity-oauth-token` 等）。**読み取り専用**で mount する |
 
-- ホスト側のログイン済みディレクトリを、コンテナ内の上記のパスへ **rw** で mount する（権限・ログイン手順は
-  下の provider 別の節と同じ。ディレクトリ `700`、認証ファイル `600`、所有者はジョブユーザー）
+- ホスト側のログイン済みディレクトリを、コンテナ内の上記のパスへ mount する。codex・gemini は **rw**、
+  antigravity は **ro**（権限・ログイン手順は下の provider 別の節と同じ。ディレクトリ `700`、認証ファイル
+  `600`、所有者はジョブユーザー）
 - **1 ランナー 1 provider**: 1 つのランナー（コンテナ）には 1 つの provider の資格情報だけを mount し、
   ラベルもその provider 名にする（資格情報が漏れたときの範囲をその provider に限るため）
+- antigravity は Actions variable を持たず、`fixed-home-dir: true` のときだけ決まったパスで動く
 - Actions variable（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が設定されていれば、multi からの呼び出しでも
   variable のパスが優先される。決まったパスで運用する場合は、variable の値も決まったパスと同じにするか、
   未設定にする
@@ -118,6 +121,44 @@ userns 不要。
   `oauth_creds.json`・`settings.json` は消さないこと
 - **API_KEY 方式**なら runner 側の準備は不要
 
+### antigravity
+
+Antigravity CLI（`agy`）を個人のサブスク（Google AI Pro / Ultra）のログインで動かす。userns 不要
+（`command(*)` を拒否してシェルを使わせないため、sandbox を要らない構成にしている）。調査・試験の記録は
+[`antigravity-cli.md`](antigravity-cli.md)。
+
+- **CPU（x86_64）**: x86_64 版の `agy`（1.5.25）は CPU の **`pclmulqdq`** を必須とし、無いと
+  `Illegal instruction` で起動しない。QEMU の CPU モデル `x86-64-v3` は `pclmulqdq` を含まないので、
+  ランナーの VM の CPU モデルに `pclmulqdq` を足す（例: Proxmox VE のカスタム CPU モデルで `x86-64-v3` と
+  同じ命令に `+pclmulqdq` を足す。CPU type `host` でも出るが、ライブマイグレーションできなくなる）。
+  変えたら VM をコールドブートし、コンテナ内で `grep -qw pclmulqdq /proc/cpuinfo` が成功することを確かめる。
+  workflow も導入の前に同じ確認をして、無ければ失敗にする。arm64 版には要件の記載が無い
+- **CLI**: ランナーに入れる必要は無い（workflow がジョブごとに版付きの tarball を
+  `storage.googleapis.com` から取得し、sha512 を照合して `$RUNNER_TEMP` に置く）。ログインのためだけに
+  ホスト側・使い捨てのコンテナで `agy` を使う場合も、[`antigravity-cli.md`](antigravity-cli.md) の手順書の
+  手順 2（版の固定と sha512 の照合）で入れる（`install.sh`・`agy install` は使わない）
+- **ログイン**: `agy` は置き場所を `HOME` でしか変えられない（`GEMINI_CLI_HOME`・`XDG_*` は効かない）。
+  ホスト側のディレクトリ（例 `/opt/antigravity-home`、`700`、所有者はジョブユーザーの uid）を
+  使い捨てのコンテナの `HOME` に mount し、ジョブユーザーと同じ uid で `agy` を起動して **Google OAuth** を
+  選ぶ。表示された URL を別の端末のブラウザで開き、表示されたコードを貼り付ける。**最初のプロンプトを
+  送る前に** `/config` で **Enable Telemetry をオフ**にする（オフを確かめられなければ使わない）。
+  `GEMINI_API_KEY`・`GOOGLE_API_KEY`・`AGY_ADC_AUTH` は設定しない
+- **できるファイル**: `.gemini/antigravity-cli/antigravity-oauth-token` と
+  `.config/antigravity/credential-user-scope`（どちらも `600`）。パスワードと同じ扱いにし、中身を表示
+  しない。workflow は `antigravity-oauth-token` が無い・読めないと skip せず失敗する（中身は読まない）
+- **mount**: ランナーのコンテナの `/opt/antigravity` へ **読み取り専用（`:ro`）** で mount する（試験で、
+  読み取り専用の `HOME` でもレビューが成功し、トークンの更新の失敗も見られなかった）。読み取り専用に
+  すると会話・ログ・状態が次のジョブへ残らない。書き込めると workflow は警告を出す。ログインし直すときは
+  ホスト側のディレクトリを書き込める使い捨てのコンテナで行う。1 つのログインを複数のコンテナで同時に
+  使ったときの挙動は確かめていない（1 つのログインは 1 つのランナーで使う）
+- **ホーム側に置かないもの**: `.gemini/config/hooks.json`・`.gemini/config/plugins/` の中身・
+  `.gemini/config/mcp_config.json` の MCP サーバー（workflow はあれば失敗にする）。`.gemini/config/` の
+  `skills/`・`rules/`・`agents/`、`.gemini/AGENTS.md`・`.gemini/GEMINI.md`、`.agents/` も置かない
+  （指示としてレビューに入る）
+- **ラベル**: `antigravity`（1 ランナー 1 provider。codex・gemini の資格情報と同じコンテナに置かない）
+- **外向きの通信**: `storage.googleapis.com`（CLI の取得）と、`agy` が使う Google の API。Web 検索
+  （`search_web`）は許可している
+
 ### API provider（grok / openai-compatible）
 
 sudo 検証・ツール実行のいずれも無いため、汎用プール・GitHub ホステッドでも成立する。
@@ -167,6 +208,11 @@ bwrap --unshare-all --ro-bind / / true    # → 成功すること（codex の�
 CODEX_HOME=<dir> codex login status
 CLAUDE_CONFIG_DIR=<dir> claude /status    # または CLI の対応するステータス確認手段
 GEMINI_CLI_HOME=<dir> gemini /auth        # または CLI の対応するステータス確認手段
+
+# antigravity（ランナーのコンテナ内。モデルは呼ばない。資格情報のファイルは中身を表示しない）
+grep -qw pclmulqdq /proc/cpuinfo && echo ok    # x86_64 のみ
+test -r /opt/antigravity/.gemini/antigravity-cli/antigravity-oauth-token && echo ok
+test -w /opt/antigravity || echo read-only     # 読み取り専用で mount されていること
 ```
 
 ## 関連

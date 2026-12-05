@@ -4,7 +4,7 @@
 // review_completed / findings / resolved_threads）を取り出し、gate 判定・PR コメント描画が
 // 依存する契約を検証して、正規化済みの JSON を書き出す。
 //
-// - schema 強制が効く provider（codex の --output-schema / claude の --json-schema）でも
+// - schema 強制が効く provider（codex の --output-schema / claude・antigravity の --json-schema）でも
 //   同じ検証を通す（呼び出し側のカスタム schema や CLI 側の不具合で契約が崩れた場合に
 //   gate を素通りさせない）
 // - 契約に適合しない出力は「レビュー未完了」（review_completed: false）の合成結果へ
@@ -121,6 +121,35 @@ switch (provider) {
       process.exit(2);
     }
     candidate = extractJson(wrapper?.response);
+    break;
+  }
+  case 'antigravity': {
+    // `agy -p --output-format json --json-schema` の結果オブジェクト（1 行の JSON）。終了コード 0 でも
+    // 承認の要る操作の拒否・失敗がありうるため、status が SUCCESS で structured_output が object の
+    // ときだけ採る。response（応答の本文）へはフォールバックしない。エラーのログには status・
+    // finished_reason・error の要約だけを出す（response・conversation_id は出さない）
+    let wrapper;
+    try {
+      wrapper = JSON.parse(raw);
+    } catch {
+      wrapper = extractJson(raw);
+    }
+    if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper)) {
+      console.error('antigravity の結果オブジェクトが JSON ではありません');
+      process.exit(2);
+    }
+    const so = wrapper.structured_output;
+    if (wrapper.status !== 'SUCCESS' || !so || typeof so !== 'object' || Array.isArray(so)) {
+      console.error(
+        `antigravity がエラー応答を返しました: status=${JSON.stringify(wrapper.status ?? null)} ` +
+          `finished_reason=${JSON.stringify(wrapper.finished_reason ?? null)} ` +
+          `structured_output=${so && typeof so === 'object' && !Array.isArray(so) ? 'object' : 'なし'} ` +
+          `denied_actions=${Array.isArray(wrapper.denied_actions) ? wrapper.denied_actions.length : 0} ` +
+          `error=${JSON.stringify(String(wrapper.error ?? '').slice(0, 300))}`,
+      );
+      process.exit(2);
+    }
+    candidate = so;
     break;
   }
   default:

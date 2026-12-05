@@ -21,8 +21,10 @@ name: AI PR review (reusable)
 # - agentic（CLI がツールでファイルを読む）: codex（`codex exec --sandbox read-only
 #   --output-schema`）/ claude（`claude -p --restricted --safe-mode --tools Read,Grep,Glob
 #   --json-schema`）/ gemini（`gemini -p --approval-mode plan` + 読み取り系以外を全拒否する
-#   admin policy）。sandbox 脱出時の権限昇格への多層防御として、sudo を持たない
-#   self-hosted runner を必須とする（Verify sudo ステップが fail-closed で検証する）
+#   admin policy）/ antigravity（Antigravity CLI の `agy -p --json-schema --settings`。書き込み・
+#   コマンド・URL の取得・MCP・資格情報の置き場所の読み取りを拒否。Web 検索は許可）。sandbox
+#   脱出時の権限昇格への多層防御として、sudo を持たない self-hosted runner を必須とする
+#   （Verify sudo ステップが fail-closed で検証する）
 # - api（ツールなしの 1 リクエスト）: grok（xAI API）/ openai-compatible（vLLM / SGLang 等の
 #   local LLM、Gemini の OpenAI 互換 endpoint 等）。差分は workflow が事前計算して prompt に
 #   埋め込む。モデルはファイル読み取り・コマンド実行の手段を持たないため GitHub ホステッド
@@ -34,10 +36,11 @@ name: AI PR review (reusable)
 #   `CODEX_HOME_DIR` / `CLAUDE_HOME_DIR` / `GEMINI_HOME_DIR` から解決する（PR が
 #   書き換えられる wrapper の input からはパスを受け取らない。サブスクリプション枠で動作）。
 #   variable が未設定で `fixed-home-dir: true` のときだけ、本ファイルに固定で書いた
-#   ランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini）を使う
+#   ランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini / antigravity: /opt/antigravity）を使う
 #   （ai-review-multi.yml からの呼び出し用。input で選べるのは「決まったパスを使うか」だけで、
 #   パスそのものは選べない。決まったパスを持たない provider で true にすると失敗し、
-#   パスがランナーに無ければ review ジョブが失敗する。skip にはしない）
+#   パスがランナーに無ければ review ジョブが失敗する。skip にはしない）。antigravity は
+#   variable・secret を持たず、決まったパス（agy の HOME。読み取り専用で mount）だけで動く
 # - api-key: 呼び出し側が `secrets: API_KEY:` で渡す API キー（従量課金）
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
 # `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
@@ -70,7 +73,7 @@ on:
     inputs:
       provider:
         description: >-
-          レビューに使う AI。codex / claude / gemini（CLI による agentic レビュー）、
+          レビューに使う AI。codex / claude / gemini / antigravity（CLI による agentic レビュー）、
           grok / openai-compatible（API への 1 リクエスト。local LLM は openai-compatible）
         type: string
         required: true
@@ -84,7 +87,7 @@ on:
         required: false
         default: ""
       reviewer-name:
-        description: "PR レビュー見出しに出す表示名（既定: Codex / Claude / Gemini / Grok / LLM）"
+        description: "PR レビュー見出しに出す表示名（既定: Codex / Claude / Gemini / Antigravity / Grok / LLM）"
         type: string
         required: false
         default: ""
@@ -92,7 +95,7 @@ on:
         description: >-
           review ジョブの runner。単一ラベル（例 codex）または JSON 配列
           （例 ["self-hosted","no-sudo","gemini"]）。既定は agentic provider では provider 名と
-          同名の用途ラベル（codex / claude / gemini）、API provider では private リポジトリなら
+          同名の用途ラベル（codex / claude / gemini / antigravity）、API provider では private リポジトリなら
           gha-pool・public なら ubuntu-latest。gha-pool は汎用のセルフホストランナーのプール用
           ラベルで、ランナーに付けておく（Free の org を含め、付けない場合は別のラベルを渡す）。
           既定のまま gha-pool の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先が
@@ -113,14 +116,16 @@ on:
       model:
         description: >-
           モデル名。既定 codex: gpt-6.1-sol / claude: claude-sonnet-5 / gemini: CLI の既定
-          （自動ルーティング）。grok / openai-compatible では必須
+          （自動ルーティング）/ antigravity: gemini-4-neon-low（agy models の slug。effort は
+          slug の末尾で選ぶ）。grok / openai-compatible では必須
         type: string
         required: false
         default: ""
       reasoning-effort:
         description: >-
           推論量。codex: low〜ultra（既定 low）/ claude: low〜max（既定はモデル既定）/
-          API provider: minimal〜max を reasoning_effort として送信。gemini は非対応。
+          API provider: minimal〜max を reasoning_effort として送信。gemini・antigravity は非対応
+          （antigravity は model の slug の末尾で選ぶ）。
           "default" を渡すと指定を省略してモデル既定に従う
         type: string
         required: false
@@ -128,7 +133,8 @@ on:
       cli-version:
         description: >-
           agentic provider の CLI 固定バージョン（latest 不可）。既定 codex: 0.170.0 /
-          claude: 2.1.280 / gemini: 0.60.0
+          claude: 2.1.280 / gemini: 0.60.0 / antigravity: 1.5.25（antigravity は workflow の
+          sha512 の表にある版だけ）
         type: string
         required: false
         default: ""
@@ -137,15 +143,16 @@ on:
           認証方式。auto（Actions variable CODEX_HOME_DIR / CLAUDE_HOME_DIR / GEMINI_HOME_DIR
           が設定されていれば home-dir、無ければ secret API_KEY）/ home-dir / api-key。
           いずれの資格情報も無い場合はレビュージョブを skip する（fixed-home-dir: true のときは
-          決まったパスの home-dir を使い、skip しない）
+          決まったパスの home-dir を使い、skip しない）。antigravity は api-key 非対応
         type: string
         required: false
         default: auto
       fixed-home-dir:
         description: >-
           true のとき、home-dir の Actions variable（CODEX_HOME_DIR / GEMINI_HOME_DIR）が未設定なら、
-          本 workflow に固定で書いたランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini）を
-          home-dir に使う（ai-review-multi.yml からの呼び出し用）。パスは input から指定できない。
+          本 workflow に固定で書いたランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini /
+          antigravity: /opt/antigravity）を home-dir に使う（ai-review-multi.yml からの呼び出し用。
+          antigravity は variable を持たず、true でだけ有効になる）。パスは input から指定できない。
           variable が設定されていれば variable を優先する。決まったパスを持たない provider
           （claude・grok・openai-compatible）や auth: api-key との併用は失敗、パスがランナーに無ければ
           review ジョブが失敗する（skip にしない）。既定 false（variable 未設定なら skip する従来の挙動）
@@ -232,7 +239,8 @@ on:
         description: >-
           API キー（auth: auto / api-key で使用）。codex: OpenAI API キー / claude: Anthropic
           API キー、または `claude setup-token` の OAuth トークン（sk-ant-oat…）/ gemini:
-          Gemini API キー / grok: xAI API キー / openai-compatible: サーバーの API キー（任意）
+          Gemini API キー / grok: xAI API キー / openai-compatible: サーバーの API キー（任意）。
+          antigravity は使わない
         required: false
     outputs:
       result-artifact:
@@ -376,9 +384,9 @@ jobs:
           }
 
           case "${PROVIDER}" in
-            codex|claude|gemini) mode=agentic ;;
+            codex|claude|gemini|antigravity) mode=agentic ;;
             grok|openai-compatible) mode=api ;;
-            *) fail "provider input が codex / claude / gemini / grok / openai-compatible のいずれでもありません（値は表示しません）" ;;
+            *) fail "provider input が codex / claude / gemini / antigravity / grok / openai-compatible のいずれでもありません（値は表示しません）" ;;
           esac
 
           # bash の [[ =~ ]] は文字列全体に対してアンカーする（改行を含む値を行単位で
@@ -396,6 +404,7 @@ jobs:
               codex) reviewer_name=Codex ;;
               claude) reviewer_name=Claude ;;
               gemini) reviewer_name=Gemini ;;
+              antigravity) reviewer_name=Antigravity ;;
               grok) reviewer_name=Grok ;;
               *) reviewer_name=LLM ;;
             esac
@@ -410,6 +419,10 @@ jobs:
             # gpt-6.1-sol は codex CLI 0.159.1 以降で利用可（def_version と揃えて上げる）。gpt-6.2-sol はレビュー指摘の質が下がったため既定から外した
             codex) def_model=gpt-6.1-sol ;;
             claude) def_model=claude-sonnet-5 ;;
+            # Gemini 4 Neon・effort low（2026-12-05 オーナー判断。codex の low と同じく quota を見て始める）。
+            # agy の headless の既定モデルは文書に無く変わりうるため、CLI の既定に頼らず明示する。
+            # effort はモデルの slug の末尾（-low 等）で選ぶ（reasoning-effort input は受け付けない）
+            antigravity) def_model=gemini-4-neon-low ;;
             *) def_model="" ;;
           esac
           model="${MODEL:-${def_model}}"
@@ -438,6 +451,9 @@ jobs:
               codex) effort_re='^(low|medium|high|xhigh|max|ultra)$' ;;
               claude) effort_re='^(low|medium|high|xhigh|max)$' ;;
               gemini) fail "gemini provider は reasoning-effort に対応していません（空にしてください）" ;;
+              # agy の effort はモデルの slug の末尾で決まる（例 gemini-4-neon-low）。--effort と slug の
+              # 組み合わせの挙動は確かめていないため、別の指定で二重に決めさせない
+              antigravity) fail "antigravity provider は reasoning-effort に対応していません（effort は model の slug の末尾で選んでください。例 gemini-4-neon-high）" ;;
               *) effort_re='^(minimal|low|medium|high|xhigh|max)$' ;;
             esac
             [[ "${effort}" =~ ${effort_re} ]] || fail "reasoning-effort input が provider の許容値ではありません（値は表示しません）"
@@ -449,6 +465,8 @@ jobs:
               codex) def_version=0.170.0 ;;
               claude) def_version=2.1.280 ;;
               gemini) def_version=0.60.0 ;;
+              # 版ごとの取得先と sha512 は Install Antigravity CLI ステップの表に持つ（表に無い版は失敗）
+              antigravity) def_version=1.5.25 ;;
             esac
             cli_version="${CLI_VERSION:-${def_version}}"
             # latest 等の可変 dist-tag を拒否し、semver の固定バージョンのみ許可する
@@ -504,6 +522,9 @@ jobs:
               fail "fixed-home-dir: true は auth: api-key と併用できません（auth は auto か home-dir にしてください）"
             fi
           fi
+          if [ "${PROVIDER}" = antigravity ] && [ "${AUTH}" = api-key ]; then
+            fail "antigravity provider は auth: api-key に対応していません（fixed-home-dir: true で決まったパスのログインを使います）"
+          fi
 
           # skip 判定（head branch 名の接頭辞のみ。受容済み残留リスクは ai-review/README.md
           # 「skip-branch-prefixes の受容済み残留リスク」）。入力検証の後に行い、設定ミスは
@@ -544,6 +565,9 @@ jobs:
               codex) var_home="${VAR_CODEX_HOME_DIR}"; fixed_home=/opt/codex ;;
               claude) var_home="${VAR_CLAUDE_HOME_DIR}"; fixed_home="" ;;
               gemini) var_home="${VAR_GEMINI_HOME_DIR}"; fixed_home=/opt/gemini ;;
+              # antigravity は Actions variable・secret を使わず、決まったパス（agy の HOME。読み取り専用で
+              # mount する）だけで動かす。API キーの方式は持たない（個人のサブスクの OAuth だけ）
+              antigravity) var_home=""; fixed_home=/opt/antigravity ;;
             esac
             # home-dir は Actions variable、または上の固定値から解決する（PR が書き換えられる
             # input でパスを決めさせず、CLI の設定ディレクトリを PR checkout 内等へ向けさせない）。
@@ -551,17 +575,20 @@ jobs:
             candidate="${var_home}"
             if [ -z "${candidate}" ] && [ "${FIXED_HOME_DIR}" = true ]; then
               if [ -z "${fixed_home}" ]; then
-                fail "${PROVIDER} provider にはランナー内の決まったパスがありません（fixed-home-dir: true は codex / gemini のみ。Actions variable ${PROVIDER^^}_HOME_DIR を設定するか、fixed-home-dir を外してください）"
+                fail "${PROVIDER} provider にはランナー内の決まったパスがありません（fixed-home-dir: true は codex / gemini / antigravity のみ。Actions variable ${PROVIDER^^}_HOME_DIR を設定するか、fixed-home-dir を外してください）"
               fi
               candidate="${fixed_home}"
             fi
+            # antigravity は secret API_KEY があっても api-key にしない（API キーの方式を持たない）
+            has_api_key="${HAS_API_KEY}"
+            if [ "${PROVIDER}" = antigravity ]; then has_api_key=false; fi
             case "${AUTH}" in
               auto)
                 if [ -n "${candidate}" ]; then auth_mode=home-dir
-                elif [ "${HAS_API_KEY}" = true ]; then auth_mode=api-key
+                elif [ "${has_api_key}" = true ]; then auth_mode=api-key
                 fi ;;
               home-dir) if [ -n "${candidate}" ]; then auth_mode=home-dir; fi ;;
-              api-key) if [ "${HAS_API_KEY}" = true ]; then auth_mode=api-key; fi ;;
+              api-key) if [ "${has_api_key}" = true ]; then auth_mode=api-key; fi ;;
             esac
             if [ "${auth_mode}" = home-dir ]; then
               if ! [[ "${candidate}" =~ ${path_re} ]] || [[ "/${candidate}/" == */../* ]] || [[ "/${candidate}/" == */./* ]]; then
@@ -570,6 +597,9 @@ jobs:
               home_dir="${candidate}"
             fi
             if [ "${auth_mode}" = none ]; then
+              if [ "${PROVIDER}" = antigravity ]; then
+                not_ready "antigravity provider は fixed-home-dir: true（ランナー内の決まったパス）でだけ有効になります。指定が無いため antigravity レビューを skip します"
+              fi
               not_ready "資格情報（Actions variable ${PROVIDER^^}_HOME_DIR / secret API_KEY）が未設定のため、${PROVIDER} レビューを skip します"
             fi
           else
@@ -646,7 +676,7 @@ jobs:
   review:
     needs: preflight
     if: needs.preflight.outputs.run == 'true'
-    runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini') && inputs.provider || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest')) }}
+    runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini' || inputs.provider == 'antigravity') && inputs.provider || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # pull-requests: read は未解決レビュースレッド一覧を読むためだけの読み取り権限。
     # 書き込み権限（pull-requests: write）は post_feedback ジョブのみが持ち、資格情報を
@@ -726,7 +756,7 @@ jobs:
       # latest 汚染型のサプライチェーン攻撃を遮断）。導入先は $RUNNER_TEMP 配下に閉じ、
       # 永続 runner のグローバル環境を汚さない
       - name: Install AI CLI
-        if: env.AI_REVIEW_MODE == 'agentic'
+        if: env.AI_REVIEW_MODE == 'agentic' && inputs.provider != 'antigravity'
         shell: bash
         env:
           CLI_VERSION: ${{ needs.preflight.outputs.cli-version }}
@@ -745,6 +775,85 @@ jobs:
           cd "$RUNNER_TEMP"
           npm install --global --prefix "${prefix}" --no-audit --no-fund "${pkg}@${CLI_VERSION}"
           "${prefix}/bin/${AI_REVIEW_PROVIDER}" --version
+
+      # Antigravity CLI（agy）は npm に無いため、版付きの tarball を直接取得し、下の表に固定した
+      # sha512 と照合してから展開する（公式の install.sh・agy install は使わない。manifest は最新版
+      # しか返さないため経由しない。値は ai-review/docs/antigravity-cli.md に記録した 2026-12-05 の
+      # manifest の値）。署名は配布されていないので、検知できるのは表を作った後の差し替え・転送中の
+      # 破損まで。版を上げるときは表に行を足す（表に無い版は失敗）。
+      # 本体と置き場所から書き込み権限を外し、AGY_CLI_DISABLE_AUTO_UPDATE=true（Run AI review）と
+      # 合わせて自動更新による本体の置き換えを止める（ジョブユーザーは所有者なので権限を戻せる。
+      # 境界ではなく、CLI 自身の更新処理を止めるため）
+      - name: Install Antigravity CLI
+        if: inputs.provider == 'antigravity'
+        shell: bash
+        env:
+          CLI_VERSION: ${{ needs.preflight.outputs.cli-version }}
+        run: |
+          set -euo pipefail
+          case "${CLI_VERSION}" in
+            1.5.25)
+              dir=1.5.25-4542227695927296
+              sha_x64=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a
+              sha_arm64=dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446
+              ;;
+            *)
+              echo "::error::Antigravity CLI の cli-version が sha512 の表にありません（ai-review.yml の Install Antigravity CLI に版・取得先・sha512 を足してください。値は表示しません）"
+              exit 1
+              ;;
+          esac
+          if [ "$(uname -s)" != Linux ]; then
+            echo "::error::antigravity provider は Linux の runner だけに対応しています"
+            exit 1
+          fi
+          case "$(uname -m)" in
+            x86_64)
+              # x86_64 版は CPU の pclmulqdq を必須とし、無いと Illegal instruction で起動しない
+              # （QEMU の CPU モデル x86-64-v3 は含まない。ai-review/docs/self-hosted-runner.md）
+              if ! grep -qw pclmulqdq /proc/cpuinfo; then
+                echo "::error::runner の CPU に pclmulqdq がありません。x86_64 版の Antigravity CLI は起動できないため中止します（VM の CPU モデルに pclmulqdq を足してください。ai-review/docs/self-hosted-runner.md）"
+                exit 1
+              fi
+              asset=linux-x64/cli_linux_x64.tar.gz
+              sha="${sha_x64}"
+              ;;
+            aarch64|arm64)
+              asset=linux-arm/cli_linux_arm64.tar.gz
+              sha="${sha_arm64}"
+              ;;
+            *)
+              echo "::error::antigravity provider に未対応の CPU アーキテクチャです"
+              exit 1
+              ;;
+          esac
+          prefix="$RUNNER_TEMP/ai-cli"
+          # 前回のジョブが書き込み権限を外したまま残した場合に備えて戻してから消す
+          if [ -e "${prefix}" ]; then chmod -R u+w "${prefix}"; fi
+          rm -rf "${prefix}"
+          mkdir -p "${prefix}/dl" "${prefix}/bin"
+          tarball="${prefix}/dl/agy.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 30 --max-time 600 -o "${tarball}" \
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/${dir}/${asset}"
+          if ! echo "${sha}  ${tarball}" | sha512sum -c --status -; then
+            echo "::error::Antigravity CLI の tarball の sha512 が表の値と一致しません。展開せずに中止します"
+            exit 1
+          fi
+          tar --no-same-owner --no-same-permissions -xzf "${tarball}" -C "${prefix}/dl" antigravity
+          if [ -L "${prefix}/dl/antigravity" ] || [ ! -f "${prefix}/dl/antigravity" ]; then
+            echo "::error::Antigravity CLI の tarball に通常ファイルの本体がありません"
+            exit 1
+          fi
+          # 試験（ai-review/docs/antigravity-cli.md）と同じく agy の名前で置く
+          mv "${prefix}/dl/antigravity" "${prefix}/bin/agy"
+          rm -rf "${prefix}/dl"
+          chmod 555 "${prefix}/bin/agy"
+          chmod 555 "${prefix}/bin" "${prefix}"
+          # 版の表示だけ。状態のファイルをジョブユーザーのホームに作らないよう、使い捨ての HOME で動かす
+          version_home="$RUNNER_TEMP/agy-version-home"
+          rm -rf "${version_home}"
+          mkdir -p "${version_home}"
+          HOME="${version_home}" AGY_CLI_DISABLE_AUTO_UPDATE=true "${prefix}/bin/agy" --version
+          rm -rf "${version_home}"
 
       # sandbox 脱出時の権限昇格への多層防御。agentic provider はモデルが実行環境の
       # ツールを使うため、ジョブユーザーが passwordless sudo を保持する runner では実行を
@@ -808,9 +917,11 @@ jobs:
       #       AGENTS.override.md / CLAUDE.md / CLAUDE.local.md
       #     - 作業ツリー全体から削除する: GEMINI.md（gemini はサブディレクトリも自動注入する）
       #     - 削除する: 各 CLI のプロジェクト設定（.codex / .claude / .gemini / .agents /
-      #       .mcp.json）と .env。PR がこれらを書き換えると hooks・MCP サーバー・API の
-      #       送信先（プロキシ・base URL 環境変数）を差し込めるため、base 版であっても
-      #       CI 上のレビューでは読ませない
+      #       .agent / _agents / _agent / .mcp.json）と .env。PR がこれらを書き換えると
+      #       hooks・MCP サーバー・API の送信先（プロキシ・base URL 環境変数）を差し込めるため、
+      #       base 版であっても CI 上のレビューでは読ませない（.agent / _agents / _agent は
+      #       Antigravity CLI が .agents と同じく読み、信頼の確認なしに hooks・MCP・plugins を
+      #       動かす。ai-review/docs/antigravity-cli.md）。削除の後に残っていないことを確かめる
       - name: Extract review control files from base branch
         shell: bash
         env:
@@ -903,8 +1014,12 @@ jobs:
           find . -path ./.git -prune -o -name GEMINI.md \( -type f -o -type l \) -exec rm -f -- {} +
           # ルート直下のエントリなので中間ディレクトリは無い。rm -rf は symlink 自体を
           # 消すだけでリンク先を辿らない
-          for f in .codex .claude .gemini .agents .mcp.json .env; do
+          for f in .codex .claude .gemini .agents .agent _agents _agent .mcp.json .env; do
             rm -rf "$f"
+            if [ -e "$f" ] || [ -L "$f" ]; then
+              echo "::error::作業ツリーの CLI のプロジェクト設定を削除できませんでした。レビューを中止します"
+              exit 1
+            fi
           done
           echo "作業ツリーの制御ファイルを base 版へ正規化し、CLI のプロジェクト設定を除去しました"
 
@@ -1086,6 +1201,7 @@ jobs:
           out="$RUNNER_TEMP/ai-review.json"
           log="$RUNNER_TEMP/ai-review-exec.log"
           cli="$RUNNER_TEMP/ai-cli/bin/${AI_REVIEW_PROVIDER}"
+          if [ "${AI_REVIEW_PROVIDER}" = antigravity ]; then cli="$RUNNER_TEMP/ai-cli/bin/agy"; fi
 
           # ---- prompt 組み立て ----
           # 指示文（base 版 / 同梱既定版）+ workflow が付加する信頼済みの案内。
@@ -1239,9 +1355,72 @@ jobs:
             auth_home="${ephemeral_home}"
           fi
 
+          # ---- antigravity（agy）の事前検証と設定 ----
+          # agy は HOME の下（~/.gemini/antigravity-cli/・~/.config/antigravity/）にログイン情報と状態を
+          # 置き、HOME 以外で置き場所を変えられない。決まったパス（読み取り専用で mount する）を HOME に
+          # して動かす。資格情報のファイルは中身を読まず、有無だけを見る
+          agy_settings=""
+          if [ "${AI_REVIEW_PROVIDER}" = antigravity ]; then
+            if [ "${AI_REVIEW_AUTH_MODE}" != home-dir ]; then
+              echo "::error::antigravity provider は home-dir（fixed-home-dir の決まったパス）でだけ動きます。レビューを中止します"
+              exit 1
+            fi
+            if [ ! -f "${auth_home}/.gemini/antigravity-cli/antigravity-oauth-token" ] \
+              || [ ! -r "${auth_home}/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+              echo "::error::Antigravity CLI のログイン情報（.gemini/antigravity-cli/antigravity-oauth-token）が home-dir に無いか読めません。skip せずレビューを中止します（ランナーのログインと mount を確認してください。ai-review/docs/self-hosted-runner.md）"
+              exit 1
+            fi
+            if [ -w "${auth_home}" ]; then
+              echo "::warning::antigravity の home-dir がジョブから書き込めます。ランナーでは読み取り専用で mount してください（会話・状態が次のジョブへ残らないように。ai-review/docs/self-hosted-runner.md）"
+            fi
+            # ホーム側の hooks・plugins・MCP は作業ツリーの削除では止まらないため、無いことを確かめる
+            # （ホーム側はランナーの管理者だけが用意する。置かない約束を fail-closed で検証する）
+            agy_cfg="${auth_home}/.gemini/config"
+            if [ -e "${agy_cfg}/hooks.json" ] || [ -L "${agy_cfg}/hooks.json" ] \
+              || { [ -e "${agy_cfg}/plugins" ] && { [ ! -d "${agy_cfg}/plugins" ] || [ ! -r "${agy_cfg}/plugins" ] || [ ! -x "${agy_cfg}/plugins" ] \
+                || [ -n "$(find "${agy_cfg}/plugins" -mindepth 1 -maxdepth 1 -print -quit)" ]; }; }; then
+              echo "::error::antigravity の home-dir に hooks.json または plugins があります。レビューを中止します（ランナーから取り除いてください）"
+              exit 1
+            fi
+            if [ -s "${agy_cfg}/mcp_config.json" ] && ! node -e '
+              const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const s = c && c.mcpServers;
+              process.exit(s === undefined || s === null || (typeof s === "object" && Object.keys(s).length === 0) ? 0 : 1);
+            ' "${agy_cfg}/mcp_config.json" 2>/dev/null; then
+              echo "::error::antigravity の home-dir の mcp_config.json に MCP サーバーが登録されているか、内容を解釈できません。レビューを中止します"
+              exit 1
+            fi
+            # 作業ツリーと追加のディレクトリの .agents 等は前のステップで消したが、設定で止める手段が
+            # 無いため、呼び出しの直前にもう一度無いことを確かめる
+            for d in "${GITHUB_WORKSPACE}" "${input}"; do
+              for f in .agents .agent _agents _agent; do
+                if [ -e "${d}/${f}" ] || [ -L "${d}/${f}" ]; then
+                  echo "::error::作業ツリーまたはレビュー入力に Antigravity CLI のプロジェクト設定（${f}）が残っています。レビューを中止します"
+                  exit 1
+                fi
+              done
+            done
+            agy_prompt="次の指示に従って PR をレビューし、指定の JSON schema の形で答えてください。"$'\n\n'"$(cat "${prompt_input}")"
+            # この実行だけの設定（--settings。保存しない）。書き込み・コマンド・URL の取得・MCP と、
+            # 資格情報の置き場所の読み取りを拒否する（Deny が最優先）。Web 検索（search_web）は最新の
+            # 情報を確かめるために許可する（2026-12-05 オーナー判断）。AI credits は使わない
+            agy_settings="$(node -e '
+              const deny = ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"];
+              // 置き場所そのものと、資格情報のある .gemini・.config（試験と同じ形。配下に効くかは未確認）
+              for (const h of new Set(process.argv.slice(1))) {
+                for (const p of [h, h + "/.gemini", h + "/.config"]) deny.push("read_file(" + p + ")");
+              }
+              process.stdout.write(JSON.stringify({
+                agentMode: "", toolPermission: "request-review", useG1Credits: false, permissions: { deny },
+              }));
+            ' "${auth_home}" "$(cd "${auth_home}" && pwd -P)")"
+          fi
+
           # 1 回の実行のタイムアウト（ハング対策）。ジョブ timeout より短くする
           attempt_timeout=$(( TIMEOUT_MINUTES * 60 - 180 ))
           if [ "${attempt_timeout}" -lt 120 ]; then attempt_timeout=120; fi
+          # agy 自身の上限（既定は無制限）。timeout より先に切れて終了コード 3 で終わるようにする
+          agy_print_timeout=$(( attempt_timeout - 60 ))
           with_timeout=()
           if command -v timeout >/dev/null 2>&1; then
             with_timeout=(timeout --kill-after=30 "${attempt_timeout}")
@@ -1311,6 +1490,27 @@ jobs:
                   "${model_args[@]}" \
                   < "${prompt_input}" > "${raw}" 2>> "${log}"
                 ;;
+              antigravity)
+                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。先頭に固定の 1 行を
+                # 置き、base の指示が - で始まってもフラグと解釈させない）。--add-dir: レビュー
+                # 入力（$RUNNER_TEMP）を読めるようにする。--log-file: CLI のログを公開しない一時領域へ
+                # （HOME が読み取り専用だとログを stderr に出すため）。API キー・ADC の変数は渡さない。
+                # XDG_CONFIG_HOME を外し、~/.config/antigravity を HOME の下に固定する
+                env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
+                  -u XDG_CONFIG_HOME \
+                  HOME="${auth_home}" AGY_CLI_DISABLE_AUTO_UPDATE=true \
+                  "${with_timeout[@]}" "${cli}" \
+                  -p "${agy_prompt}" \
+                  --output-format json \
+                  --json-schema "$RUNNER_TEMP/review-schema.strict.json" \
+                  --settings "${agy_settings}" \
+                  --disable-slash-commands \
+                  --print-timeout "${agy_print_timeout}s" \
+                  --log-file "$RUNNER_TEMP/agy-cli.log" \
+                  --add-dir "${input}" \
+                  --model "${AI_REVIEW_MODEL}" \
+                  < /dev/null > "${raw}" 2>> "${log}"
+                ;;
               grok|openai-compatible)
                 AI_REVIEW_API_KEY="${api_key}" \
                   AI_REVIEW_REQUEST_TIMEOUT_SECONDS="${attempt_timeout}" \
@@ -1336,6 +1536,7 @@ jobs:
               -e 's#1//0[0-9A-Za-z_-]{20,}#[REDACTED_REFRESH_TOKEN]#g' \
               -e 's/ghp_[A-Za-z0-9]{20,}/[REDACTED_TOKEN]/g' \
               -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED_TOKEN]/g' \
+              -e 's#https://accounts\.google\.com/[^[:space:]"]*#[REDACTED_OAUTH_URL]#g' \
               "${log}"
             echo "::${token}::"
           }
@@ -1354,6 +1555,15 @@ jobs:
             if [ "${status}" -ne 0 ] && [ -s "${raw}" ]; then
               case "${AI_REVIEW_PROVIDER}" in
                 claude|gemini) head -c 4000 "${raw}" >> "${log}" ;;
+                # agy の結果には応答の本文・会話の ID が入るため、状態とエラーの要約だけを出す
+                antigravity)
+                  node -e '
+                    let w = {};
+                    try { w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { /* JSON でない */ }
+                    const j = (v) => JSON.stringify(v ?? null);
+                    console.log("agy: status=" + j(w?.status) + " finished_reason=" + j(w?.finished_reason) + " error=" + j(String(w?.error ?? "").slice(0, 300)));
+                  ' "${raw}" >> "${log}" 2>&1 || true
+                  ;;
               esac
             fi
             if [ "${status}" -eq 0 ]; then
@@ -1367,6 +1577,17 @@ jobs:
             fi
             if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
               echo "::error::AI レビューの実行がタイムアウトしました（${attempt_timeout}s）"
+              exit 1
+            fi
+            # agy の終了コード 3 は --print-timeout 切れか、途中までの応答の後のモデルの失敗。
+            # タイムアウト（finished_reason が print_timeout）は再実行しない。それ以外は下の一時エラーの判定へ
+            if [ "${AI_REVIEW_PROVIDER}" = antigravity ] && [ "${status}" -eq 3 ] \
+              && [ "$(node -e '
+                let w = {};
+                try { w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { /* JSON でない */ }
+                process.stdout.write(String(w?.finished_reason ?? ""));
+              ' "${raw}" 2>/dev/null || true)" = print_timeout ]; then
+              echo "::error::AI レビューの実行がタイムアウトしました（agy の --print-timeout ${agy_print_timeout}s。終了コード 3）"
               exit 1
             fi
             if [ "${attempt}" -ge "${max_attempts}" ] \
@@ -1478,6 +1699,17 @@ jobs:
             exit 1
           fi
           echo "ブロック対象（${display}）の指摘なし（gate 通過）"
+
+      # Install Antigravity CLI が書き込み権限を外した置き場所を、ジョブの後に戻して消す
+      # （永続 runner の一時領域の掃除を妨げない）
+      - name: Remove Antigravity CLI
+        if: always() && inputs.provider == 'antigravity'
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/ai-cli"
+          if [ -e "${prefix}" ]; then chmod -R u+w "${prefix}"; fi
+          rm -rf "${prefix}"
 
   # gate 失敗時（needs.review.result == 'failure'）でもレビュー結果は投稿する。
   # 投稿は PR レビュー（pulls.createReview）で行い、総括を body に、行を特定できた finding は
