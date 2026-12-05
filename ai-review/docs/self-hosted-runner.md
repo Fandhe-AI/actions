@@ -47,8 +47,8 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 - **1 ランナー 1 provider**: 1 つのランナー（コンテナ）には 1 つの provider の資格情報だけを mount し、
   ラベルもその provider 名にする（資格情報が漏れたときの範囲をその provider に限るため）
 - antigravity は Actions variable を持たず、`fixed-home-dir: true` のときだけ決まったパスで動く
-- Actions variable（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が設定されていれば、multi からの呼び出しでも
-  variable のパスが優先される。決まったパスで運用する場合は、variable の値も決まったパスと同じにするか、
+- `fixed-home-dir: true` で呼ぶとき、Actions variable（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が設定されて
+  いれば variable のパスが優先される（multi が呼ぶ codex も同じ。multi は gemini を呼ばない）。決まったパスで運用する場合は、variable の値も決まったパスと同じにするか、
   未設定にする
 - 決まったパスがランナーに無いと、その provider の `review` ジョブは skip せず失敗する。multi に provider を
   足す前に、その provider のランナーを揃える（順番は [`../README.md`](../README.md)「複数モデルでの同時
@@ -110,8 +110,9 @@ userns 不要。
   を用意し、`GEMINI_CLI_HOME=/opt/gemini-home gemini` を対話起動して Google ログインする
   （`oauth_creds.json` が生成される。`settings.json` に認証種別も保存される）。
   `history/` `tmp/` を書き込むため rw mount する。Actions variable `GEMINI_HOME_DIR` に
-  コンテナ内パスを設定する（multi から呼ぶ構成では、コンテナ内の決まったパス `/opt/gemini` へ mount
-  すれば variable は不要）
+  コンテナ内パスを設定する（`fixed-home-dir: true` で直接呼ぶ構成では、コンテナ内の決まったパス
+  `/opt/gemini` へ mount すれば variable は不要。`ai-review-multi.yml` は 2026-12-06 から gemini を呼ばず、
+  antigravity を呼ぶ）
 - **`/etc/gemini-cli/policies/` に `.toml` を置かない**。置くと workflow の
   `--admin-policy`（読み取り系以外を全拒否する補助ポリシー）が無視される（gemini-cli の
   仕様）。workflow は実行前に同ディレクトリを検査し、`.toml` が存在する・内容を確認できない

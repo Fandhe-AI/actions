@@ -30,7 +30,7 @@ function runBlock(stepName) {
 }
 
 const gateScript = runBlock('Aggregate provider results');
-const PROVIDERS = ['codex', 'gemini'];
+const PROVIDERS = ['codex', 'antigravity'];
 
 // provider ごとの既定は「success でレビューを実行した」
 const BASE_ENV = {
@@ -60,7 +60,7 @@ function gate(overrides = {}) {
 }
 const passes = (r) => assert.equal(r.status, 0, r.out);
 const fails = (r) => assert.notEqual(r.status, 0, r.out);
-const prefixSkipped = { D_CODEX: 'false', S_CODEX: 'branch-prefix', D_GEMINI: 'false', S_GEMINI: 'branch-prefix' };
+const prefixSkipped = { D_CODEX: 'false', S_CODEX: 'branch-prefix', D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: 'branch-prefix' };
 
 test('workflow の needs・env・PROVIDERS が同じ provider の集合になっている', () => {
   const text = workflow.join('\n');
@@ -76,6 +76,35 @@ test('workflow の needs・env・PROVIDERS が同じ provider の集合になっ
   }
 });
 
+// provider のジョブの本文（`  <provider>:` から次の 2 字下げのキーの手前まで。コメント行は除く）
+function jobBlock(name) {
+  const start = workflow.findIndex((l) => l === `  ${name}:`);
+  assert.ok(start >= 0, `${name} のジョブが無い`);
+  const lines = [];
+  for (let i = start + 1; i < workflow.length; i += 1) {
+    const l = workflow[i];
+    if (/^ {2}\S/.test(l)) break;
+    if (/^\s*#/.test(l) || l.trim() === '') continue;
+    lines.push(l);
+  }
+  return lines;
+}
+
+test('各 provider のジョブは同名の provider を fixed-home-dir で呼び、権限は contents: read と pull-requests: write だけ', () => {
+  for (const p of PROVIDERS) {
+    const b = jobBlock(p);
+    assert.ok(b.includes(`      provider: ${p}`), `${p}: provider が ${p} でない`);
+    assert.ok(b.includes('      fixed-home-dir: true'), `${p}: fixed-home-dir: true が無い`);
+    const at = b.indexOf('    permissions:');
+    assert.ok(at >= 0, `${p}: permissions が無い`);
+    const perms = [];
+    for (let i = at + 1; i < b.length && /^ {6}\S/.test(b[i]); i += 1) perms.push(b[i].trim());
+    assert.deepEqual(perms.sort(), ['contents: read', 'pull-requests: write'], `${p}: permissions が想定と違う`);
+    assert.equal(b.filter((l) => /^ {4}permissions:/.test(l)).length, 1, `${p}: permissions が複数ある`);
+    assert.ok(!b.some((l) => /^ {4}secrets:/.test(l)), `${p}: secrets を渡している`);
+  }
+});
+
 test('全 provider が success でレビューを実行したら通す', () => {
   const r = gate();
   passes(r);
@@ -84,13 +113,13 @@ test('全 provider が success でレビューを実行したら通す', () => {
 
 test('どれか 1 つでも success 以外（失敗・取り消し・skipped・空）なら失敗', () => {
   for (const v of ['failure', 'cancelled', 'skipped', '']) {
-    fails(gate({ R_GEMINI: v }));
+    fails(gate({ R_ANTIGRAVITY: v }));
   }
 });
 
 test('レビューを実行していない provider があれば失敗（not-configured・理由なし・reviewed 欠落）', () => {
-  fails(gate({ D_GEMINI: 'false', S_GEMINI: 'not-configured' }));
-  fails(gate({ D_GEMINI: 'false', S_GEMINI: '' }));
+  fails(gate({ D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: 'not-configured' }));
+  fails(gate({ D_ANTIGRAVITY: 'false', S_ANTIGRAVITY: '' }));
   fails(gate({ D_CODEX: '', S_CODEX: '' }));
 });
 
@@ -110,9 +139,9 @@ test('一部の provider だけが branch-prefix で skip したら失敗', () =
 });
 
 test('fork の PR は、何も実行されていなければ通す', () => {
-  const none = { R_CODEX: 'skipped', D_CODEX: 'false', R_GEMINI: 'skipped', D_GEMINI: 'false' };
+  const none = { R_CODEX: 'skipped', D_CODEX: 'false', R_ANTIGRAVITY: 'skipped', D_ANTIGRAVITY: 'false' };
   passes(gate({ ...none, HEAD_REPO: 'someone/repo' }));
-  fails(gate({ ...none, HEAD_REPO: 'someone/repo', D_GEMINI: 'true' }));
+  fails(gate({ ...none, HEAD_REPO: 'someone/repo', D_ANTIGRAVITY: 'true' }));
 });
 
 test('pull_request 以外のイベント・head の repo が不明なら失敗', () => {
