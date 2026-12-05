@@ -13,8 +13,9 @@ name: AI PR review multi (reusable)
 #         pull-requests: write
 #
 # 呼ぶ provider と有効化:
-# - 初版は codex と gemini。どちらも ai-review.yml の `fixed-home-dir: true` で、ランナーのコンテナ内の
-#   決まったパス（/opt/codex・/opt/gemini）から資格情報を読む。GitHub 側の Actions variable・secret で
+# - codex と antigravity（2026-12-06 に gemini から置き換え。#387）。どちらも ai-review.yml の
+#   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
+#   資格情報を読む。GitHub 側の Actions variable・secret で
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
 # - provider を足す・外すのは本ファイルの変更で行う。足すときは、その provider のランナー（ラベルは
 #   provider 名）を先に用意してからマージする（マージで latest が動いた時点で、本 workflow を使う
@@ -119,13 +120,15 @@ jobs:
       diff-context-lines: ${{ inputs.diff-context-lines }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
-  gemini:
+  # Gemini CLI（gemini provider）は OAuth ログインでのリクエストを受け付けなくなったため、Antigravity CLI に
+  # 置き換えた（#382・#387）。model は ai-review.yml の既定（gemini-4-neon-low）
+  antigravity:
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
     permissions:
       contents: read
       pull-requests: write
     with:
-      provider: gemini
+      provider: antigravity
       fixed-home-dir: true
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
@@ -143,7 +146,7 @@ jobs:
   ai-review-gate:
     name: ai-review-gate
     if: always()
-    needs: [codex, gemini]
+    needs: [codex, antigravity]
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions: {}
@@ -151,7 +154,7 @@ jobs:
       - name: Aggregate provider results
         shell: bash
         env:
-          PROVIDERS: "codex gemini"
+          PROVIDERS: "codex antigravity"
           EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -161,10 +164,10 @@ jobs:
           D_CODEX: ${{ needs.codex.outputs.reviewed }}
           S_CODEX: ${{ needs.codex.outputs.skip-reason }}
           B_CODEX: ${{ needs.codex.outputs.blocking-count }}
-          R_GEMINI: ${{ needs.gemini.result }}
-          D_GEMINI: ${{ needs.gemini.outputs.reviewed }}
-          S_GEMINI: ${{ needs.gemini.outputs.skip-reason }}
-          B_GEMINI: ${{ needs.gemini.outputs.blocking-count }}
+          R_ANTIGRAVITY: ${{ needs.antigravity.result }}
+          D_ANTIGRAVITY: ${{ needs.antigravity.outputs.reviewed }}
+          S_ANTIGRAVITY: ${{ needs.antigravity.outputs.skip-reason }}
+          B_ANTIGRAVITY: ${{ needs.antigravity.outputs.blocking-count }}
         run: |
           set -euo pipefail
           # 値は workflow command 行へ展開しない（::error:: には固定文と数だけを出す）
