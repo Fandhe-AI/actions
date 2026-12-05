@@ -1,5 +1,9 @@
 # Grok Build CLI（`grok`）を CI で使うための調査（ai-review）
 
+> **採用を見送った（2026-12-05）**: grok はコーディングの性能が弱かったため、agentic provider には
+> 採用せず、Muse Code（`muse`）に置き換えた（#370・#380）。調査は [`muse-code.md`](muse-code.md)。
+> 本書は #371 の調査の記録として残す。
+
 Grok Build CLI（`grok`）を、サブスクのログインで ai-review の agentic provider として
 非対話で動かすために必要なことを調べた記録と、人が 1 台で試す手順書。provider の実装は
 後続の issue（#373）で行う。**本書は調査の記録で、現行の API の `grok` provider（xAI の
