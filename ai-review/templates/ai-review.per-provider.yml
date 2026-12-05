@@ -7,7 +7,7 @@
 # provider ごとに有効化したい場合のためのもの（2026-12-05 までの ai-review.multi.yml の内容）。
 # provider を足すたびに wrapper の変更が要る。
 #
-# 同じ PR を複数の AI（codex / claude / gemini / grok / local LLM）が並列にレビューし、
+# 同じ PR を複数の AI（codex / claude / gemini / antigravity / grok / local LLM）が並列にレビューし、
 # それぞれが別の PR レビューとして投稿する（見出し・インライン指摘に reviewer 名が付く）。
 # モデルごとの見落としを相互に補うのが目的。各 reviewer は reviewer-id ごとの識別マーカーで
 # 自分の旧指摘だけを自動 resolve するため、互いの指摘を閉じ合わない。
@@ -42,7 +42,7 @@ permissions:
 
 jobs:
   # --- agentic reviewer（CLI が PR head のファイルを読み取りツールで参照する） ---
-  # runner は既定で provider と同名の用途ラベル（codex / claude / gemini）。
+  # runner は既定で provider と同名の用途ラベル（codex / claude / gemini / antigravity）。
   # sudo を持たない self-hosted runner が必須（ai-review/docs/self-hosted-runner.md）
 
   codex:

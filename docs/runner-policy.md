@@ -74,7 +74,7 @@ jobs:
 
 ## 3. 例外: ai-review（旧 codex-review）
 
-`ai-review` の **agentic reviewer（codex / claude / gemini）・local LLM 向け review ジョブが
+`ai-review` の **agentic reviewer（codex / claude / gemini / antigravity）・local LLM 向け review ジョブが
 使う self-hosted な sudo なし専用 runner** は、**public リポジトリでも許容される例外**とする。
 
 - 認証が home-dir 方式（runner 上に配置したログイン済みディレクトリ）であり、GitHub

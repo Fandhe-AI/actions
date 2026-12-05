@@ -4,7 +4,8 @@
 #
 # provider を切り替えるときは `provider:` と（必要なら）`runner:` / `secrets:` を書き換える。
 # runner の既定値:
-#   - codex / claude / gemini（agentic）: provider と同名の用途ラベル（codex / claude / gemini）
+#   - codex / claude / gemini / antigravity（agentic）: provider と同名の用途ラベル（codex / claude / gemini /
+#     antigravity。antigravity は fixed-home-dir: true が要る）
 #   - grok / openai-compatible（API）: private リポジトリは gha-pool、public は ubuntu-latest
 #   - preflight / post_feedback（資格情報に触れない）: private は gha-pool、public は ubuntu-latest
 #   （gha-pool は汎用のセルフホストランナーのプール用ラベル。付いたランナーが 1 台も無いと

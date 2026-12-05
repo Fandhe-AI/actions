@@ -3,7 +3,9 @@
 Google の Antigravity CLI（`agy`）を、個人のサブスク（Google AI Pro / Ultra）のログインで ai-review の
 agentic provider として非対話で動かすために必要なことを調べた記録と、人が 1 台で試す手順書。
 人が試すのと provider の実装は #382 の後続の issue（調査の後に起票する）で行う。**本書は調査の記録で、
-workflow・スクリプト・既存の provider の挙動は変えない。**
+workflow・スクリプト・既存の provider の挙動は変えない。** 試験（#385）の後、provider `antigravity` を
+ai-review.yml に足した（#386）。今の挙動は [`../README.md`](../README.md)「antigravity provider」、ランナーの
+用意は [`self-hosted-runner.md`](self-hosted-runner.md)「antigravity」を正とする。
 
 - 確認日はすべて **2026-12-05**、CLI は **Antigravity CLI 1.5.25**。各記述の末尾の（S番号）は
   「[出典](#出典)」の番号。
