@@ -1373,8 +1373,17 @@ jobs:
               echo "::error::Antigravity CLI のログイン情報（.gemini/antigravity-cli/antigravity-oauth-token）が home-dir に無いか読めません。skip せずレビューを中止します（ランナーのログインと mount を確認してください。ai-review/docs/self-hosted-runner.md）"
               exit 1
             fi
-            if [ -w "${auth_home}" ]; then
-              echo "::warning::antigravity の home-dir がジョブから書き込めます。ランナーでは読み取り専用で mount してください（会話・状態が次のジョブへ残らないように。ai-review/docs/self-hosted-runner.md）"
+            # 読み取り専用の mount を前提にする。CLI 自身は会話・ログ・状態を HOME の下へ保存しようとし、
+            # 書き込めると資格情報と同じ永続の場所に PR の内容が残る（モデルの write_file の拒否では
+            # 防げない）。HOME と配下のどのディレクトリも書き込めないことを確かめ、書き込めれば中止する
+            # （入れ子の rw の mount も見つける）
+            agy_writable=false
+            while IFS= read -r -d '' d; do
+              if [ -w "${d}" ]; then agy_writable=true; break; fi
+            done < <(find "${auth_home}/" -type d -print0 2>/dev/null)
+            if [ "${agy_writable}" = true ] || [ -w "${auth_home}" ]; then
+              echo "::error::antigravity の home-dir（または配下のディレクトリ）がジョブから書き込めます。会話・状態が資格情報と同じ場所に残るため、レビューを中止します（ランナーでは読み取り専用で mount してください。ai-review/docs/self-hosted-runner.md）"
+              exit 1
             fi
             # ホーム側の hooks・plugins・MCP は作業ツリーの削除では止まらないため、無いことを確かめる
             # （ホーム側はランナーの管理者だけが用意する。置かない約束を fail-closed で検証する）

@@ -428,7 +428,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, extraEnv = {} } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -439,6 +439,9 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     setupHome(home);
     setupWorkspace(workspace);
     setupRoot(root);
+    // ランナーでは読み取り専用で mount する（書き込めるとレビューを中止する）
+    if (readOnlyHome) spawnSync('chmod', ['-R', 'a-w', home]);
+    afterReadOnly(home);
     const input = join(runnerTemp, 'ai-review-input');
     const bundle = join(runnerTemp, 'ai-review-bundle');
     const bin = join(runnerTemp, 'ai-cli', 'bin');
@@ -493,6 +496,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     try { out = JSON.parse(readFileSync(join(runnerTemp, 'ai-review.json'), 'utf8')); } catch { /* 無い */ }
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, rec, out, home, input };
   } finally {
+    spawnSync('chmod', ['-R', 'u+w', root]);
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -555,6 +559,21 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   for (const k of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH', 'XDG_CONFIG_HOME']) {
     assert.equal(env[k], undefined, k);
   }
+});
+
+test('run: HOME・配下のディレクトリが書き込めれば agy を呼ばずに失敗する', () => {
+  const r = runAntigravity({ agyOutput: trialResult(), readOnlyHome: false });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout, /書き込めます/);
+  assert.equal(r.rec, null);
+  // HOME は読み取り専用でも、配下に書き込めるディレクトリ（入れ子の rw の mount 等）があれば失敗する
+  const nested = runAntigravity({
+    agyOutput: trialResult(),
+    afterReadOnly: (home) => spawnSync('chmod', ['u+w', join(home, '.gemini', 'antigravity-cli')]),
+  });
+  assert.notEqual(nested.status, 0);
+  assert.match(nested.stdout, /書き込めます/);
+  assert.equal(nested.rec, null);
 });
 
 test('run: ログイン情報のファイルが無ければ agy を呼ばずに失敗する', () => {
