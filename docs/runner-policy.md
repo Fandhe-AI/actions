@@ -98,6 +98,11 @@ jobs:
 **private なら `gha-pool`・public なら `ubuntu-latest` へ自動で切り替わる**（既定値の
 まま呼び出せば方針に合致し、明示指定は不要）。
 
+複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は
+中で呼ぶ各 provider の review ジョブだけ（資格情報は self-hosted runner のコンテナ内の決まったパスから
+読む。1 ランナー 1 provider）。集約の判定ジョブ `ai-review-gate` は資格情報に触れず、`preflight` /
+`post_feedback` と同じく可視性どおりの runner（public は `ubuntu-latest`）で動く。
+
 ## 4. 本リポジトリの reusable workflow との関係
 
 本リポジトリの reusable workflow は、runner ラベルを**呼び出し側から入力で受け取る**。

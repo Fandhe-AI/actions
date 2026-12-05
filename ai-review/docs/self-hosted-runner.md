@@ -29,6 +29,31 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
   `gemini`）なので、専用プールの `RUNNER_LABELS` に `claude` / `gemini` を追加するか、
   wrapper 側で `runner: no-sudo` のように共通ラベルを明示的に渡す
 
+## 決まったパス（multi 用）
+
+`ai-review-multi.yml`（利用側が 1 つ呼ぶだけで複数 provider がレビューする構成）は、各 provider を
+`fixed-home-dir: true` で呼ぶ。このとき資格情報は Actions variable ではなく、ランナーのコンテナ内の
+**決まったパス**から読む（パスは `ai-review.yml` に固定で書かれ、呼び出し側からは変えられない）。
+
+| provider | ランナーのラベル | コンテナ内の決まったパス | 中身 |
+| --- | --- | --- | --- |
+| `codex` | `codex` | `/opt/codex` | ログイン済みの `CODEX_HOME`（`auth.json` 等） |
+| `gemini` | `gemini` | `/opt/gemini` | ログイン済みの `GEMINI_CLI_HOME`（配下に `.gemini/`） |
+
+- ホスト側のログイン済みディレクトリを、コンテナ内の上記のパスへ **rw** で mount する（権限・ログイン手順は
+  下の provider 別の節と同じ。ディレクトリ `700`、認証ファイル `600`、所有者はジョブユーザー）
+- **1 ランナー 1 provider**: 1 つのランナー（コンテナ）には 1 つの provider の資格情報だけを mount し、
+  ラベルもその provider 名にする（資格情報が漏れたときの範囲をその provider に限るため）
+- Actions variable（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が設定されていれば、multi からの呼び出しでも
+  variable のパスが優先される。決まったパスで運用する場合は、variable の値も決まったパスと同じにするか、
+  未設定にする
+- 決まったパスがランナーに無いと、その provider の `review` ジョブは skip せず失敗する。multi に provider を
+  足す前に、その provider のランナーを揃える（順番は [`../README.md`](../README.md)「複数モデルでの同時
+  レビュー」）
+- ランナーグループのワークフロー制限を使う場合、`review` ジョブを直接定義している `ai-review.yml` の行が
+  照合の対象になる（入れ子の呼び出しでの ref の扱いは [`../README.md`](../README.md)「ランナーグループの
+  ワークフロー制限との照合」）
+
 ## provider 別
 
 ### codex
@@ -50,7 +75,8 @@ CODEX_HOME=<dir> codex login --device-auth
 chmod 600 <dir>/auth.json
 ```
 
-Actions variable `CODEX_HOME_DIR` にはコンテナ内のパスを設定する。
+Actions variable `CODEX_HOME_DIR` にはコンテナ内のパスを設定する（multi から呼ぶ構成では、コンテナ内の
+決まったパス `/opt/codex` へ mount すれば variable は不要。「決まったパス（multi 用）」）。
 
 アカウント切替はスクリプト化する（Runner.Worker が実行中でないことを確認 → 旧 `auth.json`
 退避 → `--device-auth` で再認証 → 検証 → 失敗時ロールバック、の順）。**同一 `auth.json` を
@@ -77,7 +103,8 @@ userns 不要。
   を用意し、`GEMINI_CLI_HOME=/opt/gemini-home gemini` を対話起動して Google ログインする
   （`oauth_creds.json` が生成される。`settings.json` に認証種別も保存される）。
   `history/` `tmp/` を書き込むため rw mount する。Actions variable `GEMINI_HOME_DIR` に
-  コンテナ内パスを設定する
+  コンテナ内パスを設定する（multi から呼ぶ構成では、コンテナ内の決まったパス `/opt/gemini` へ mount
+  すれば variable は不要）
 - **`/etc/gemini-cli/policies/` に `.toml` を置かない**。置くと workflow の
   `--admin-policy`（読み取り系以外を全拒否する補助ポリシー）が無視される（gemini-cli の
   仕様）。workflow は実行前に同ディレクトリを検査し、`.toml` が存在する・内容を確認できない
@@ -117,7 +144,7 @@ curl -s http://<llm-node>:8000/v1/models
 ```
 
 Actions variable `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` を設定する（テンプレート
-`ai-review.single.yml` / `ai-review.multi.yml` の `local-llm` ジョブが参照する）。加えて
+`ai-review.single.yml` / `ai-review.per-provider.yml` の `local-llm` ジョブが参照する）。加えて
 送信先の許可リスト `AI_REVIEW_API_BASE_URLS` に同じ URL を登録する（`api-base-url` との
 完全一致が必要。未設定の間は skip、不一致は失敗。複数の LLM サーバーを使う場合はカンマ区切り）。
 
