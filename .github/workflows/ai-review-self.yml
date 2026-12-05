@@ -1,16 +1,17 @@
 # 自リポジトリの PR へ ai-review を適用する wrapper（旧 codex-review-self.yml からの移行）。
 #
-# `.github/workflows/ai-review.yml` は reusable 定義本体（`on: workflow_call`）で
+# `.github/workflows/ai-review-multi.yml` は reusable 定義本体（`on: workflow_call`）で
 # あり、そのままでは本リポジトリ自身の PR にレビューが走らない。そのため、他の
 # 呼び出し側リポジトリと同じ薄い wrapper を別ファイル名で追加して自己適用する。
-# 内容は単一 provider テンプレート（ai-review/templates/ai-review.single.yml）相当。
+# 内容は multi テンプレート（ai-review/templates/ai-review.multi.yml）相当（#366 で単一 provider
+# の codex から切り替え。41 repo の移行の前の試験導入）。
 #
-# 既定で、write 未満の actor（許可 bot を除く）のイベントでは preflight が失敗する
-# （collaborators-only。本リポジトリは既定のまま適用）。
+# 既定で、write 未満の actor（許可 bot を除く）のイベントでは preflight と ai-review-gate が
+# 失敗する（collaborators-only。本リポジトリは既定のまま適用）。
 #
-# 有効化のスイッチは呼び出し先 reusable workflow の fail-closed ガードに従う:
-# Actions variable `CODEX_HOME_DIR` が未設定の間は review / post_feedback が skip される
-# （runner 側の準備が済むまでレビューは実行されない）。
+# multi は各 provider（codex・antigravity）を ai-review.yml の `fixed-home-dir: true` で呼ぶ。
+# 資格情報はランナーのコンテナ内の決まったパスから読み、Actions variable では有効化しない
+# （決まったパスがランナーに無ければ review が失敗し、ai-review-gate も失敗する）。
 name: AI PR review
 
 on:
@@ -27,22 +28,22 @@ permissions:
   contents: read
 
 jobs:
-  # ジョブ ID が check 名の先頭になる（codex / preflight・codex / review・codex / post_feedback）。
-  # ruleset の required status checks はこの 3 つを登録する（preflight の失敗時は後続が
-  # skipped になり、skipped は required check を満たすため preflight も必ず required にする）
-  codex:
+  # ジョブ ID が check 名の先頭になる（ai-review / ai-review-gate・ai-review / codex / review・
+  # ai-review / antigravity / review など）。ruleset の required status checks は集約の判定
+  # `ai-review / ai-review-gate` を登録する（gate は always() で必ず走り、各 provider の
+  # preflight・review・post_feedback のどれかが success でなければ失敗する fail-closed）
+  ai-review:
     # 呼び出し先は可変タグ @latest（main へ自動追従）で参照する
-    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
+    uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest
     permissions:
       contents: read
       pull-requests: write
-    # review ジョブは runner 既定値（provider と同名の用途ラベル codex）のまま、public
-    # リポジトリでも self-hosted な codex 専用 runner を使う。これは組織 runner 方針で
-    # 認められた例外であり、fork PR では workflow 側が fail-closed で実行を拒否する。
-    # preflight / post_feedback は資格情報に触れず、public リポジトリでは既定で
-    # ubuntu-latest になる（docs/runner-policy.md「3. 例外: ai-review（旧 codex-review）」）。
+    # 各 provider の review ジョブは provider と同名の用途ラベル（codex・antigravity）の
+    # self-hosted runner を使う。これは組織 runner 方針で認められた例外であり、fork PR では
+    # workflow 側が fail-closed で実行を拒否する。preflight / post_feedback / ai-review-gate は
+    # 資格情報に触れず、public リポジトリでは既定で ubuntu-latest になる
+    # （docs/runner-policy.md「3. 例外: ai-review（旧 codex-review）」）。
     with:
-      provider: codex
       # update-external.yml が生成する日次同期 PR は上流の取り込みそのもので、
       # AI の指摘があってもこの PR では直せない（修正先は取り込み元の上流リポジトリ）。
       # 判定はブランチ名の接頭辞のみで行うため、push できる主体は該当接頭辞の
