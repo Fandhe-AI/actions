@@ -49,7 +49,8 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 - `post-feedback-runner` を明示的に渡すか、既定値（public では `ubuntu-latest`）のまま
   使う（public リポジトリの既定値が最初から `ubuntu-latest` になるため、
   **明示指定は不要**）
-- 資格情報（home-dir 用の Actions variable、または secret `API_KEY`）を設定する
+- 資格情報（home-dir 用の Actions variable、または secret `API_KEY`）を設定する（`ai-review-multi.yml` を
+  呼ぶ構成では不要。資格情報はランナー内の決まったパスから読む）
 - `uses:` は `@latest` で参照する（`latest` は main へ自動追従する）
 
 ## 2. public リポジトリ向け wrapper
@@ -87,12 +88,20 @@ jobs:
       # public リポジトリでは既定で ubuntu-latest になるため明示不要
 ```
 
+複数モデルでの同時レビュー（`ai-review-multi.yml` を 1 つ呼ぶ構成）も同じで、利用側の wrapper は
+`uses: Fandhe-AI/actions/.github/workflows/ai-review-multi.yml@latest` と
+`permissions`（`contents: read`・`pull-requests: write`）だけを書けばよい（テンプレート
+`ai-review/templates/ai-review.multi.yml`）。中の各 provider の `review` は provider 名のラベルの
+self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` は public なら `ubuntu-latest` に
+なる。
+
 ジョブごとの runner の対応:
 
 | ジョブ | runner | 理由 |
 |---|---|---|
 | `review`（`runner`） | self-hosted な sudo なし専用ラベル（既定は provider 名） | **例外の対象**。agentic の home-dir 認証・local LLM の LAN 到達性はホステッドでは成立しない |
 | `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`） | 資格情報に触れないため例外の対象外。既定値のままで方針に合致する |
+| `ai-review-gate`（multi の集約の判定。`post-feedback-runner`） | 同上 | 資格情報に触れないため例外の対象外 |
 
 ## 3. 例外が及ばない範囲
 
@@ -103,7 +112,7 @@ jobs:
   self-hosted にすること（GitHub ホステッドで成立するため例外不要）
 - `pages-deploy` をはじめ、本リポジトリの他の reusable workflow を public リポジトリで
   self-hosted にすること
-- ai-review の `preflight` / `post_feedback` ジョブを self-hosted にすること
+- ai-review の `preflight` / `post_feedback` ジョブ、multi の `ai-review-gate` を self-hosted にすること
 - 「ai-review が self-hosted なのだから他の CI も揃えたい」という同一化
 - 例外を根拠に、専用プールへレビュー以外のジョブを流すこと
 

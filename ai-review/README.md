@@ -167,7 +167,9 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 ## セットアップ
 
 1. **provider を決める**: agentic（codex / claude / gemini）か API（grok / openai-compatible）
-   か。複数モデルでの同時レビューにする場合は後述の「複数モデルでの同時レビュー」も参照
+   か。複数モデルでの同時レビュー（`ai-review-multi.yml` を 1 つ呼ぶ構成）にする場合は、後述の
+   「複数モデルでの同時レビュー」を参照（runner と資格情報は本リポジトリ側・ランナー側で用意済みのため、
+   2・3 は不要）
 2. **runner を用意する**（agentic provider・local LLM の場合）: 手順は
    [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)
 3. **資格情報（Actions variable / secret）を設定する**:
@@ -202,7 +204,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
      > .github/workflows/ai-review.yml
    ```
 
-   複数モデルでの同時レビューにする場合は `ai-review.multi.yml` を使う。
+   複数モデルでの同時レビューにする場合は `ai-review.multi.yml`（`ai-review-multi.yml` を 1 つ呼ぶ）を、
+   provider ごとのジョブを自分で並べる場合は `ai-review.per-provider.yml` を使う。
 
 5. **動作確認**:
 
@@ -280,8 +283,44 @@ JSON 配列はラベルの AND 条件になる（すべてを持つ runner に�
 
 ## 複数モデルでの同時レビュー
 
-[`ai-review.multi.yml`](templates/ai-review.multi.yml) は同じ PR を複数の AI が並列にレビュー
-するテンプレート。各ジョブ ID が check 名の先頭になる（例 `codex / review`）ため、required
+同じ PR を複数の AI が並列にレビューし、見落としを相互に補う。構成は 2 つ。
+
+| 構成 | テンプレート | provider の追加・削除 | 有効化 | 必須チェック |
+| --- | --- | --- | --- | --- |
+| **multi を 1 つ呼ぶ（推奨）** | [`ai-review.multi.yml`](templates/ai-review.multi.yml) | 本リポジトリの `ai-review-multi.yml` の変更だけ（利用側の変更は不要） | ランナー内の決まったパス（`fixed-home-dir`）。Actions variable / secret は不要 | `<ジョブ ID> / ai-review-gate` の 1 本 |
+| provider ごとのジョブを並べる | [`ai-review.per-provider.yml`](templates/ai-review.per-provider.yml) | 利用側の wrapper を変える | provider ごとの Actions variable / secret | 個別ジョブ、またはテンプレート同梱の `ai-review-gate` |
+
+テンプレートの扱い（2026-12-05）: `ai-review.multi.yml` は `ai-review-multi.yml` を 1 つ呼ぶ形に置き換えた。
+それまでの provider ごとのジョブを並べる内容は `ai-review.per-provider.yml` へ移して残す（multi が呼ばない
+claude・grok・local LLM を使う場合や、variable / secret で provider ごとに有効化したい場合のため）。
+コピー済みの wrapper はそのまま動く（テンプレートの変更は利用側の wrapper に影響しない）。
+
+### multi を 1 つ呼ぶ構成
+
+使い方・集約の判定・Inputs・入れ子の制約は次節「ai-review-multi.yml」。要点:
+
+- 呼ぶ provider（現在は codex と gemini）はすべて必須。`ai-review-gate` は全 provider がレビューを実行して
+  通ったときだけ成功し、skip を認めるのは fork の PR と `skip-branch-prefixes` の一致だけ（fail-closed）
+- 資格情報は各 provider のランナー（ラベルは provider 名）のコンテナ内の決まったパス
+  （codex: `/opt/codex` / gemini: `/opt/gemini`）から読む。ランナーの用意は
+  [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)「決まったパス（multi 用）」
+
+**provider を multi に足す順番**（取り違えると、multi を使う全 repo の PR が止まる）:
+
+1. その provider のランナーを用意する（provider 名のラベル・決まったパスへのログイン済みディレクトリの
+   mount・sudo なし。ランナーグループのワークフロー制限を使う場合は、`review` ジョブを定義する
+   `ai-review.yml` の行で許可されていること）。ランナーが揃ったことを人が確かめる
+2. `ai-review-multi.yml` に provider のジョブを足し、`ai-review-gate` の `needs`・env・`PROVIDERS` を揃える
+   （`ai-review/scripts/multi-gate.test.mjs` が揃っていることを検査する）
+3. マージする。`latest` が動いた時点で、multi を使う全 repo の次の PR からその provider のジョブが並ぶ
+
+ランナーが無いままマージすると、その provider の `review` は割り当て待ちのまま進まず（24 時間で失敗）、
+`ai-review-gate` の結果も出ない。provider を外すときは逆の順（multi から外してマージ → ランナーを片付ける）。
+
+### provider ごとのジョブを並べる構成
+
+[`ai-review.per-provider.yml`](templates/ai-review.per-provider.yml) は provider ごとに `ai-review.yml` を
+呼ぶジョブを並べるテンプレート。各ジョブ ID が check 名の先頭になる（例 `codex / review`）ため、required
 status check には個別ジョブ、またはテンプレート同梱の集約 gate ジョブ `ai-review-gate` を
 required にする運用のどちらかを選ぶ。
 

@@ -11,8 +11,9 @@ name: AI PR review (reusable)
 #       with:
 #         provider: codex
 #
-# 複数モデルでの同時レビュー（見落としの相互補完）は、wrapper にジョブを provider ごとに
-# 並べる（ai-review/templates/ai-review.multi.yml）。各 reviewer は `reviewer-id` で識別
+# 複数モデルでの同時レビュー（見落としの相互補完）は、ai-review-multi.yml を 1 つ呼ぶ
+# （ai-review/templates/ai-review.multi.yml。中で provider ごとに本 workflow を呼ぶ）か、wrapper に
+# ジョブを provider ごとに並べる（ai-review/templates/ai-review.per-provider.yml）。各 reviewer は `reviewer-id` で識別
 # されるマーカー付きで PR レビューを投稿し、スレッドの自動 resolve も自分の投稿分に限る
 # ため、同一 PR 上で互いの指摘を閉じ合わない。
 #
