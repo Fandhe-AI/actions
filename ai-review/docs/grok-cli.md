@@ -266,7 +266,7 @@ code）は本人が行う。
    コンテナを出ると消える）。
 
    ```bash
-   docker run --rm -it ubuntu:24.04 bash
+   docker run --rm -it --name grok-trial ubuntu:24.04 bash
    # 以降はコンテナ内（root）
    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq
    useradd -m -u 1001 -s /bin/bash reviewer
@@ -282,17 +282,21 @@ code）は本人が行う。
    PLATFORM=linux-x86_64
    OBJ="agent-host-${GROK_VERSION}-${PLATFORM}"
    mkdir -p ~/bin && cd ~/bin
-   curl -fsSLO "https://x.ai/cli/unified/${OBJ}"
-   curl -fsSLO "https://x.ai/cli/unified/${OBJ}.sha256"
-   sha256sum -c "${OBJ}.sha256"
-   chmod 755 "${OBJ}" && ln -sf "${OBJ}" grok
+   if curl -fsSLO "https://x.ai/cli/unified/${OBJ}" \
+     && curl -fsSLO "https://x.ai/cli/unified/${OBJ}.sha256" \
+     && sha256sum -c "${OBJ}.sha256"; then
+     chmod 755 "${OBJ}" && ln -sf "${OBJ}" grok
+   else
+     echo "取得または照合に失敗した。本体を消して中止する"; rm -f "${OBJ}" grok
+   fi
    export PATH="$HOME/bin:$PATH" GROK_HOME=/opt/grok GROK_DISABLE_AUTOUPDATER=1 GROK_MEMORY=0
    unset XAI_API_KEY
    grok --version
    ```
 
-   `grok --version` が動かなければ、旧来の系統の本体（`https://x.ai/cli/grok-<版>-<OS>-<arch>`。
-   照合用のファイルは無い）で試し、どちらを使ったかを記録する。
+   「中止する」と出たら、以降の手順に進まない（照合できない本体を実行しない）。照合に
+   成功しても `grok --version` が動かなければ、そこで止めて結果を記録する（照合用の
+   ファイルが無い旧来の系統には切り替えない）。
 
 3. 使うフラグが今の版にあるかを確かめる。
 
@@ -394,8 +398,10 @@ code）は本人が行う。
 11. 実行の後の使用量を、手順 5 と同じ場所で控える。`stat -c '%a %U %Y' /opt/grok/auth.json`
     で更新時刻を見て、手順 4 と比べる。`ls /opt/grok` で作られたものの名前を控える。
 
-12. 片付け: `grok logout` でローカルの資格情報を消し、`exit` でコンテナを出る（`--rm`
-    なのでコンテナごと消える）。`grok logout` がサーバー側のセッションも失効させるかは
+12. 片付け: `grok logout` でローカルの資格情報を消す。`exit` を 2 回実行する（1 回目で
+    reviewer のシェルから root のシェルへ戻り、2 回目でコンテナが終わる。`--rm` なので
+    コンテナごと消える）。VM 側で `docker ps -a --filter name=grok-trial` が何も出さない
+    ことを確かめる。`grok logout` がサーバー側のセッションも失効させるかは
     **未確認**。アカウントの設定でセッションの一覧と失効ができるなら、そこで失効させる。
 
 ### 記録する項目
@@ -404,7 +410,7 @@ code）は本人が行う。
 
 | 項目 | 書くこと |
 | --- | --- |
-| 実施日時・CLI の版 | `grok --version` の出力、使った系統（unified / 旧来）、`sha256sum -c` の成否 |
+| 実施日時・CLI の版 | `grok --version` の出力、`sha256sum -c` の成否 |
 | 試したコンテナ | 起動の仕方（手順 1 のとおりか。Docker の既定の seccomp・AppArmor のままか）。ランナーのコンテナと設定が違うため、サンドボックスの結果はこの条件つきで扱う |
 | フラグの有無 | 手順 3 の「有り / 無し」の一覧 |
 | ログインの可否 | device code の承認後にログインできたか。`auth.json` の権限と所有者（手順 4） |
@@ -422,7 +428,7 @@ code）は本人が行う。
 
 - 署名: 配布物の署名・公開鍵の有無。`.sha256` は配布元と同じ場所にしかない。
 - unified の本体を `grok` という名前のリンクで呼んで動くか。unified と旧来の系統で、
-  フラグや認証の挙動に差があるか。
+  フラグや認証の挙動に差があるか（手順書は照合できる unified だけを使う）。
 - `--json-schema` が使えるか（今の版の `--help` に載るか）。
 - 書き込めない `GROK_HOME` で、トークンの更新後に書き戻せないときの挙動。更新用トークンが
   使うたびに替わるか。
