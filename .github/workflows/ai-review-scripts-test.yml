@@ -2,10 +2,11 @@ name: ai-review scripts test
 
 # ai-review の同梱スクリプト（ai-review/scripts/*.mjs）の単体テスト（node --test）。
 # 履歴整形の純関数を fixture で検査する。ai-review.yml の preflight の判定と review ジョブの
-# home-dir 検証も、workflow の run: 本文を取り出して bash で検査する。ネットワーク・gh は使わない。
+# home-dir 検証、ai-review-multi.yml の集約の判定も、workflow の run: 本文を取り出して bash で検査する。
+# ネットワーク・gh は使わない。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
-# （ai-review/scripts/・ai-review.yml に触れない PR では報告されず、必須にするとマージできなくなる）。
+# （ai-review/scripts/・ai-review.yml・ai-review-multi.yml に触れない PR では報告されず、必須にするとマージできなくなる）。
 
 # main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
 # （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
@@ -15,6 +16,7 @@ on:
     paths:
       - ai-review/scripts/**
       - .github/workflows/ai-review.yml
+      - .github/workflows/ai-review-multi.yml
       - .github/workflows/ai-review-scripts-test.yml
   workflow_call:
 
