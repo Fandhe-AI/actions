@@ -28,7 +28,7 @@ GitHub Free の org（Fandhe-AI 自身を Free にした場合と、別の Free 
 | Require actions to be pinned to a full-length commit SHA | **使えない**。公式は「Reusable workflows can still be referenced by tag.」とするが、action は自 org のものも SHA 固定が要る。reusable workflow の中の `Fandhe-AI/actions/<name>@latest` が該当するかは公式に記述が無い（推測: 弾かれる） | 同左 |
 
 - 呼び出された reusable workflow の中の action に許可ポリシーが及ぶかは、公式に記述が無い。及ぶ前提で、部品ごとの表の「Actions の許可ポリシー」の列をすべて許可する（推測）。
-- 外部の fork PR は、org の「Approval for running fork pull request workflows from contributors」を **All external contributors**（`all_external_contributors`）にすることを推奨する。メンバーが承認するまで workflow が動かない。承認者は workflow と `exclude` などの入力の変更を確かめる。`codex / review` などの AI レビューは fork PR では動かない（`preflight` の `if`）ので、fork PR を止める手段にはならない。
+- 外部の fork PR は、org の「Approval for running fork pull request workflows from contributors」を **All external contributors**（`all_external_contributors`）にすることを推奨する。メンバーが承認するまで workflow が動かない。承認者は workflow と `exclude` などの入力の変更を確かめる。AI レビューは fork PR ではレビューを実行せず（各 provider の `preflight` の `if`）、必須の `ai-review / ai-review-gate` も fork PR を対象外として通すので、fork PR を止める手段にはならない。
 
 ## 3. 部品ごとの設定
 
