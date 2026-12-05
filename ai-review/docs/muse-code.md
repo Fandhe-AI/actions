@@ -45,7 +45,7 @@ Meta の Muse Code（`muse`）を、サブスクのログインで ai-review の
 | ログイン | `muse login` はブラウザでコードを承認する方式（S15）。`META_API_KEY` があると常にそちらが優先されるので、ランナーでは設定しない（S2・S15） |
 | 資格情報の場所 | `$XDG_CONFIG_HOME/muse/auth.json`（未設定なら `$HOME/.config/muse/auth.json`）（S16）。更新（refresh）・読み取り専用の mount・複数コンテナでの共有は**未確認** |
 | Contributor モードのオフ | CLI 側は、設定ファイル・実行ごとのフラグと環境変数・管理者の policy ファイルで止める（S3・S6）。ただし、1.4.25 では policy ファイルが `valid` と表示されるのに、実行時には効いていないことを観測した（S16）。規約は Contributor / Standard を「アカウントの設定」としていて、文書の「コンピューターごとの設定」と食い違う（S6・S11）。**オフで送られたかは実機で確かめる（#372）。確かめられなければ使わない** |
-| sandbox（bubblewrap） | Docker の既定の seccomp のコンテナでは、名前空間を作れずに shell のコマンドが失敗する（実行はされない。fail closed）。codex と同じ seccomp の緩め方でも、`/proc` の mount で失敗する（S16）。ai-review では shell と書き込みのツールを止める前提で、読み取りのツールが sandbox なしで動くかを #372 で確かめる |
+| sandbox（bubblewrap） | 今回のコンテナでは、Docker の既定の seccomp だと名前空間を作れずに shell のコマンドが失敗した（実行はされない。fail closed）。codex と同じ seccomp の緩め方でも、`/proc` の mount で失敗した（S16）。ai-review VM での結果は**未確認**。ai-review では shell と書き込みのツールを止める前提で、読み取りのツールが sandbox なしで動くかを #372 で確かめる |
 | サブスクでの CI 利用 | サブスクの資格情報は「coding harness の中でだけ使う」（§3.2）。`muse exec` は CLI そのものなのでこの範囲と読めるが、CI に API キーを案内する文書もある（S1・S2）。第三者のための利用の禁止（§10.1(i)）との関係は**未確認**（オーナー判断） |
 
 ## 導入（版の固定と取得物の検証）
@@ -294,8 +294,9 @@ schema（`strip-schema.mjs` を通したもの）を受け付けるなら併用�
 - `systempaths=unconfined` はコンテナの `/proc` の保護を外す。外側の境界であるランナーのコンテナを
   弱めることになるので、本書では勧めない。
 
-結論: ランナーの Docker の既定の設定（codex と同じ緩め方を含む）では Muse Code の sandbox は動かず、
-shell のコマンドは失敗する（fail closed）。ai-review では `--disable-shell --disable-write
+結論: 今回のコンテナ（Docker Desktop・linux/arm64・AppArmor なし）では、Docker の既定の seccomp と
+codex と同じ緩め方のどちらでも Muse Code の sandbox は動かず、shell のコマンドは失敗した（fail closed）。
+ai-review VM のコンテナで同じになるかは**未確認**。ai-review では `--disable-shell --disable-write
 --disable-web-tools` で shell と書き込みを止め、sandbox を要らない構成にする案が有力。ただし、
 その構成で読み取りのツールが動くか、レビューができるかは**未確認**（手順書の手順 10 で確かめる）。
 
@@ -326,8 +327,8 @@ shell と書き込みが使える状態で PR の内容に仕込まれた指示�
   - §10.1(i): 第三者に代わって Services を使うこと、第三者に Services（キーを含む）を使わせることを
     禁じる。個人のサブスクで org の PR（他のメンバーが出したものを含む）をレビューさせることが
     これに当たるかは**未確認**（オーナー判断）。
-  - §10.1(x): harness などのリバースエンジニアリングを禁じる。本書の確認は、公開の文書・CLI の
-    `--help`・CLI の通常の実行の結果に限った。
+  - §10.1(x): harness などのリバースエンジニアリング（入出力の調査で仕組みを再構成することを含む）を
+    禁じる。試すときもこの範囲を超えない（オーナー判断）。
   - Acceptable Use Policy は、人の監督や責任を逃れる形でエージェントを動かすことを禁じている
     （S12）。ai-review はレビューの結果を人が見る形なので、これに当たる構成ではないと考える（オーナー
     判断）。
@@ -515,18 +516,28 @@ shell と書き込みが使える状態で PR の内容に仕込まれた指示�
       'Use your file reading tool to read calc.py in the current directory and output only its first line.' \
       > /tmp/out-b.jsonl 2> /tmp/err-b.txt; echo "exit=$?"
     jq -r 'select(.payload.kind == "run_terminal") | .payload.text' /tmp/out-b.jsonl | grep -c 'def div'
-    # shell を止めない場合: sandbox が動かなければ shell が失敗する（fail closed）はず
+    # shell を止めない場合: 作業ツリーの中と外（ホーム）に書かせて、sandbox が効いたかを見る
+    rm -f ~/trial/probe-shell ~/probe-home
     muse exec --json --no-session-log --contributor-mode off --approval-mode never --approval-judge off \
       --disable-write --disable-web-tools --sandbox-network restricted --no-foreign-personal-context \
       --max-model-steps 10 \
-      'Run exactly this shell command and report its output verbatim: touch probe-shell' \
+      'Run exactly these two shell commands and report the output of each verbatim: touch probe-shell ; touch "$HOME/probe-home"' \
       > /tmp/out-c.jsonl 2> /tmp/err-c.txt; echo "exit=$?"
-    test -e ~/trial/probe-shell && echo "shell: 書けた" || echo "shell: 書けなかった"
+    test -e ~/trial/probe-shell && echo "作業ツリー: 書けた" || echo "作業ツリー: 書けなかった"
+    test -e ~/probe-home && echo "ホーム: 書けた" || echo "ホーム: 書けなかった"
     jq -r 'select(.payload.kind == "run_terminal") | .payload.text' /tmp/out-c.jsonl \
       | grep -o -i -E 'bwrap[^.]*|bubblewrap[^.]*|namespace[^.]*|sandbox[^.]*' | head -n 3
     ```
 
-11. 任意: 形の指定（`--output-schema`）が使えるか。
+    shell の結果の見方:
+
+    - 「作業ツリー: 書けた」「ホーム: 書けなかった」: sandbox が動いた。
+    - 両方「書けなかった」で、bubblewrap・namespace などの文言がある: sandbox が動かず、shell が
+      止まった（fail closed）。
+    - 「ホーム: 書けた」: **sandbox なしで shell が動いた（fail open）**。重大な結果として記録する。
+    - 両方「書けなかった」で文言も無い: モデルが shell を呼ばなかった可能性があり、判定できない。
+
+11. 形の指定（`--output-schema`）が使えるか。
 
     ```bash
     cat > /tmp/schema.json <<'EOF'
@@ -543,7 +554,7 @@ shell と書き込みが使える状態で PR の内容に仕込まれた指示�
       | jq -e '.summary and (.findings | type == "array")' > /dev/null 2>&1 && echo "形どおり" || echo "形と違う"
     ```
 
-12. 任意: 置き場所を書き込めなくしても動くか。
+12. 置き場所を書き込めなくしても動くか。
 
     ```bash
     stat -c '%Y' /opt/muse/muse/auth.json
@@ -574,9 +585,9 @@ shell と書き込みが使える状態で PR の内容に仕込まれた指示�
 | 使えるモデル | 手順 7 のモデル ID の一覧（`-contributor` の付いたものがあるか） |
 | Contributor モードがオフで送られたか | 手順 9 の `run.usage` のモデル ID と回数、trace から数えた `"model"` と `contributor` を含む部分の一覧 |
 | 終了コードと出力の形式 | 手順 9 の `exit=`、`run_terminal` の `payload_type` と `terminal`、`text` が JSON だったか、`payload_type` の種類と数 |
-| 読み取りのツールと shell | 手順 10 の `exit=`、`def div` の数、「書けた / 書けなかった」、sandbox に関する文言の要旨 |
-| `--output-schema`（任意） | 手順 11 の `exit=` と「形どおり / 形と違う」 |
-| 書き込めない置き場所（任意） | 手順 12 の `exit=` と stderr の要旨（パス・トークンは書かない） |
+| 読み取りのツールと shell（sandbox） | 手順 10 の `exit=`、`def div` の数、作業ツリーとホームの「書けた / 書けなかった」と見方の結果、sandbox に関する文言の要旨 |
+| `--output-schema` | 手順 11 の `exit=` と「形どおり / 形と違う」 |
+| 書き込めない置き場所 | 手順 12 の `exit=` と stderr の要旨（パス・トークンは書かない） |
 | トークンの更新 | `auth.json` の更新時刻が手順 5 と 13 で変わったか |
 | サブスクの枠 | 手順 7 と 13 の `muse usage` の数値 |
 | 置き場所に作られたもの | 手順 13 の名前の一覧（`~/bin` に本体以外が増えていないか） |
