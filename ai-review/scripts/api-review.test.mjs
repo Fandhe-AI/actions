@@ -1,0 +1,196 @@
+// api-review.mjs の単体テスト（node --test。ローカルの HTTP サーバーだけを使い、外部へは接続しない）。
+// 要求の送り方（#459: fetch の 300 秒のヘッダー待ちを避けるため node:http(s) で送る）を確かめる。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const script = join(dirname(fileURLToPath(import.meta.url)), 'api-review.mjs');
+
+const reply = JSON.stringify({
+  model: 'test-model',
+  choices: [{ finish_reason: 'stop', message: { content: '{"summary":"ok"}' } }],
+  usage: { prompt_tokens: 1, completion_tokens: 1 },
+});
+
+// handler(req, res, body) で応答するサーバーを立て、受けた要求を記録する
+async function serve(handler) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      handler(req, res, body);
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () => new Promise(resolve => server.close(resolve)),
+  };
+}
+
+// api-review.mjs を子プロセスで動かす（サーバーが応答できるよう非同期で待つ）
+async function run(baseUrl, extraEnv = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-api-'));
+  try {
+    const input = join(dir, 'in');
+    mkdirSync(input);
+    writeFileSync(join(dir, 'prompt.md'), 'レビューしてください');
+    writeFileSync(join(dir, 'schema.json'), '{}');
+    writeFileSync(join(input, 'pr.diff'), 'diff --git a/x b/x\n');
+    writeFileSync(join(input, 'changed-files.txt'), 'x\n');
+    writeFileSync(join(input, 'meta.json'), JSON.stringify({ base_sha: 'b', head_sha: 'h', merge_base: 'm', context_lines: 3 }));
+    const outPath = join(dir, 'out.txt');
+    const child = spawn(
+      process.execPath,
+      [script, join(dir, 'prompt.md'), input, join(dir, 'schema.json'), outPath],
+      {
+        env: {
+          PATH: process.env.PATH,
+          AI_REVIEW_API_BASE_URL: baseUrl,
+          AI_REVIEW_MODEL: 'test-model',
+          AI_REVIEW_API_KEY: 'test-key',
+          AI_REVIEW_RESPONSE_FORMAT: 'none',
+          AI_REVIEW_REQUEST_TIMEOUT_SECONDS: '60',
+          ...extraEnv,
+        },
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', c => (stdout += c));
+    child.stderr.on('data', c => (stderr += c));
+    const status = await new Promise(resolve => child.on('close', resolve));
+    let out = null;
+    try {
+      out = readFileSync(outPath, 'utf8');
+    } catch {
+      /* 書かれていない */
+    }
+    return { status, stdout, stderr, out };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('応答ヘッダーが遅くても応答を書き出す', async () => {
+  const srv = await serve((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(reply);
+    }, 1500);
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.out, '{"summary":"ok"}');
+    assert.equal(srv.requests.length, 1);
+    const [req] = srv.requests;
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(req.headers.authorization, 'Bearer test-key');
+    assert.equal(req.headers['content-type'], 'application/json');
+    const sent = JSON.parse(req.body);
+    assert.equal(sent.model, 'test-model');
+    assert.equal(sent.stream, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('5xx は unexpected status で失敗する', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(503, 'Service Unavailable');
+    res.end('busy');
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /unexpected status 503 Service Unavailable: busy/);
+    assert.equal(r.out, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('リダイレクトには従わず、転送先へ要求を送らない', async () => {
+  const target = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(reply);
+  });
+  const srv = await serve((_req, res) => {
+    res.writeHead(307, { location: `${target.url}/chat/completions` });
+    res.end();
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /unexpected status 307/);
+    assert.equal(target.requests.length, 0);
+    assert.equal(r.out, null);
+  } finally {
+    await srv.close();
+    await target.close();
+  }
+});
+
+test('本文の途中で接続が切れたら error sending request で失敗する', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+    res.write('{"model":');
+    setTimeout(() => res.socket.destroy(), 100);
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /error sending request: /);
+    assert.equal(r.out, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('http / https 以外の送信先は送らずに失敗する', async () => {
+  const r = await run('ftp://127.0.0.1/v1');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /error sending request: Error: unsupported protocol ftp:/);
+});
+
+test('資格情報入りの URL へは送らずに失敗する', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(reply);
+  });
+  try {
+    const r = await run(srv.url.replace('http://', 'http://user:pw@'));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /error sending request: Error: credentials in URL are not allowed/);
+    assert.equal(srv.requests.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('先頭に BOM がある応答も読める', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('\uFEFF' + reply);
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.out, '{"summary":"ok"}');
+    assert.equal(srv.requests[0].headers['accept-encoding'], 'identity');
+  } finally {
+    await srv.close();
+  }
+});

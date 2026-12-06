@@ -8,7 +8,11 @@
 //
 // 本スクリプトは PR が改変できない信頼済み参照（呼び出された workflow と同一 SHA の
 // Fandhe-AI/actions checkout）から実行される。依存パッケージは使わない（Node.js 組み込みの
-// fetch / crypto のみ）。
+// http / https / crypto のみ）。
+//
+// 組み込みの fetch（undici）は応答ヘッダーを 300 秒（headersTimeout）しか待たず、thinking の長い
+// モデルの非ストリーミング応答が AI_REVIEW_REQUEST_TIMEOUT_SECONDS に関係なく `fetch failed` で
+// 切れるため、node:http / node:https で送る（#459）。待ち時間の上限は全体のタイムアウトだけにする。
 //
 // 使い方: node api-review.mjs <prompt.md> <input-dir> <strict-schema.json> <out.txt>
 //   strict-schema.json は strip-schema.mjs で簡約した schema
@@ -27,6 +31,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { historyWithinBudget } from './collect-review-history.mjs';
 
@@ -152,27 +158,81 @@ if (responseFormat === 'json_schema') {
   body.response_format = { type: 'json_object' };
 }
 
-const headers = { 'content-type': 'application/json' };
+// node:http(s) は圧縮を展開しないので、非圧縮（identity）を明示して受け取る
+const headers = {
+  'content-type': 'application/json',
+  accept: 'application/json',
+  'accept-encoding': 'identity',
+  'user-agent': 'fandhe-ai-review',
+};
 if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+
+// POST して { status, statusText, text } を返す。node:http(s) はリダイレクトに従わないので、
+// 3xx は下の非 2xx として失敗にする（Location 先へ Authorization ヘッダを持ち越させない）。
+// 応答ヘッダー・本文の待ち時間に個別の上限は付けず、signal（全体のタイムアウト）だけで打ち切る。
+// fetch に合わせて、資格情報入りの URL は送らずに失敗にし、本文先頭の BOM は除く。本文は上限を超えたら打ち切る。
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+function postJson(url, reqHeaders, payload, signal) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try {
+      u = new URL(url);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    if (u.username || u.password) {
+      reject(new Error('credentials in URL are not allowed'));
+      return;
+    }
+    const send = u.protocol === 'https:' ? httpsRequest : u.protocol === 'http:' ? httpRequest : null;
+    if (send === null) {
+      reject(new Error(`unsupported protocol ${u.protocol}`));
+      return;
+    }
+    const data = Buffer.from(payload, 'utf8');
+    const req = send(u, { method: 'POST', headers: { ...reqHeaders, 'content-length': data.length }, signal }, res => {
+      const chunks = [];
+      let size = 0;
+      res.on('data', c => {
+        size += c.length;
+        if (size > MAX_RESPONSE_BYTES) {
+          req.destroy(new Error(`response exceeds ${MAX_RESPONSE_BYTES} bytes`));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode ?? 0, statusText: res.statusMessage ?? '', text: text.replace(/^\uFEFF/, '') });
+      });
+      res.on('error', reject);
+      // 本文の途中で接続が切れた（end が来ない）ときも失敗にする
+      res.on('close', () => {
+        if (!res.complete) reject(new Error('response closed before completion'));
+      });
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
 
 let res;
 try {
-  res = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
+  res = await postJson(
+    `${baseUrl}/chat/completions`,
     headers,
-    body: JSON.stringify(body),
-    // リダイレクト先へ Authorization ヘッダを持ち越させない（別ホストへの資格情報送出を防ぐ）
-    redirect: 'error',
-    signal: AbortSignal.timeout(Math.max(30, timeoutSeconds) * 1000),
-  });
+    JSON.stringify(body),
+    AbortSignal.timeout(Math.max(30, timeoutSeconds) * 1000),
+  );
 } catch (e) {
   // ネットワーク断・タイムアウトは一時エラーとして扱う（呼び出し側のリトライ対象）
   console.error(`error sending request: ${e?.name ?? 'Error'}: ${e?.message ?? e}`);
   process.exit(1);
 }
 
-const text = await res.text();
-if (!res.ok) {
+const text = res.text;
+if (res.status < 200 || res.status > 299) {
   // 応答本文は診断用に先頭だけ出す（呼び出し側は資格情報パターンをマスクしてから公開する）
   console.error(`unexpected status ${res.status} ${res.statusText}: ${text.slice(0, 500)}`);
   process.exit(1);
