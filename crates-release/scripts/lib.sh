@@ -52,3 +52,22 @@ check_no_symlink_segments() {
   done
   return 0
 }
+
+# resolve.sh が書いた plan.json（公開順）を読み、PLAN_NAMES（配列）と PLAN_VERSION に入れる。
+# サブシェルで呼ばないこと（fail の出力が捕まる）。形式が崩れていれば失敗する
+plan_load() {
+  local f n
+  : "${RUNNER_TEMP:?}"
+  f="${RUNNER_TEMP}/crates-release/plan.json"
+  { [ -f "${f}" ] && [ ! -L "${f}" ]; } || fail "plan.json is missing"
+  jq -e '(.packages | type == "array" and length >= 1)
+    and all(.packages[]; (keys | sort) == ["name", "version"]
+      and (.name | type == "string" and test("\\A[A-Za-z][A-Za-z0-9_-]{0,63}\\z"))
+      and (.version | type == "string"))' "${f}" > /dev/null 2>&1 || fail "plan.json is malformed"
+  PLAN_NAMES=()
+  while IFS= read -r n; do
+    PLAN_NAMES+=("${n}")
+  done < <(jq -r '.packages[].name' "${f}")
+  # shellcheck disable=SC2034 # 呼び出し側のスクリプトが使う
+  PLAN_VERSION="$(jq -r '.packages[0].version' "${f}")"
+}
