@@ -2,6 +2,8 @@ name: main full check
 
 # main への push で、本リポジトリの自己テストの workflow を全部実行する（Fandhe-AI/actions#227）。
 # 各 *-test.yml は PR では on.pull_request.paths で関係する分だけ実行し、main への push は起動しない。
+# ただし ci-complete-test.yml は pull_request を持たず、PR では ci.yml（#441）から呼ぶ予定。
+# それまでは main への push のこの workflow だけで実行する。
 # この workflow が workflow_call で全部を呼ぶので、触っていない部分の回帰も main で検出できる。
 # manifest の検証（validate-manifests.yml）も呼ぶ。main への push では main の HEAD を検証器と
 # 対象の両方に使うので、検証器を変えた PR のマージ後に、新しい検証器が main を通すことを確かめられる。
@@ -31,6 +33,8 @@ jobs:
     uses: ./.github/workflows/ai-review-scripts-test.yml
   changed-paths-test:
     uses: ./.github/workflows/changed-paths-test.yml
+  ci-complete-test:
+    uses: ./.github/workflows/ci-complete-test.yml
   crates-release-test:
     # 呼ばれる側の dry-run ジョブが id-token: write を要る（本体の publish ジョブの静的な宣言のため）
     permissions:
@@ -60,6 +64,7 @@ jobs:
     needs:
       - ai-review-scripts-test
       - changed-paths-test
+      - ci-complete-test
       - crates-release-test
       - lint-docs-test
       - main-red-issue-test
@@ -82,7 +87,7 @@ jobs:
           # success 以外（failure・cancelled・skipped）が 1 つでもあれば失敗にする。件数 0 も失敗にする
           total=$(jq 'length' <<<"${NEEDS_JSON}")
           bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"${NEEDS_JSON}")
-          if [ "${total}" -ne 11 ] || [ -n "${bad}" ]; then
+          if [ "${total}" -ne 12 ] || [ -n "${bad}" ]; then
             echo "::error::success 以外のジョブがある（対象 ${total} 件）"
             echo "${bad}"
             exit 1

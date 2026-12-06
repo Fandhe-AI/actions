@@ -64,6 +64,16 @@ jobs:
 uses: Fandhe-AI/actions/ci-complete@latest
 ```
 
+## テスト
+
+判定は `ci-complete/tests/test.sh` で検査する。`.github/workflows/ci-complete-test.yml` が main への push で
+`main-full-check.yml` から呼ばれ、ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行される。
+現時点では PR では実行されない。手元では次で実行できる。
+
+```bash
+bash ci-complete/tests/test.sh "$(command -v bash)" ci-complete/ci-complete.sh
+```
+
 ## 注意事項
 
 - **集約ジョブには `if: always()` が必須です。** 無いと上流の失敗で集約ジョブが skipped になり、
