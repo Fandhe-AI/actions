@@ -105,7 +105,7 @@ index_has_version() {
   INDEX_CKSUM=""
   mkdir -p -- "${RUNNER_TEMP}/crates-release" || fail "failed to create the work directory"
   tmp="$(mktemp "${RUNNER_TEMP}/crates-release/index.XXXXXX")" || fail "failed to create a temporary file"
-  code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --retry 3 \
+  code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 \
     -o "${tmp}" -w '%{http_code}' "https://index.crates.io/${path}" 2> /dev/null)" || {
     rm -f -- "${tmp}"
     fail "failed to query the crates.io index"

@@ -79,7 +79,7 @@ case "${sub}" in
     done < "${unpublished}"
     [ "${#args[@]}" -gt 0 ] || fail "the unpublished list is empty"
     unset CARGO_REGISTRY_TOKEN
-    cargo publish --dry-run --locked "${args[@]}"
+    cargo publish --registry crates-io --dry-run --locked "${args[@]}"
     ;;
   *) fail "unknown subcommand" ;;
 esac

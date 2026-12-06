@@ -23,5 +23,5 @@ else
   for n in "${PLAN_NAMES[@]}"; do
     args+=(-p "${n}")
   done
-  cargo package --locked "${args[@]}"
+  cargo package --registry crates-io --locked "${args[@]}"
 fi

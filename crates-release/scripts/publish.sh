@@ -25,7 +25,7 @@ poll_interval=20
 
 # 開始時刻などを書いたファイルの値（epoch 秒）。無い・形式不正は失敗
 read_epoch() {
-  local f="${work}/$1" v
+  local f="$1" v
   { [ -f "${f}" ] && [ ! -L "${f}" ]; } || fail "a recorded time is missing"
   v="$(cat -- "${f}")"
   [[ "${v}" =~ ^[0-9]{9,12}$ ]] || fail "a recorded time is malformed"
@@ -112,7 +112,7 @@ cmd_publish() {
   # このクレートだけを単独で作り直して照合する（公開の直前）
   { [ ! -e "${CARGO_TARGET_DIR}/package" ] && [ ! -L "${CARGO_TARGET_DIR}/package" ]; } \
     || fail "the package output directory already exists"
-  timeout --kill-after=10s 300s cargo package --no-verify --locked -p "${n}" \
+  timeout --kill-after=10s 300s cargo package --registry crates-io --no-verify --locked -p "${n}" \
     || fail "failed to rebuild the package before publishing"
   crates=("${CARGO_TARGET_DIR}/package/"*.crate)
   { [ "${#crates[@]}" -eq 1 ] && [ -f "${crates[0]}" ] && [ ! -L "${crates[0]}" ] \
@@ -129,12 +129,12 @@ cmd_publish() {
 
   # 時間の予算（§6.5）
   now="$(date +%s)"
-  started="$(read_epoch started)"
+  started="$(read_epoch "${RUNNER_TEMP}/crates-release-started")"
   limit=$((started + CR_PUBLISH_TIMEOUT_MINUTES * 60))
   [ $((now + budget_seconds + job_margin)) -le "${limit}" ] \
     || fail "not enough time left in the job to publish; re-run the failed jobs"
   if [ "${CR_AUTH}" = "oidc" ]; then
-    [ $((now + oidc_need)) -le $(($(read_epoch auth-started) + oidc_lifetime)) ] \
+    [ $((now + oidc_need)) -le $(($(read_epoch "${work}/auth-started") + oidc_lifetime)) ] \
       || fail "the OIDC token is about to expire; re-run the failed jobs"
   fi
 
@@ -142,7 +142,7 @@ cmd_publish() {
   state="unverified"
   out="$(mktemp "${work}/publish-out.XXXXXX")" || fail "failed to create a temporary file"
   CARGO_REGISTRY_TOKEN="${token}" timeout --kill-after=30s 600s \
-    cargo publish -p "${n}" --locked --no-verify > "${out}" 2>&1 || rc=$?
+    cargo publish --registry crates-io -p "${n}" --locked --no-verify > "${out}" 2>&1 || rc=$?
   # cargo の出力は workflow command に解釈されないよう整形して出す
   tr -c '[:print:]\n' '?' < "${out}" | sed 's/::/: :/g'
   rm -f -- "${out}"

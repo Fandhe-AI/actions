@@ -488,6 +488,16 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Record start time
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          # tools の取得は作業ディレクトリを消すため、その外に置く（timeout-minutes は取得中も消費される）
+          tmp="$(mktemp "${RUNNER_TEMP}/crates-release-started.XXXXXX")"
+          date +%s > "${tmp}"
+          mv -f -- "${tmp}" "${RUNNER_TEMP}/crates-release-started"
+
       - name: Fetch tools (the commit of this workflow)
         shell: bash
         env:
@@ -512,15 +522,6 @@ jobs:
           git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
           [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${TOOLS_SHA}" ] || fail
           echo "tools: ${TOOLS_REPOSITORY}@${TOOLS_SHA}"
-
-      - name: Record start time
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${RUNNER_TEMP:?}"
-          tmp="$(mktemp "${RUNNER_TEMP}/crates-release/started.XXXXXX")"
-          date +%s > "${tmp}"
-          mv -f -- "${tmp}" "${RUNNER_TEMP}/crates-release/started"
 
       - name: Validate inputs
         shell: bash
