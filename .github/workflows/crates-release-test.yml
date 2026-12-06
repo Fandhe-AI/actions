@@ -5,8 +5,9 @@ name: crates-release test
 #   dry-run       crates-release/tests/fixture（2 クレート）に対し、本体を mode: dry-run-only で実際に呼ぶ。
 #                 package・build・verify が実 cargo で通ることを確かめる。publish ジョブは if で skipped になり、
 #                 OIDC の取得・environment への接触は起きない。secrets は渡さず、fixture は公開しない名前を使う。
-# dry-run の id-token: write は、本体の publish ジョブが静的に宣言する権限を呼び出し側が上げられないために要る
-# （docs/crates-release.md §7.5）。fork の PR では id-token が下がるため起動できないことがある。
+# dry-run は auth: token の呼び出し側と同じく contents: read だけを渡す。本体の publish ジョブは permissions を
+# 宣言せず呼び出し側の権限を使うので、id-token: write が無くても run を開始できることをこの job で確かめる
+# （docs/crates-release.md §7.5）。
 # on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
 # （crates-release に触れない PR では報告されず、必須にするとマージできなくなる）。
 # main への push では起動せず、main-full-check.yml が workflow_call で呼ぶ。
@@ -55,13 +56,12 @@ jobs:
     name: dry-run
     permissions:
       contents: read
-      id-token: write
     uses: ./.github/workflows/crates-release.yml
     with:
       workspace: true
       version: 0.1.0
       mode: dry-run-only
-      auth: oidc
+      auth: token
       expected_sha: ${{ github.sha }}
       workspace-dir: crates-release/tests/fixture
       cargo-config-sha256: absent

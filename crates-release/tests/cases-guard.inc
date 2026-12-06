@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2163,SC2030,SC2031,SC2154,SC2155,SC2016,SC2153
-# guard-inputs.sh・config-guard.sh・rustup-setup.sh・lib.sh のケース（test.sh から source する）
+# guard-inputs.sh・config-guard.sh・id-token-guard.sh・rustup-setup.sh・lib.sh のケース（test.sh から source する）
 
 base_inputs() {
   export CR_CRATES="alpha beta" CR_WORKSPACE=false CR_VERSION=1.2.3 CR_MODE=dry-run-only CR_EXPECTED_SHA="" CR_AUTH=oidc
@@ -163,6 +163,32 @@ cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member
   run_sut config-guard.sh
   expect_ok "config-guard: cargo config の pin 一致"
 )
+
+# ---- id-token-guard.sh ----
+it_case() { # <desc> <期待: ok または失敗文> [VAR=value...]
+  local d="$1" want="$2" kv
+  shift 2
+  (
+    new_case
+    unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+    for kv in "$@"; do export "${kv}"; done
+    run_sut id-token-guard.sh
+    if [ "${want}" = ok ]; then expect_ok "id-token-guard: ${d}"; else expect_fail "id-token-guard: ${d}" "${want}"; fi
+    expect_no_leak "id-token-guard: ${d} (no leak)" "secret-request-token-value"
+    expect_no_leak "id-token-guard: ${d} (no leak url)" "https://token.example.invalid"
+  )
+}
+IT_URL="ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example.invalid/x?api-version=1"
+IT_TOKEN="ACTIONS_ID_TOKEN_REQUEST_TOKEN=secret-request-token-value"
+it_case "oidc で URL とトークンがある" ok CR_AUTH=oidc "${IT_URL}" "${IT_TOKEN}"
+it_case "oidc で両方とも無い" "cannot request an ID token" CR_AUTH=oidc
+it_case "oidc で URL だけ" "cannot request an ID token" CR_AUTH=oidc "${IT_URL}"
+it_case "oidc でトークンだけ" "cannot request an ID token" CR_AUTH=oidc "${IT_TOKEN}"
+it_case "oidc で空の値" "cannot request an ID token" CR_AUTH=oidc ACTIONS_ID_TOKEN_REQUEST_URL= ACTIONS_ID_TOKEN_REQUEST_TOKEN=
+it_case "token では無くてよい" ok CR_AUTH=token
+it_case "token で余計に渡されていても同じ" ok CR_AUTH=token "${IT_URL}" "${IT_TOKEN}"
+it_case "不正な auth" "invalid auth input" CR_AUTH=password
+it_case "auth が無い" "invalid auth input"
 
 # ---- rustup-setup.sh ----
 (

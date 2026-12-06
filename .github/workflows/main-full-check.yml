@@ -13,7 +13,7 @@ name: main full check
 # 呼ばれる側の concurrency の group は `<name>-test-${{ github.ref }}` で、この workflow の group
 # （main-full-check-...）と別名なので衝突しない（同名だと deadlock・取り消しの原因になる）。
 # 呼ばれる側の permissions は contents: read 以下（validate-manifests は {}）で、ここは contents: read を
-# 渡す（crates-release-test だけは dry-run ジョブが要るので id-token: write も渡す）。secrets は使わない。
+# 渡す。secrets は使わない。
 # 集約ジョブ（main-full-check-complete）は、全部の呼び出しが success であることだけを成功とする
 # （skipped・cancelled・failure は失敗）。
 
@@ -36,10 +36,6 @@ jobs:
   ci-complete-test:
     uses: ./.github/workflows/ci-complete-test.yml
   crates-release-test:
-    # 呼ばれる側の dry-run ジョブが id-token: write を要る（本体の publish ジョブの静的な宣言のため）
-    permissions:
-      contents: read
-      id-token: write
     uses: ./.github/workflows/crates-release-test.yml
   lint-docs-test:
     uses: ./.github/workflows/lint-docs-test.yml
