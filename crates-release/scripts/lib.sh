@@ -96,10 +96,11 @@ index_path() {
 }
 
 # index に <name> の <version> があるか。0 = 公開済み（yanked 含む）、1 = 未公開。INDEX_CKSUM に cksum を入れる。
+# 公開済みは当該版の行がちょうど 1 件のときだけ。0 件は未公開、2 件以上は cksum が同じでも失敗にする（再試行しない）。
 # INDEX_SOFT=1 のとき、取得の失敗・非 2xx・空の本文（一時的な不調）は 2 を返す（呼び出し側が上限付きで再試行する）。
 # 404 以外の失敗・解析不能・形式不正は失敗にする（「未公開」とみなさない）。サブシェルで呼ばないこと
 index_has_version() {
-  local name="$1" version="$2" path tmp code
+  local name="$1" version="$2" path tmp code found
   : "${RUNNER_TEMP:?}"
   path="$(index_path "${name}")" || fail "failed to compute the crates.io index path"
   [ -n "${path}" ] || fail "failed to compute the crates.io index path"
@@ -121,14 +122,19 @@ index_has_version() {
     [ "${INDEX_SOFT-}" = "1" ] && return 2
     fail "unexpected response from the crates.io index"
   fi
-  INDEX_CKSUM="$(jq -s -r --arg v "${version}" '
+  # 当該版の行が 0 件は ""、1 件は cksum、2 件以上は cksum になり得ない目印 "multiple" を出す
+  found="$(jq -s -r --arg v "${version}" '
     if length > 0 and all(.[]; type == "object" and (.vers | type == "string")
       and (.cksum | type == "string" and test("\\A[0-9a-f]{64}\\z")))
-    then ([.[] | select(.vers == $v) | .cksum] | .[0]) // ""
+    then [.[] | select(.vers == $v) | .cksum]
+      | if length == 0 then "" elif length == 1 then .[0] else "multiple" end
     else error("malformed") end' "${tmp}" 2> /dev/null)" || {
     rm -f -- "${tmp}"
     fail "the crates.io index response is malformed"
   }
   rm -f -- "${tmp}"
+  [ "${found}" != "multiple" ] \
+    || fail "the crates.io index has more than one entry for this version; the owner must check crates.io and the index"
+  INDEX_CKSUM="${found}"
   [ -n "${INDEX_CKSUM}" ]
 }
