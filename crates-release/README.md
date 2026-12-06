@@ -16,8 +16,13 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 - `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
 - `auth: token` のときは `CARGO_REGISTRY_TOKEN` secret を渡す。`auth: oidc` はトークン不要。
   secret は `secrets:` で名指しして渡し、`secrets: inherit` は使わない。
-- publish ジョブは `id-token: write` を要求するため、`auth: token` のときも呼び出し側の job に
-  `permissions: id-token: write` が要る（reusable workflow は呼び出し側が持つ権限までしか使えない）。
+- publish ジョブは permissions を宣言せず、呼び出し側の job の permissions をそのまま使う（package・build・verify は
+  `contents: read` だけを宣言する）。呼び出し側の job には `auth` に合わせて次だけを付ける。
+  - `auth: oidc`: `contents: read` と `id-token: write`
+  - `auth: token`: `contents: read` だけ（`id-token: write` は要らない）
+- 呼び出し側の job に足した権限は publish ジョブの全ステップから使える状態になる。呼び出し側は自分の契約テストで
+  この permissions を固定する（例: fandhe-frontend の `crates/xtask/tests/workflow_release_caller_contract.rs`）。
+- `auth: oidc` で `id-token: write` を渡し忘れると、publish ジョブの先頭（認証より前）で固定文で失敗する。
 - publish ジョブは `environment`（既定 `crates-io-release`）で動く。呼び出し側のリポジトリに同名の
   environment を作り、required reviewers と deployment branch policy（`main` のみ）を設定する。
 - 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。

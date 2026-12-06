@@ -23,14 +23,45 @@ if [ -n "${WORKFLOW}" ]; then
     fi
     if [ "${tools_n}" -ge "${guard_n}" ]; then t_ok "workflow: tools は job.workflow_sha で取得する"; else t_ng "workflow: job.workflow_sha の数" "${tools_n}"; fi
 
-    idn="$(grep -c -E 'id-token:[[:space:]]*write' "${WORKFLOW}" || true)"
-    idline="$(grep -n -E 'id-token:[[:space:]]*write' "${WORKFLOW}" | head -1 | cut -d: -f1)"
-    publine="$(grep -n -E '^  publish:' "${WORKFLOW}" | head -1 | cut -d: -f1)"
-    if [ "${idn}" -eq 1 ] && [ -n "${publine}" ] && [ -n "${idline}" ] && [ "${idline}" -gt "${publine}" ]; then
-      t_ok "workflow: id-token: write は publish ジョブだけ"
+    # 権限（docs/crates-release.md §7.5）。トップレベルに permissions を置かない（置くと宣言を持たない
+    # publish がそれを引き継ぐ）。publish は宣言を持たず呼び出し側の権限を使い、他のジョブは contents: read だけ
+    if grep -q -E '^permissions[[:space:]]*:' "${WORKFLOW}"; then
+      t_ng "workflow: トップレベルに permissions を置かない"
     else
-      t_ng "workflow: id-token: write の位置" "count=${idn} line=${idline} publish=${publine}"
+      t_ok "workflow: トップレベルに permissions を置かない"
     fi
+    idn="$(grep -c -E '^[[:space:]]*id-token[[:space:]]*:' "${WORKFLOW}" || true)"
+    if [ "${idn}" -eq 0 ]; then t_ok "workflow: id-token を宣言するジョブが無い"; else t_ng "workflow: id-token の宣言" "count=${idn}"; fi
+    # ジョブごとの permissions を「<job> <宣言>」の行に要約する（宣言なしは -、ブロックの中身は ; 区切り）
+    perms="$(awk '
+      function flush() { if (job != "") { print job " " (seen ? (body == "" ? "{}" : body) : "-") } }
+      /^jobs:[[:space:]]*$/ { injobs = 1; next }
+      injobs && /^[^[:space:]#]/ { flush(); job = ""; injobs = 0; next }
+      !injobs { next }
+      /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; sub(/:$/, "", job); seen = 0; body = ""; inperm = 0; next }
+      /^    permissions[[:space:]]*:/ {
+        seen = 1; rest = $0; sub(/^    permissions[[:space:]]*:[[:space:]]*/, "", rest)
+        if (rest != "") { body = rest; inperm = 0 } else { inperm = 1 }
+        next
+      }
+      inperm && /^      [^[:space:]]/ { line = $0; sub(/^ +/, "", line); sub(/[[:space:]]+#.*$/, "", line); body = (body == "" ? line : body ";" line); next }
+      inperm && /^    [^[:space:]]/ { inperm = 0 }
+      END { flush() }
+    ' "${WORKFLOW}")"
+    njobs="$(printf '%s\n' "${perms}" | grep -c . || true)"
+    if printf '%s\n' "${perms}" | grep -qx 'publish -'; then
+      t_ok "workflow: publish は permissions を宣言しない（呼び出し側の権限を使う）"
+    else
+      t_ng "workflow: publish の permissions" "${perms}"
+    fi
+    others="$(printf '%s\n' "${perms}" | grep -v -E '^publish ' || true)"
+    bad_jobs="$(printf '%s\n' "${others}" | grep -v -x -E '[A-Za-z0-9_-]+ contents: read' || true)"
+    if [ "${njobs}" -ge 4 ] && [ -n "${others}" ] && [ -z "${bad_jobs}" ]; then
+      t_ok "workflow: publish 以外のジョブは contents: read だけ（$((njobs - 1)) 件）"
+    else
+      t_ng "workflow: publish 以外のジョブの permissions" "${perms}"
+    fi
+    if grep -q -F 'id-token-guard.sh' "${WORKFLOW}"; then t_ok "workflow: publish で id-token の有無を確かめる"; else t_ng "workflow: id-token-guard.sh を呼ばない"; fi
     if grep -q -E 'secrets:[[:space:]]*inherit' "${WORKFLOW}"; then t_ng "workflow: secrets: inherit を使わない"; else t_ok "workflow: secrets: inherit を使わない"; fi
     if grep -q -E 'pull_request_target' "${WORKFLOW}"; then t_ng "workflow: pull_request_target を使わない"; else t_ok "workflow: pull_request_target を使わない"; fi
   )

@@ -80,9 +80,9 @@ concurrency:
 
 jobs:
   release:
-    permissions:
+    permissions: # この権限がそのまま publish ジョブの権限になる（§7.5）
       contents: read
-      id-token: write # auth: token でも必要（§7.5）
+      id-token: write # auth: oidc のときだけ。auth: token では contents: read だけにする
     uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁の SHA> # main YYYY-MM-DD
     with:
       crates: ${{ inputs.crate }}
@@ -159,9 +159,9 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | package | - | 常に | `ubuntu-latest` | 20 分 | `contents: read` | - | `crates_json` |
 | build | package | 常に | `build-runners` の matrix（fail-fast） | `build-timeout-minutes` | `contents: read` | - | なし |
 | verify | - | 常に（package と並行） | `ubuntu-latest` | `verify-timeout-minutes` | `contents: read` | - | なし |
-| publish | package・build・verify | `inputs.mode == 'publish'` | `ubuntu-latest` | `publish-timeout-minutes` | `contents: read`・`id-token: write` | `inputs.environment` | なし |
+| publish | package・build・verify | `inputs.mode == 'publish'` | `ubuntu-latest` | `publish-timeout-minutes` | 宣言しない（呼び出し側のジョブの権限。§7.5） | `inputs.environment` | なし |
 
-- workflow のトップレベルは `permissions: {}` とし、ジョブごとに付ける。`id-token: write` を持つのは publish だけ。
+- workflow のトップレベルには `permissions` を置かない。package・build・verify は各ジョブで `contents: read` だけを宣言し、publish は宣言を持たずに呼び出し側のジョブの権限を使う（§7.5）。トップレベルに置くと、宣言を持たない publish は呼び出し側ではなくそれを引き継ぐ（`permissions: {}` なら ID トークンを要求できなくなる）。ID トークンを要求できるのは publish だけ。
 - package と publish は `ubuntu-latest` に固定する。使い捨ての VM であること（前の run の状態が残らない）と GNU coreutils（`sha256sum`・`timeout`）を前提にするため。build と verify はビルドコードを動かすジョブで、runner は入力で選べる（verify は ubuntu 固定、build は matrix）。組織の 7 リポジトリはすべて public で、GitHub ホステッドの方針（[runner-policy.md](runner-policy.md)）と合う。private リポジトリでの self-hosted の利用は対象外とする。
 - ビルドコード（依存の `build.rs`・proc-macro）と呼び出し側のスクリプトを動かすのは build と verify だけで、どちらもジョブ出力を持たず、`GITHUB_OUTPUT` に書かない。publish が照合に使う値は package ジョブの出力だけ。
 - `CARGO_TARGET_DIR` は各ステップの `env` で `${{ runner.temp }}/crates-release-<用途>-target` にする（`runner` はジョブの `env` では使えない）。呼び出し側のビルドと共有しない。target のキャッシュは使わない。
@@ -256,7 +256,7 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 
 | 順 | ステップ | 上限 | 内容 |
 |---|---|---|---|
-| 1〜2 | 先頭 | - | §4.1 の 1・2。あわせて開始時刻を `${RUNNER_TEMP}/crates-release-started` に書く |
+| 1〜2 | 先頭 | - | §4.1 の 1・2。あわせて開始時刻を `${RUNNER_TEMP}/crates-release-started` に書く。続けて `auth: oidc` のときだけ `id-token-guard.sh` で ID トークンを要求できること（`ACTIONS_ID_TOKEN_REQUEST_URL`・`ACTIONS_ID_TOKEN_REQUEST_TOKEN` が空でないこと）を確かめ、無ければ固定文で失敗する（§7.5） |
 | 3 | checkout | 3 分 | §4.1 の 3 |
 | 4 | 設定の検査 | - | §4.1 の 4 |
 | 5 | Rust の準備 | 5 分 | §4.1 の 5 |
@@ -278,6 +278,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 |---|---|---|---|---|
 | `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
+| `id-token-guard.sh` | - | publish | `auth: oidc` で ID トークンを要求できないとき（呼び出し側のジョブに `id-token: write` が無い）、認証より前に固定文で失敗する（§7.5）。`auth: token` では何もしない | 新規 |
 | `config-guard.sh` | - | 全部 | `workspace-dir` から checkout のルートまでの Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
 | `resolve.sh` | - | 全部 | メンバー側の設定の検査（§4.2）・対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
@@ -287,7 +288,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
 | `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
 
-テスト（#405）は 2 層ある。(1) `crates-release/tests/test.sh`: cargo・curl・sleep・timeout・rustup を `$ROOT/bin` のスタブに差し替え、各サブコマンドの成功と失敗・ログに値が出ないこと・workflow の静的な不変条件（SHA 固定・`id-token: write` は publish だけ等）を確かめる。index の応答はスタブの curl が `$STUB_INDEX_DIR` のファイルから返す（本番スクリプトにテスト用の変数は入れない）。(2) `.github/workflows/crates-release-test.yml`: `scripts-test`（ubuntu・macOS の `/bin/bash` 3.2）と、fixture に対して本体を `mode: dry-run-only` で呼ぶ `dry-run`（publish は skipped で、OIDC・environment には触れない）。
+テスト（#405）は 2 層ある。(1) `crates-release/tests/test.sh`: cargo・curl・sleep・timeout・rustup を `$ROOT/bin` のスタブに差し替え、各サブコマンドの成功と失敗・ログに値が出ないこと・workflow の静的な不変条件（SHA 固定・トップレベルに `permissions` が無い・publish は `permissions` を宣言しない・他のジョブは `contents: read` だけ・`id-token` の宣言が無い等）を確かめる。index の応答はスタブの curl が `$STUB_INDEX_DIR` のファイルから返す（本番スクリプトにテスト用の変数は入れない）。(2) `.github/workflows/crates-release-test.yml`: `scripts-test`（ubuntu・macOS の `/bin/bash` 3.2）と、fixture に対して本体を `mode: dry-run-only`・`auth: token` で呼ぶ `dry-run`（publish は skipped で、OIDC・environment には触れない。呼び出し側の権限は `contents: read` だけで、`id-token: write` なしで run を開始できることも確かめる）。
 
 ## 6. 複数クレートの公開
 
@@ -405,9 +406,12 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 
 ### 7.5 権限
 
-- 呼び出し側の `uses:` のジョブに `contents: read` と `id-token: write` を付ける。呼ばれる側は権限を上げられない（「permissions can only be maintained or reduced—not elevated」）。
-- publish ジョブは `id-token: write` を静的に宣言するため、`auth: token` でも呼び出し側は `id-token: write` を付ける必要がある。付けないと、ジョブの条件（`if`）に関係なく run の開始時に失敗する見込み（未確認、§10）。
-- package・build・verify は `contents: read` だけ。
+- 呼び出し側の `uses:` のジョブの permissions は `auth` で分ける。`auth: oidc` は `contents: read` と `id-token: write`、`auth: token` は `contents: read` だけ。それ以外の権限は付けない。呼ばれる側は権限を上げられない（「The `GITHUB_TOKEN` permissions passed from the caller workflow can be only downgraded (not elevated) by the called workflow.」）。
+- publish ジョブは permissions を宣言せず、呼び出し側のジョブの権限をそのまま使う。package・build・verify は `contents: read` だけを宣言する。workflow のトップレベルには `permissions` を置かない（置くと publish はそれを引き継ぐ）。
+- publish が `id-token: write` を静的に宣言していたときは、呼び出し側が `id-token: write` を持たないと、ジョブの条件（`if`）に関係なく run の開始時に失敗した（`startup_failure`。`mode: dry-run-only` で publish が skipped になる run でも同じ）。fandhe-db の `auth: token` の dry-run（[run 47641183997](https://github.com/Fandhe-AI/fandhe-db/actions/runs/47641183997)）で確認済み。これが宣言をやめた理由。
+- 宣言を持たないジョブの権限: 呼ばれる側のジョブの権限は、呼び出し側のジョブの権限から始まり、呼ばれる側の workflow のトップレベル、ジョブの順に調整される（[Workflow syntax の「How permissions are calculated for a workflow job」](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#how-permissions-are-calculated-for-a-workflow-job)と[Reusing workflow configurations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusable-workflows)）。呼ばれる側でトップレベルもジョブも宣言しないときに呼び出し側の権限がそのまま使われることは、文書に直接の記述が無いため実機で確かめた（使い捨てのブランチで、宣言を持たない呼ばれる側のジョブが、呼び出し側が `id-token: write` を渡せば ID トークンを取得でき、`contents: read` だけなら要求用の環境変数が空、呼ばれる側のトップレベルが `permissions: {}` なら呼び出し側が渡しても空になることを観測した）。
+- `auth: oidc` なのに呼び出し側が `id-token: write` を渡さないときは、publish ジョブの先頭で `id-token-guard.sh` が固定文で失敗する（認証・公開より前）。`publish.sh publish` も空のトークンでは失敗するので、二重に止まる。
+- `auth: token` で呼び出し側が余計な権限（`id-token: write`・`contents: write` 等）を渡しても、公開の挙動は変わらない。publish ジョブで `GITHUB_TOKEN` を使うのは `actions/checkout`（`persist-credentials: false`）だけで、認証のステップ（`crates-io-auth-action`）は `auth: oidc` のときだけ動く。ただし渡された権限は publish ジョブの全ステップ（rustup・cargo を含む）から使える状態になるので、呼び出し側は自分の契約テストで permissions を固定する（例: fandhe-frontend の `workflow_release_caller_contract.rs`）。
 
 ### 7.6 トークン
 
@@ -460,7 +464,6 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | reusable workflow の中のジョブの OIDC トークンで、`repository`・`workflow_ref` が呼び出し側のものになり、crates.io の照合が呼び出し側の `release.yml` で通る | GitHub の文書と crates.io の実装を読んだ。実機は未確認 | (1) 公開しない確認: 呼び出し側（または本リポジトリの使い捨てのブランチ）から、`id-token: write` と `environment` を持つジョブの reusable workflow を呼び、ID トークンを取得して claim（`repository`・`workflow_ref`・`job_workflow_ref`・`environment`）だけをデコードして表示する（トークン自体は出さない）。(2) 最終確認: Phase 2 の fandhe-frontend（#408、OIDC 登録済み）の最初の `mode: publish`。照合が通らなければ認証のステップで止まり、アップロードは起きない |
 | environment が呼び出し側のリポジトリの environment として解決され、保護ルール（required reviewers・branch policy）が効く | 文書に明記が無い | 上の (1) のジョブで、deployment が呼び出し側のリポジトリに作られること、branch policy で許可していないブランチからの起動が止まることを見る |
 | environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
-| `auth: token` でも呼び出し側に `id-token: write` が要り、付けないと run の開始時に失敗する | 文書の「権限は上げられない」から導いた | #405 のテストの PR で、呼び出し側の権限から `id-token` を外した run を 1 回起こして結果を見る（その後戻す） |
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
