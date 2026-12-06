@@ -36,6 +36,8 @@ concurrency:
 
 jobs:
   release:
+    permissions:
+      contents: read
     uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
     with:
       crates: my-crate
@@ -74,8 +76,19 @@ Secrets: `CARGO_REGISTRY_TOKEN`（`auth: token` のときだけ）。
 
 他のアクションと異なり `@latest` ではなく、40 桁のコミット SHA で固定する（設計文書 §7.2）。
 
+SHA の取得（`main` の最新のコミットを使う場合）:
+
+```sh
+gh api repos/Fandhe-AI/actions/commits/main --jq .sha
+```
+
+更新するときは、呼び出し側のワークフローの `uses: ...crates-release.yml@<SHA>` の SHA を上のコマンドで得た
+新しい 40 桁の値に書き換え、PR でレビューしてからマージする。
+
 ## 注意事項
 
+- package ジョブは `ubuntu-latest` 固定（`runner-label` 入力はない。`docs/runner-policy.md` の例外を参照）。private リポジトリの self-hosted は対象外。
+- `auth: token` の Secret は呼び出し側のリポジトリの Settings > Secrets and variables > Actions に `CARGO_REGISTRY_TOKEN` として登録し、`secrets:` で渡す。
 - 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。

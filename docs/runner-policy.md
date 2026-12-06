@@ -124,6 +124,7 @@ reusable workflow ごとの runner 既定値:
 | `lint-docs` | `runner-label` | `ubuntu-latest` | なし（private は `gha-pool` を明示） |
 | `secret-scan` | `runner-label` | private: `gha-pool` / public: `ubuntu-latest` | あり |
 | `update-external` | `runner-json` | `'"ubuntu-latest"'` | なし（private は `'["self-hosted","gha-pool"]'` を明示） |
+| `crates-release` | なし（package ジョブは `ubuntu-latest` 固定） | `ubuntu-latest` | なし（下の例外を参照） |
 
 **注意**: `pages-deploy` と `rust-base-ci` の `runner-label` は
 既定値が `gha-pool` である（可視性での自動切替が無い）。既定値は private
@@ -131,6 +132,11 @@ reusable workflow ごとの runner 既定値:
 明示的に渡す必要がある。一方 `ai-review` の `preflight` / `post_feedback` は
 `github.event.repository.private` を見て既定値が自動切替するため、public リポジトリでも
 明示指定は不要（詳細は [`ai-review/docs/runner-exception.md`](../ai-review/docs/runner-exception.md)）。
+
+**例外: `crates-release`**: package（と publish）のジョブは `ubuntu-latest` に固定し、`runner-label` 入力を
+持たない。使い捨ての VM であること（前の run の状態が残らない）と GNU coreutils を前提にするため
+（`docs/crates-release.md` §6.3）。対象は public リポジトリの crates.io 公開で、private リポジトリでの
+self-hosted の利用は対象外とする。
 
 なお `rust-toolchain-setup` は self-hosted runner の永続環境で rustup を自己修復する
 Composite Action であり、private リポジトリ側での利用を想定している
