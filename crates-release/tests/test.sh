@@ -121,6 +121,10 @@ case "${1-}" in
       fail) echo "error: boom"; exit 101 ;;
       failpub) add_index "${name}" "${real}"; echo "error: timed out"; exit 101 ;;
       badsum) add_index "${name}" "0000000000000000000000000000000000000000000000000000000000000000" ;;
+      # 同じ版の行を 2 件書く（同じ cksum / 期待値が先 / 期待値が後）
+      dupsame) add_index "${name}" "${real}"; add_index "${name}" "${real}"; echo "Uploaded ${name}" ;;
+      dupfirst) add_index "${name}" "${real}"; add_index "${name}" "1111111111111111111111111111111111111111111111111111111111111111"; echo "Uploaded ${name}" ;;
+      duplast) add_index "${name}" "1111111111111111111111111111111111111111111111111111111111111111"; add_index "${name}" "${real}"; echo "Uploaded ${name}" ;;
       noindex) echo "Uploaded ${name}" ;;
     esac
     ;;

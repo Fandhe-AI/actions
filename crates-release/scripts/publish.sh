@@ -209,7 +209,8 @@ publish_one() {
   # 事後照合（20 秒間隔で最大 15 回）
   for ((i = 1; i <= poll_attempts; i++)); do
     prc=0
-    # 一時的な取得失敗（戻り値 2）は、この回の確認を飛ばして次の回へ進む（上限は poll_attempts）
+    # 一時的な取得失敗（戻り値 2）は、この回の確認を飛ばして次の回へ進む（上限は poll_attempts）。
+    # 当該版の行が 2 件以上なら index_has_version が待たずに失敗させる
     INDEX_SOFT=1 index_has_version "${n}" "${PLAN_VERSION}" || prc=$?
     if [ "${prc}" -eq 0 ]; then
       if [ "${INDEX_CKSUM}" != "${sha}" ]; then
