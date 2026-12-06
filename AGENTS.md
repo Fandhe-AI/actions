@@ -64,10 +64,7 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   `docs/crates-release.md` §7.2）
 - **権限最小化（P0/P1）**: ジョブ・ステップの `permissions` は必要最小限を明示する。
   `write` 権限の追加・`GITHUB_TOKEN` で足りる箇所への PAT 要求・secrets の注入範囲拡大は
-  根拠なしなら P0、根拠付きでも要精査（P1）。**ただし `crates-release.yml` の publish ジョブは permissions を
-  宣言せず、トップレベルにも置かないのが正しい**（呼び出し側の job の権限をそのまま使い、`auth: token` の
-  呼び出し側に `id-token: write` を要求しないため。他の 3 ジョブは `contents: read` を明示する。
-  `docs/crates-release.md` §7.5）
+  根拠なしなら P0、根拠付きでも要精査（P1）
 - **fork PR・信頼境界（P0）**: `pull_request_target` 等 secrets が露出するトリガーの追加、
   ai-review の fork PR 実行拒否・fail-closed 検証（sudo 不在検証・2 段 gate 等）の
   弱体化は P0。レビュー制御ファイルを PR の checkout（改変可能側）から読む構成への
