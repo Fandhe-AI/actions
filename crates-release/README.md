@@ -22,7 +22,8 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
   environment を作り、required reviewers と deployment branch policy（`main` のみ）を設定する。
 - 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。
 - 公開は取り消せない。認証の前にダイジェストを再照合し、公開の直前に作り直して照合し、公開後に index の
-  `cksum` を照合する。失敗したら「Re-run failed jobs」で再開する（公開済みで一致するものは飛ばす）。
+  `cksum` を照合する。index の照合は当該版の行がちょうど 1 件のときだけ行い、2 件以上なら失敗する。
+  失敗したら「Re-run failed jobs」で再開する（公開済みで一致するものは飛ばす）。
 
 ## セットアップ
 
