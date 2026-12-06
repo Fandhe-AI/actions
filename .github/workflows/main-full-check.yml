@@ -1,9 +1,8 @@
 name: main full check
 
 # main への push で、本リポジトリの自己テストの workflow を全部実行する（Fandhe-AI/actions#227）。
-# 各 *-test.yml は PR では on.pull_request.paths で関係する分だけ実行し、main への push は起動しない。
-# ただし ci-complete-test.yml は pull_request を持たず、PR では ci.yml（#441）から呼ぶ予定。
-# それまでは main への push のこの workflow だけで実行する。
+# 各 *-test.yml は workflow_call だけを持つ。PR では ci.yml が変更パスで判定して関係する分だけ呼び、
+# main への push はこの workflow が全部を呼ぶ。
 # この workflow が workflow_call で全部を呼ぶので、触っていない部分の回帰も main で検出できる。
 # manifest の検証（validate-manifests.yml）も呼ぶ。main への push では main の HEAD を検証器と
 # 対象の両方に使うので、検証器を変えた PR のマージ後に、新しい検証器が main を通すことを確かめられる。

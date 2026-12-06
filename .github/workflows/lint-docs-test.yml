@@ -3,18 +3,12 @@ name: lint-docs test
 # lint-docs.yml の changed-only と linter の実行の失敗の判定（lint-docs/tests/test.sh）を、workflow から取り出した run と
 # 実物の markdownlint-cli・yamllint（workflow の既定の版）で検査する回帰テスト。ubuntu（bash 5）と macOS（/bin/bash 3.2）で動かす。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
-# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
-# （lint-docs に触れない PR では報告されず、必須にするとマージできなくなる）。
+# PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
+# この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
 
-# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
-# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+# main への push では起動せず、main-full-check.yml が workflow_call で全部を呼ぶ（Fandhe-AI/actions#227）。
 
 on:
-  pull_request:
-    paths:
-      - lint-docs/**
-      - .github/workflows/lint-docs.yml
-      - .github/workflows/lint-docs-test.yml
   workflow_call:
 
 permissions:

@@ -3,8 +3,8 @@ name: ci-complete test
 # ci-complete の判定の回帰テスト（ci-complete/tests/test.sh）。skip を誤って合格にすると
 # 必須チェックが fail-open になるので、ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
-# on.pull_request は付けない。PR では Phase 1 の ci.yml（#441）から workflow_call で呼ぶ。
-# それまでは main への push の main-full-check.yml だけで実行する。
+# on.pull_request は付けない。PR では ci.yml が変更パスで判定して workflow_call で呼び、
+# main への push では main-full-check.yml が呼ぶ。
 
 on:
   workflow_call:

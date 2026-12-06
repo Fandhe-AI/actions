@@ -1,10 +1,14 @@
 name: ci
 
-# PR の CI をこの workflow に集める（Fandhe-AI/actions#441）。この段階では、変更パスから走らせる
-# テストを決める判定ジョブ changes だけを置く。11 本の *-test.yml の呼び出し
-# （if: needs.changes.outputs.<job ID> == 'true'）と集約ジョブ（ci-complete。
-# allow-skipped に needs.changes.outputs.skipped を渡し、if: always()）は #443 で足す。
-# job ID は .github/ci/select-tests.sh の対応表と一致させる（ci-complete は needs に無い ID を不合格にする）。
+# PR の CI をこの workflow に集める（Fandhe-AI/actions#441）。
+# changes が変更パスから走らせるテストを決め、11 本の *-test.yml を workflow_call で呼び、
+# 集約ジョブ ci-complete が合否をまとめる。ruleset で必須にするのは ci-complete だけで、
+# 個別の check（<job ID> / …）は必須にしない。
+# 呼び出しの if は != 'false'。output が欠けたときは skip せずテストを走らせる（fail-closed）。
+# 部品を足すときは、select-tests.sh の対応表・changes の outputs・呼び出しジョブ・ci-complete の needs を揃える
+# （job ID は対応表と一致させる。ci-complete は needs に無い ID を不合格にする）。
+# id-token: write は crates-release-test の呼び出しだけに付ける（呼ばれる側が上げられないため）。
+# validate-manifests.yml は呼ばない（呼ぶと check 名が変わり、必須の `validate manifests` が報告されなくなる）。
 # main への push は main-full-check.yml が全部を実行するので、この workflow は pull_request だけで起動する。
 
 on:
@@ -60,3 +64,87 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/ci/select-tests.sh
+
+  ai-review-scripts-test:
+    needs: [changes]
+    if: needs.changes.outputs.ai-review-scripts-test != 'false'
+    uses: ./.github/workflows/ai-review-scripts-test.yml
+
+  changed-paths-test:
+    needs: [changes]
+    if: needs.changes.outputs.changed-paths-test != 'false'
+    uses: ./.github/workflows/changed-paths-test.yml
+
+  ci-complete-test:
+    needs: [changes]
+    if: needs.changes.outputs.ci-complete-test != 'false'
+    uses: ./.github/workflows/ci-complete-test.yml
+
+  crates-release-test:
+    needs: [changes]
+    if: needs.changes.outputs.crates-release-test != 'false'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/crates-release-test.yml
+
+  lint-docs-test:
+    needs: [changes]
+    if: needs.changes.outputs.lint-docs-test != 'false'
+    uses: ./.github/workflows/lint-docs-test.yml
+
+  main-red-issue-test:
+    needs: [changes]
+    if: needs.changes.outputs.main-red-issue-test != 'false'
+    uses: ./.github/workflows/main-red-issue-test.yml
+
+  move-latest-tag-test:
+    needs: [changes]
+    if: needs.changes.outputs.move-latest-tag-test != 'false'
+    uses: ./.github/workflows/move-latest-tag-test.yml
+
+  rust-affected-test:
+    needs: [changes]
+    if: needs.changes.outputs.rust-affected-test != 'false'
+    uses: ./.github/workflows/rust-affected-test.yml
+
+  rust-base-ci-test:
+    needs: [changes]
+    if: needs.changes.outputs.rust-base-ci-test != 'false'
+    uses: ./.github/workflows/rust-base-ci-test.yml
+
+  secret-scan-test:
+    needs: [changes]
+    if: needs.changes.outputs.secret-scan-test != 'false'
+    uses: ./.github/workflows/secret-scan-test.yml
+
+  validate-manifests-test:
+    needs: [changes]
+    if: needs.changes.outputs.validate-manifests-test != 'false'
+    uses: ./.github/workflows/validate-manifests-test.yml
+
+  # 必須チェックにする集約ジョブ。if: always() が要る（省略・!cancelled() では needs の失敗で skip され、必須が通ってしまう）。
+  ci-complete:
+    name: ci-complete
+    if: always()
+    needs:
+      - changes
+      - ai-review-scripts-test
+      - changed-paths-test
+      - ci-complete-test
+      - crates-release-test
+      - lint-docs-test
+      - main-red-issue-test
+      - move-latest-tag-test
+      - rust-affected-test
+      - rust-base-ci-test
+      - secret-scan-test
+      - validate-manifests-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: Fandhe-AI/actions/ci-complete@latest
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          allow-skipped: ${{ needs.changes.outputs.skipped }}

@@ -283,6 +283,47 @@ if [ -f "${ROOT}/.github/workflows/ci.yml" ]; then
       fail=$((fail + 1))
     fi
   done
+
+  # 呼び出し・集約ジョブの整合（grep の行照合。needs は ci-complete の `      - <id>` 行）
+  CI_YML="${ROOT}/.github/workflows/ci.yml"
+  ok_if() { # name, grep -F/-x pattern args...
+    local name=$1
+    shift
+    total=$((total + 1))
+    if grep -q "$@" "${CI_YML}"; then
+      echo "ok   ${name}"
+    else
+      echo "FAIL ${name}"
+      fail=$((fail + 1))
+    fi
+  }
+  for id in "${ids[@]}"; do
+    ok_if "ci.yml calls ${id}" -xF "    uses: ./.github/workflows/${id}.yml"
+    ok_if "ci.yml if for ${id}" -xF "    if: needs.changes.outputs.${id} != 'false'"
+    ok_if "ci-complete needs ${id}" -xF "      - ${id}"
+  done
+  ok_if "ci-complete needs changes" -xF "      - changes"
+  ok_if "ci-complete if always" -xF "    if: always()"
+  ok_if "ci-complete allow-skipped" -F 'allow-skipped: ${{ needs.changes.outputs.skipped }}'
+
+  total=$((total + 1))
+  if grep -q "validate-manifests\.yml" "${CI_YML}" && grep -q "uses: .*validate-manifests\.yml" "${CI_YML}"; then
+    echo "FAIL ci.yml must not call validate-manifests.yml"
+    fail=$((fail + 1))
+  else
+    echo "ok   ci.yml does not call validate-manifests.yml"
+  fi
+
+  # *-test.yml は workflow_call だけ（pull_request を持つと PR で二重に起動する）
+  for f in "${ROOT}"/.github/workflows/*-test.yml; do
+    total=$((total + 1))
+    if grep -Eq '^  pull_request(_target)?:|^on: *\[?.*pull_request' "${f}"; then
+      echo "FAIL ${f##*/} has pull_request trigger"
+      fail=$((fail + 1))
+    else
+      echo "ok   ${f##*/} has no pull_request trigger"
+    fi
+  done
 fi
 
 echo "${total} checks, ${fail} failed"
