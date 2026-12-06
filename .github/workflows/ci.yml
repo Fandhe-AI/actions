@@ -144,9 +144,14 @@ jobs:
       - validate-manifests-test
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - uses: Fandhe-AI/actions/ci-complete@latest
+      # PR 内の action を読む（@latest は main の版で、main 側の不具合の修正が PR で効かないため）
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: ./ci-complete
         with:
           needs-json: ${{ toJSON(needs) }}
           allow-skipped: ${{ needs.changes.outputs.skipped }}
