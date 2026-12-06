@@ -41,8 +41,12 @@ Fandhe-AI の archived でない repo を棚卸しし、集約ジョブ `ci-comp
   classic で保護された repo は分類 E に入れ、必須チェック 0 件の易しい repo と取り違えない
 - private repo の ruleset は Free の org では効かない（`docs/free-org.md`）。private の必須チェック件数は
   「設定されている件数」であり、強制されているとは限らない
-- runner が「判定不能」なのは、`runs-on` が式、または reusable workflow 側で決まる repo。分類 E の条件
-  （混在・self-hosted）は判定できた範囲だけで当てはめている。判定不能の repo は展開前に個別に確かめる
+- runner の列は `runs-on` と、reusable workflow への入力（`runner-label` / `runner` / `post-feedback-runner`）から決める。
+  入力で指定しない `ai-review` は provider が codex / claude / gemini / antigravity なら self-hosted、`ai-review-multi` は
+  self-hosted の review ジョブを含むとして数える（`docs/runner-policy.md` の ai-review 例外）。そのため ai-review を使う repo は、
+  ほかに GitHub ホステッドのジョブがあれば「混在」になる。self-hosted が 1 つでも見えたら、`linux` / `x64` 等の補助ラベルや式は無視する
+- runner が「判定不能」なのは、`runs-on` が式、または既定を解決できない reusable workflow（ai-review 以外で runner 入力なし）を
+  呼ぶ repo。分類 E の条件（混在・self-hosted）は判定できた範囲だけで当てはめている。判定不能の repo は展開前に個別に確かめる
 
 ### 2.2 public repo の表
 
@@ -50,23 +54,23 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 
 | repo | PR の workflow 数 | paths 絞り | 必須チェック 件数 | classic | ai-review | rust-base-ci | runner | 分類 |
 |---|---|---|---|---|---|---|---|---|
-| actions | 12 | 10 本 | 9 | なし | あり | なし | 判定不能 | E |
-| agent-cli-skills | 2 | なし | 15 | なし | あり | なし | GitHub ホステッド | E |
-| agent-reference-skills | 2 | なし | 11 | なし | あり | なし | GitHub ホステッド | E |
-| agent-specialist-skills | 2 | なし | 11 | なし | あり | なし | GitHub ホステッド | E |
-| agent-util-skills | 2 | なし | 11 | なし | あり | なし | GitHub ホステッド | E |
-| fandhe-ai | 2 | なし | 16 | なし | あり | あり | GitHub ホステッド | E |
-| fandhe-auth | 3 | なし | 15 | なし | あり | なし | GitHub ホステッド | E |
+| actions | 12 | 10 本 | 9 | なし | あり | なし | 混在 | E |
+| agent-cli-skills | 2 | なし | 15 | なし | あり | なし | 混在 | E |
+| agent-reference-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
+| agent-specialist-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
+| agent-util-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
+| fandhe-ai | 2 | なし | 16 | なし | あり | あり | 混在 | E |
+| fandhe-auth | 3 | なし | 15 | なし | あり | なし | 混在 | E |
 | fandhe-backend | 3 | 1 本 | 27 | なし | あり | なし | 判定不能 | E |
-| fandhe-browser | 2 | なし | 25 | なし | あり | なし | 判定不能 | E |
-| fandhe-container | 3 | 1 本 | 21 | なし | あり | あり | 判定不能 | E |
-| fandhe-db | 3 | なし | 41 | なし | あり | あり | GitHub ホステッド | E |
-| fandhe-edge-model | 3 | なし | 29 | なし | あり | あり | 判定不能 | E |
-| fandhe-frontend | 5 | なし | 35 | なし | あり | なし | GitHub ホステッド | E |
-| fandhe-multi-platform | 2 | なし | 16 | なし | あり | なし | GitHub ホステッド | E |
+| fandhe-browser | 2 | なし | 25 | なし | あり | なし | 混在 | E |
+| fandhe-container | 3 | 1 本 | 21 | なし | あり | あり | 混在 | E |
+| fandhe-db | 3 | なし | 41 | なし | あり | あり | 混在 | E |
+| fandhe-edge-model | 3 | なし | 29 | なし | あり | あり | 混在 | E |
+| fandhe-frontend | 5 | なし | 35 | なし | あり | なし | 混在 | E |
+| fandhe-multi-platform | 2 | なし | 16 | なし | あり | なし | 混在 | E |
 | fandhe-multi-platform-example | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
-| fandhe-silicon | 2 | なし | 13 | なし | あり | なし | GitHub ホステッド | E |
-| fandhe-workshop | 2 | なし | 28 | なし | あり | なし | GitHub ホステッド | E |
+| fandhe-silicon | 2 | なし | 13 | なし | あり | なし | 混在 | E |
+| fandhe-workshop | 2 | なし | 28 | なし | あり | なし | 混在 | E |
 | shared-config-biome | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-commitlint | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-knip | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
@@ -76,11 +80,11 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 | shared-config-typedoc | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-typescript | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-vitest | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
-| template-articles | 1 | なし | 4 | なし | あり | なし | 判定不能 | E |
-| template-dev | 2 | なし | 4 | なし | あり | なし | 判定不能 | E |
-| template-frontend-react_router | 1 | なし | 11 | なし | なし | なし | GitHub ホステッド | E |
-| template-ideas | 2 | なし | 9 | なし | あり | あり | GitHub ホステッド | E |
-| template-skills | 2 | なし | 7 | なし | あり | なし | GitHub ホステッド | E |
+| template-articles | 1 | なし | 4 | なし | あり | なし | 混在 | E |
+| template-dev | 2 | なし | 4 | なし | あり | なし | 混在 | E |
+| template-frontend-react_router | 1 | なし | 11 | なし | なし | なし | 判定不能 | E |
+| template-ideas | 2 | なし | 9 | なし | あり | あり | 混在 | E |
+| template-skills | 2 | なし | 7 | なし | あり | なし | 混在 | E |
 | testtodo-app-frontend | 2 | 1 本 | 0 | なし | なし | なし | GitHub ホステッド | D |
 
 #### 2.2.1 public repo の必須チェック context
@@ -274,10 +278,26 @@ def analyze(text):
             rust = True
         if "runs-on" in j:
             kinds |= classify_runner(j["runs-on"])
-        if isinstance(j.get("with"), dict):
-            for k in ("runner-label", "runner", "post-feedback-runner"):
-                if k in j["with"]:
-                    kinds |= classify_runner(j["with"][k])
+        if u:
+            w = j.get("with") if isinstance(j.get("with"), dict) else {}
+            given = [k for k in ("runner-label", "runner", "post-feedback-runner")
+                     if str(w.get(k, "")) != ""]
+            for k in given:
+                kinds |= classify_runner(w[k])
+            # runner を入力で指定しない reusable workflow は、呼び出し先の既定で決まる。
+            # ai-review は provider が codex/claude/gemini/antigravity なら self-hosted（同名ラベル）、
+            # ai-review-multi は codex・antigravity を self-hosted で回す。
+            # 既定を解決できない reusable job は判定不能（"?"）に倒す。
+            if "runner" not in given and "runner-label" not in given:
+                if u.startswith("Fandhe-AI/actions/.github/workflows/ai-review-multi"):
+                    kinds.add("self")
+                elif u.startswith("Fandhe-AI/actions/.github/workflows/ai-review"):
+                    kinds.add("self" if w.get("provider") in
+                              ("codex", "claude", "gemini", "antigravity") else "?")
+                else:
+                    kinds.add("?")
+    if "self" in kinds:
+        kinds.discard("?")  # linux / x64 等の補助ラベルや式があっても、self-hosted が見えたらそちらへ倒す
     return bool(pr), paths, ai, rust, old, kinds
 
 
@@ -314,6 +334,8 @@ def collect(r):
                 rust |= ru
                 old |= o
                 kinds |= k
+            if "self" in kinds:
+                kinds.discard("?")
             if not bad:
                 wf = {"prs": n, "paths": paths, "ai": ai, "rust": rust, "old": old,
                       "runner": ("判定不能" if not kinds or "?" in kinds else
@@ -389,7 +411,7 @@ pri = [r for r in rows if r["visibility"] == "private"]
 
 def cell(r):
     if r["empty"]:
-        return ["空 repo"] + ["-"] * 7
+        return ["空 repo"] + ["-"] * 6
     w, rc = r["wf"], r["required"]
     if w == FAIL:
         wcols = [FAIL] * 5
@@ -406,8 +428,6 @@ print("| repo | PR の workflow 数 | paths 絞り | 必須チェック 件数 |
 print("|---|---|---|---|---|---|---|---|---|")
 for r in pub:
     c = cell(r)
-    if r["empty"]:
-        c = ["空 repo", "-", "-", "-", "-", "-", "-"]
     print("| " + " | ".join([r["repo"]] + c + [r["class"]]) + " |")
 print()
 print("## public の必須チェック context")
