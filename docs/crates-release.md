@@ -202,6 +202,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 - package と publish では実行しない（両ジョブで実行してよいのは cargo の `metadata`・`pkgid`・`package --no-verify`・`publish --no-verify` と、curl・jq・coreutils だけ）。
 - `bash -- <path>` で、作業ディレクトリは checkout のルートにして呼ぶ。スクリプトは `GITHUB_ENV` に書いて後続のステップの環境変数（`LLVM_OBJDUMP` など）を足してよい。後続はビルドのステップだけなので、ガードや照合を欺く経路にはならない。
 - パスの検証（§3.4）に通らなければ失敗する。指定が空なら何もしない。
+- verify の dry-run（`cargo publish --dry-run`）は作業ツリーが dirty だと失敗しうるので、`build-setup-script` は追跡・未追跡ファイルを増やさないこと。
 
 ### 4.4 package
 
@@ -234,8 +235,8 @@ sha256 は Linux では `sha256sum`、macOS では `shasum -a 256` で求める�
 |---|---|---|
 | 1〜6 | 先頭 | §4.1 |
 | 7 | 版の一致 | `verify.sh cargo-version`。対象ごとに `cargo pkgid -p <name> --locked` の版が入力と一致すること |
-| 8 | 公開状況 | `verify.sh published`。sparse index（`https://index.crates.io/<index-path>`）で対象ごとに版の有無を見る。1 件のとき、公開済みなら失敗する。2 件以上のとき、全件が公開済みなら失敗し、一部が公開済みなら notice を出して未公開のものを dry-run の対象にする（再開の扱いは §6.4。公開済みのものの cksum の照合は publish ジョブが行う）。結果は `plan.json` に書き足す |
-| 9 | 同梱ファイル | `verify.sh list`。対象ごとの `cargo package --list -p <name> --locked` を Step Summary に記録する |
+| 8 | 公開状況 | `verify.sh published`。sparse index（`https://index.crates.io/<index-path>`）で対象ごとに版の有無を見る。1 件のとき、公開済みなら失敗する。2 件以上のとき、全件が公開済みなら失敗し、一部が公開済みなら notice を出して未公開のものを dry-run の対象にする（再開の扱いは §6.4。公開済みのものの cksum の照合は publish ジョブが行う）。未公開の名前は公開順に `${RUNNER_TEMP}/crates-release/unpublished`（1 行 1 名。同じジョブの後続のステップだけが読む。`plan.json` は変えない）へ書く |
+| 9 | 同梱ファイル | `verify.sh list`。対象ごとの `cargo package --list -p <name> --locked` を Step Summary にだけ記録する（制御文字は `?`、バッククォートは `'` に置換する。ファイル名は workflow command として解釈されうるのでログには出さず、件数だけを出す） |
 | 10 | 準備 | `build-setup-script`（指定時） |
 | 11 | dry-run | `verify.sh dry-run`。未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。ジョブの最後に置く |
 
@@ -265,7 +266,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
-| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 だけを未公開とし、他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |

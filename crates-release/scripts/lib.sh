@@ -71,3 +71,49 @@ plan_load() {
   # shellcheck disable=SC2034 # 呼び出し側のスクリプトが使う
   PLAN_VERSION="$(jq -r '.packages[0].version' "${f}")"
 }
+
+# crates.io の sparse index でのパス（名前は小文字にして計算する。純関数）。不正な名前は失敗する
+index_path() {
+  local n
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]{0,63}$ ]] || fail "invalid crate name for the index"
+  n="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  case "${#n}" in
+    1 | 2) echo "${#n}/${n}" ;;
+    3) echo "3/${n:0:1}/${n}" ;;
+    *) echo "${n:0:2}/${n:2:2}/${n}" ;;
+  esac
+}
+
+# index に <name> の <version> があるか。0 = 公開済み（yanked 含む）、1 = 未公開。INDEX_CKSUM に cksum を入れる。
+# 404 以外の失敗・解析不能・形式不正は失敗にする（「未公開」とみなさない）。サブシェルで呼ばないこと
+index_has_version() {
+  local name="$1" version="$2" path tmp code
+  : "${RUNNER_TEMP:?}"
+  path="$(index_path "${name}")"
+  INDEX_CKSUM=""
+  mkdir -p -- "${RUNNER_TEMP}/crates-release"
+  tmp="$(mktemp "${RUNNER_TEMP}/crates-release/index.XXXXXX")"
+  code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --retry 3 \
+    -o "${tmp}" -w '%{http_code}' "https://index.crates.io/${path}" 2> /dev/null)" || {
+    rm -f -- "${tmp}"
+    fail "failed to query the crates.io index"
+  }
+  if [ "${code}" = "404" ]; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
+  if ! [[ "${code}" =~ ^2[0-9][0-9]$ ]] || [ ! -s "${tmp}" ]; then
+    rm -f -- "${tmp}"
+    fail "unexpected response from the crates.io index"
+  fi
+  INDEX_CKSUM="$(jq -s -r --arg v "${version}" '
+    if all(.[]; type == "object" and (.vers | type == "string")
+      and (.cksum | type == "string" and test("\\A[0-9a-f]{64}\\z")))
+    then ([.[] | select(.vers == $v) | .cksum] | .[0]) // ""
+    else error("malformed") end' "${tmp}" 2> /dev/null)" || {
+    rm -f -- "${tmp}"
+    fail "the crates.io index response is malformed"
+  }
+  rm -f -- "${tmp}"
+  [ -n "${INDEX_CKSUM}" ]
+}
