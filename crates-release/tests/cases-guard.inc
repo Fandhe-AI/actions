@@ -118,8 +118,6 @@ s_cfg() { mkdir "${CWD}/.cargo" && printf '[build]\n' > "${CWD}/.cargo/config.to
 s_tc_two() { s_sub; printf 'a\n' > "${CWD}/a/rust-toolchain.toml"; printf 'b\n' > "${CWD}/rust-toolchain.toml"; }
 s_member_tc() { mkdir "${CWD}/core" && : > "${CWD}/core/rust-toolchain.toml"; }
 s_member_cargo() { mkdir -p "${CWD}/core/.cargo"; }
-s_target_ok() { mkdir -p "${CWD}/target" "${CWD}/.git" && : > "${CWD}/target/rust-toolchain" && mkdir "${CWD}/.git/.cargo"; }
-s_nested_target() { mkdir -p "${CWD}/core/target" && : > "${CWD}/core/target/rust-toolchain"; }
 
 cg_case "最小の構成" ok s_none
 cg_case "サブディレクトリの workspace-dir" ok s_sub CR_WORKSPACE_DIR=a/b
@@ -139,10 +137,9 @@ cg_case "pin ありで 0 件" "rust-toolchain.toml must exist in exactly one dir
   "CR_RUST_TOOLCHAIN_SHA256=$(printf 'c%.0s' $(seq 64))"
 cg_case "pin ありで 2 か所" "rust-toolchain.toml must exist in exactly one directory" s_tc_two CR_WORKSPACE_DIR=a/b \
   "CR_RUST_TOOLCHAIN_SHA256=$(printf 'c%.0s' $(seq 64))"
-cg_case "メンバー配下の rust-toolchain.toml" "member-level config is not allowed" s_member_tc
-cg_case "メンバー配下の .cargo" "member-level config is not allowed" s_member_cargo
-cg_case "直下の target と .git は除外" ok s_target_ok
-cg_case "入れ子の target は除外しない" "member-level config is not allowed" s_nested_target
+# workspace-dir より下はメンバーの一覧が要るため resolve.sh が検査する（cases-plan.inc）。ここでは拒否しない
+cg_case "workspace-dir より下の rust-toolchain.toml は resolve.sh の担当" ok s_member_tc
+cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member_cargo
 
 (
   new_case

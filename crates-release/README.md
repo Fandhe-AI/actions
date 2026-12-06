@@ -115,6 +115,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - package ジョブは `ubuntu-latest` 固定（`runner-label` 入力はない。`docs/runner-policy.md` の例外を参照）。private リポジトリの self-hosted は対象外。
 - `auth: token` の Secret は呼び出し側のリポジトリの Settings > Secrets and variables > Actions に `CARGO_REGISTRY_TOKEN` として登録し、`secrets:` で渡す。
 - 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
+- `rust-toolchain`・`rust-toolchain.toml`・`.cargo` は、`workspace-dir` とその祖先（checkout のルートまで）にだけ置ける（pin は `cargo-config-sha256`・`rust-toolchain-sha256`）。workspace のメンバーのディレクトリとその配下、メンバーと `workspace-dir` の間にあれば失敗する。メンバーでも祖先でもないディレクトリ（スキルのサンプル、`exclude` した別 workspace など）は検査しない（cargo と rustup は実行ディレクトリとその祖先からしか設定を探さないため。`docs/crates-release.md` §4.2）。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
 - 複数件を公開するときの `publish-timeout-minutes` は、1 件あたり数分〜最悪 約 23 分 + 作り直し 約 5 分を見込み、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
