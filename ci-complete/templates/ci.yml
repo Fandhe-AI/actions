@@ -1,0 +1,144 @@
+# 全 PR で起動し、集約ジョブ `ci-complete` だけを必須チェックにする雛形（ci-complete/README.md）。
+# .github/workflows/ci.yml として置く。必須チェックに登録する名前は `ci-complete`。
+# - reusable workflow にはしない（check 名が `<job id> / ci-complete` に変わるため）。
+# - 同じ repo の他の workflow に `name: ci-complete` の job を作らない（同名の context が 2 つ報告される）。
+# - on.pull_request に paths を付けない（付けると対象外の PR で check が報告されない）。
+# 部品を足すときは 4 か所を触る: changes の step / changes の outputs / skipped の一覧 / ci-complete の needs。
+# skip-globs は「その部品に影響しえないパス」を除外型で書く。対象を列挙する形は書けず、
+# どの部品にも書いていないパスを変えると全部品が走る（fail-closed）。
+# runner は public の例。private は self-hosted にする（docs/runner-policy.md。self-hosted は jq が必要）。
+name: CI
+
+on:
+  pull_request:
+    # 必須にするブランチと同じ 1 本に絞る（changed-paths/README.md の「PR の向き先」）
+    branches: [main]
+  push:
+    branches: [main]
+  # merge queue を使う場合は有効にする（changed-paths/README.md の「base の更新」）
+  # merge_group:
+
+permissions:
+  contents: read
+
+# 呼び出す reusable workflow の concurrency group とは別名にする
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      test: ${{ steps.test.outputs.run }}
+      docs: ${{ steps.docs.outputs.run }}
+      skipped: ${{ steps.skipped.outputs.ids }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # 部品ごとに 1 回ずつ呼ぶ。`<…>` のようなプレースホルダは invalid-glob になり skip が無効になる
+      - name: Detect paths for test
+        id: test
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: |
+            .agents/**
+            .claude/**
+            skills-lock.json
+            CLAUDE.md
+            AGENTS.md
+          always-run-globs: |
+            .claude/hooks/**
+            .claude/settings*.json
+
+      - name: Detect paths for docs
+        id: docs
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: |
+            src/**
+            Cargo.toml
+            Cargo.lock
+
+      # run がちょうど false の部品だけ、ジョブ ID を一覧に足す（空・欠落は足さない）
+      - name: List skipped jobs
+        id: skipped
+        shell: bash
+        env:
+          RUN_TEST: ${{ steps.test.outputs.run }}
+          RUN_DOCS: ${{ steps.docs.outputs.run }}
+        run: |
+          set -euo pipefail
+          ids=""
+          if [ "$RUN_TEST" = "false" ]; then ids="${ids}test"$'\n'; fi
+          if [ "$RUN_DOCS" = "false" ]; then ids="${ids}docs"$'\n'; fi
+          delim="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "ids<<${delim}"
+            printf '%s' "$ids"
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
+
+  # 判定は `!= 'false'`（`== 'true'` は出力が欠けたときに skip される）
+  test:
+    needs: [changes]
+    if: needs.changes.outputs.test != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # repo のテストコマンドに置き換える
+      - name: Test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "replace with the test command"
+
+  # reusable workflow を呼ぶ場合も `if:` を付けて同じ形で書ける
+  # （uses: Fandhe-AI/actions/.github/workflows/<name>.yml@latest）
+  docs:
+    needs: [changes]
+    if: needs.changes.outputs.docs != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # repo の docs 向けコマンドに置き換える
+      - name: Check docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "replace with the docs command"
+
+  ci-complete:
+    name: ci-complete
+    # always() 必須（!cancelled() や省略は上流の失敗で skipped になり fail-open）
+    if: always()
+    needs: [changes, test, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: Fandhe-AI/actions/ci-complete@latest
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          # changes が失敗すると空になり、skipped の部品は不合格になる
+          allow-skipped: ${{ needs.changes.outputs.skipped }}
