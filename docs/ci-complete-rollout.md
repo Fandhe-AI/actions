@@ -520,8 +520,9 @@ private repo の名前・値・確認票はこの文書（public）に書かな�
    - 呼ばれる workflow の中の `${{ github.workflow }}` は呼び出し側の名前に解決される。
      `${{ github.workflow }}-${{ github.ref }}` のような group は呼び出し側と同名になりうる
    - 移行期間に `pull_request` で単独でも動く workflow は、単独の run と `ci.yml` から呼ばれた run が
-     同じ group を共有して互いに取り消し合わないようにする（group に `github.event_name` を含めて分けるか、
-     呼ばれる側の concurrency を外して `ci.yml` 側だけで取り消す。本 repo は後者。#458）
+     同じ group を共有して互いに取り消し合わないようにする。呼ばれた側の `github.event_name` は呼び出し元を引き継ぐ
+     ため、単独の run と呼ばれた run のどちらも `pull_request` になり、`event_name` では分けられない。
+     呼ばれる側の concurrency を外して `ci.yml` 側だけで取り消す（本 repo もこの方法。#458）
    - 後片付けの後は、呼ばれる workflow は concurrency を持たない形に揃える
 9. main への push は、雛形どおり `ci.yml` の `push` で全部を実行するか、本 repo のように別の workflow
    （`main-full-check.yml`）で全部を呼ぶかを決める。`pull_request` の `types` を `[opened, synchronize, reopened]` に
@@ -578,8 +579,9 @@ dependabot・fork の PR で、呼ばれる側の permissions（`id-token: write
 umask 077
 work=$(mktemp -d)
 repo=<owner>/<repo>
-rid=<ruleset id>
+rid=<ruleset id>   # 分岐 c（ruleset が無い）では不要
 branch=<default branch>
+strict=true   # 本節末尾の「strict」の判断で true か false に決める。分岐 a・b・c すべての jq が使う
 ```
 
 置き換え後の必須チェックは `$work/checks.json` に配列で書く。残す context の `integration_id` は GET で得た値をそのまま使い、
@@ -602,10 +604,9 @@ Any source（`integration_id` なし）にしない（同名の check での偽�
    `jq -e` が失敗（admin 権限のない認証で bypass_actors が取れていない）なら中止する。PUT で bypass_actors を消さないため。
    6.1 の表と GET の内容が食い違うときも中止する。
 
-2. 本文を作る。context は jq に直書きせず `checks.json` から渡す。`strict` は本節末尾の判断で決める。
+2. 本文を作る。context は jq に直書きせず `checks.json` から渡す。`strict` は作業用の準備で代入した値を使う。
 
    ```bash
-   strict=true   # 判断で true か false
    jq --argjson strict "$strict" --slurpfile checks "$work/checks.json" '
      {name, target, enforcement, conditions, bypass_actors,
       rules: [ .rules[] | del(.id) ]}
