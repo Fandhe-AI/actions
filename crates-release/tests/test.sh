@@ -242,12 +242,20 @@ sha256_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum -- "$1" | cut -d' ' -f1; else shasum -a 256 -- "$1" | cut -d' ' -f1; fi
 }
 
-# cargo metadata のスタブ JSON。引数は "name|version|publish(JSON)|dep,dep"
+# cargo metadata のスタブ JSON。引数は "name|version|publish(JSON)|dep,dep|manifest のディレクトリ（$CWD からの相対。既定は name）"。
+# manifest のディレクトリは作る（Cargo.toml は置かない。入れ子のパッケージの扱いを変えないため）
 meta() {
-  printf '%s\n' "$@" | jq -R -s '
+  local a d
+  for a in "$@"; do
+    d="$(printf '%s' "${a}" | cut -d'|' -f5)"
+    mkdir -p "${CWD}/${d:-${a%%|*}}"
+  done
+  printf '%s\n' "$@" | jq -R -s --arg cwd "${CWD}" '
     split("\n") | map(select(length > 0) | split("|")) as $r
     | {workspace_members: [$r[] | "id:" + .[0]],
        packages: [$r[] | {id: ("id:" + .[0]), name: .[0], version: .[1], publish: (.[2] | fromjson),
+         manifest_path: ($cwd + "/" + (if (.[4] // "") == "" then .[0] elif .[4] == "." then "" else .[4] end)
+           | rtrimstr("/") + "/Cargo.toml"),
          dependencies: [((.[3] // "") | split(",") | .[] | select(length > 0)) | {name: ., path: "/x", kind: null, req: "^1.0.0"}]}]}' \
     > "${STUB_META}"
 }
