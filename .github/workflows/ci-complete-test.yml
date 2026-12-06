@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-complete-test-${{ github.ref }}
+  group: ci-complete-test-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:

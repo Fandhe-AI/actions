@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: lint-docs-test-${{ github.ref }}
+  group: lint-docs-test-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:

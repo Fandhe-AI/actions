@@ -13,6 +13,8 @@ name: ci
 
 # edited は base の付け替え用。skip 判定が base との差分に依存するため、付け替えで再実行して古い緑の集約を残さない。
 # タイトル・本文だけの編集（changes.base なし）でも起動するが、実行中の CI を取り消さないよう run 固有の concurrency group に分ける。
+# 呼ばれる *-test.yml の group にも github.run_id を入れて run ごとに分ける（共有すると編集 run が元 run のテストを取り消す）。
+# 新しい push では呼び出し元の run がこの group で取り消され、呼ばれたジョブも一緒に止まる。
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
