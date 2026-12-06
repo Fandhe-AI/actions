@@ -1,0 +1,10 @@
+[package]
+name = "fandhe-crates-release-fixture-app"
+version = "0.1.0"
+edition = "2021"
+description = "Test fixture for the crates-release workflow (never published)"
+license = "MIT"
+repository = "https://github.com/Fandhe-AI/actions"
+
+[dependencies]
+fandhe-crates-release-fixture-core = { version = "0.1.0", path = "../core" }

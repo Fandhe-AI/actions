@@ -1,0 +1,383 @@
+# shellcheck shell=bash disable=SC2034,SC2163,SC2030,SC2031,SC2154,SC2155,SC2016,SC2153
+# verify.sh・publish.sh のケース（test.sh から source する）。名前は index のパスのため 4 文字以上
+
+vf_setup() { # <name>...（既定は core apps）
+  new_case
+  if [ "$#" -eq 0 ]; then set -- core apps; fi
+  plan_write "${V}" "$@"
+  export CR_VERSION="${V}"
+}
+
+# ---- verify.sh cargo-version ----
+(
+  vf_setup
+  run_sut verify.sh cargo-version
+  expect_ok "verify cargo-version: 一致"
+  expect_out "verify cargo-version: 表示" "versions match: ${V}"
+)
+(
+  vf_setup
+  export STUB_PKGID_FORM=short
+  run_sut verify.sh cargo-version
+  expect_ok "verify cargo-version: pkgid の短い形式"
+)
+(
+  vf_setup
+  export STUB_PKGID_VER=1.0.1
+  run_sut verify.sh cargo-version
+  expect_fail "verify cargo-version: 不一致" "the package version does not match the input"
+  expect_out "verify cargo-version: 期待値が別行" "expected: ${V}"
+  expect_out "verify cargo-version: 実際の値が別行" "actual: 1.0.1"
+)
+(
+  vf_setup
+  export CR_VERSION=$'1.0.0\n::error::x'
+  run_sut verify.sh cargo-version
+  expect_fail "verify cargo-version: 不正な version 入力" "invalid version input"
+)
+
+# ---- verify.sh published ----
+(
+  vf_setup
+  run_sut verify.sh published
+  expect_ok "verify published: 全件が未公開"
+  if [ "$(cat "${work}/unpublished")" = "$(printf 'core\napps')" ]; then t_ok "verify published: 公開順に書く"; else t_ng "verify published: 公開順"; fi
+  expect_out "verify published: 件数" "unpublished targets: 2"
+)
+(
+  vf_setup
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  run_sut verify.sh published
+  expect_ok "verify published: 一部が公開済みなら続行"
+  expect_out "verify published: notice" "::notice::crates-release: some targets are already published"
+  if [ "$(cat "${work}/unpublished")" = "apps" ]; then t_ok "verify published: 未公開だけ残る"; else t_ng "verify published: 未公開だけ"; fi
+)
+(
+  vf_setup core
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  run_sut verify.sh published
+  expect_fail "verify published: 1 件で公開済み" "all targets are already published at this version"
+)
+(
+  vf_setup
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  idx_add apps "${V}" "$(crate_sha apps "${V}")"
+  run_sut verify.sh published
+  expect_fail "verify published: 全件が公開済み" "all targets are already published at this version"
+)
+(
+  vf_setup
+  idx_add core 0.9.0 "$(crate_sha core 0.9.0)"
+  run_sut verify.sh published
+  expect_ok "verify published: 別の版だけ公開済みなら未公開"
+)
+(
+  vf_setup
+  export STUB_CURL_MODE=500
+  run_sut verify.sh published
+  expect_fail "verify published: index が 500" "unexpected response from the crates.io index"
+)
+(
+  vf_setup
+  export STUB_CURL_MODE=fail
+  run_sut verify.sh published
+  expect_fail "verify published: 取得の失敗" "failed to query the crates.io index"
+)
+(
+  vf_setup
+  export STUB_CURL_MODE=empty
+  run_sut verify.sh published
+  expect_fail "verify published: 空の本文" "unexpected response from the crates.io index"
+)
+(
+  vf_setup
+  export STUB_CURL_MODE=html
+  run_sut verify.sh published
+  expect_fail "verify published: 壊れた本文" "the crates.io index response is malformed"
+)
+
+# ---- verify.sh list ----
+(
+  vf_setup
+  export STUB_LIST='a`b\001c\nsrc/lib.rs\n'
+  run_sut verify.sh list
+  expect_ok "verify list"
+  expect_file_has "verify list: 見出し" "${GITHUB_STEP_SUMMARY}" "### core (2 files)"
+  expect_file_has "verify list: 制御文字と backtick の除去" "${GITHUB_STEP_SUMMARY}" "a'b?c"
+  expect_file_lacks "verify list: backtick が残らない" "${GITHUB_STEP_SUMMARY}" 'a`b'
+  expect_out "verify list: 件数の行" "package files: apps: 2"
+  expect_no_out "verify list: ファイル名を標準出力に出さない" "src/lib.rs"
+)
+(
+  vf_setup
+  export STUB_LIST_RC=1
+  run_sut verify.sh list
+  expect_fail "verify list: cargo の失敗" "cargo package --list failed"
+)
+
+# ---- verify.sh dry-run ----
+(
+  vf_setup
+  printf 'core\napps\n' > "${work}/unpublished"
+  export CARGO_REGISTRY_TOKEN="dummy-${RANDOM}"
+  run_sut verify.sh dry-run
+  expect_ok "verify dry-run"
+  expect_file_has "verify dry-run: -p の列" "${CARGO_LOG}" "cargo publish --registry crates-io --dry-run --locked -p core -p apps |token=<>"
+)
+(
+  vf_setup
+  printf 'core\n' > "${work}/unpublished"
+  export STUB_DRY_RC=1
+  run_sut verify.sh dry-run
+  if [ "${RC}" -ne 0 ]; then t_ok "verify dry-run: cargo の失敗が伝わる"; else t_ng "verify dry-run: cargo の失敗"; fi
+)
+(
+  vf_setup
+  run_sut verify.sh dry-run
+  expect_fail "verify dry-run: unpublished が無い" "the unpublished list is missing"
+)
+(
+  vf_setup
+  printf 'zzzz\n' > "${work}/unpublished"
+  run_sut verify.sh dry-run
+  expect_fail "verify dry-run: 不正な名前" "the unpublished list is unexpected"
+)
+(
+  vf_setup
+  : > "${work}/unpublished"
+  run_sut verify.sh dry-run
+  expect_fail "verify dry-run: 空" "the unpublished list is empty"
+)
+(
+  vf_setup
+  printf 'core\n' > "${work}/unpublished"
+  export CARGO_TARGET_DIR=rel
+  run_sut verify.sh dry-run
+  expect_fail "verify dry-run: CARGO_TARGET_DIR が相対" "CARGO_TARGET_DIR must be an absolute path"
+)
+(
+  vf_setup
+  run_sut verify.sh bogus
+  expect_fail "verify: 不明なサブコマンド" "unknown subcommand"
+)
+
+# ---- publish.sh precheck ----
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  run_sut publish.sh precheck
+  expect_ok "publish precheck: 全件が未公開"
+  if [ "$(cat "${work}/to-publish")" = "$(printf 'core\napps')" ]; then t_ok "publish precheck: to-publish"; else t_ng "publish precheck: to-publish"; fi
+  expect_out "publish precheck: 件数" "ready to publish: 2 crate(s) (skipped: 0)"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  run_sut publish.sh precheck
+  expect_ok "publish precheck: 公開済みで cksum 一致は飛ばす"
+  expect_out "publish precheck: skipped の表示" "skipped: core"
+  if [ "$(cat "${work}/to-publish")" = "apps" ]; then t_ok "publish precheck: 残りだけ"; else t_ng "publish precheck: 残り"; fi
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}" other)"
+  run_sut publish.sh precheck
+  expect_fail "publish precheck: cksum 不一致は認証前に失敗" "the published version differs from the package job digest"
+  expect_absent "publish precheck: to-publish を残さない" "${work}/to-publish"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  idx_add apps "${V}" "$(crate_sha apps "${V}")"
+  run_sut publish.sh precheck
+  expect_fail "publish precheck: 全件が公開済み" "all targets are already published at this version"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export STUB_CRATE_SALT=changed
+  run_sut publish.sh precheck
+  expect_fail "publish precheck: ダイジェストの再照合" "package digest mismatch"
+)
+
+# ---- publish.sh publish ----
+(
+  pub_setup
+  run_sut publish.sh publish
+  expect_ok "publish: 2 件を依存順に公開"
+  if [ "$(grep -c 'cargo publish --registry crates-io -p' "${CARGO_LOG}")" -eq 2 ] \
+    && [ "$(grep 'cargo publish' "${CARGO_LOG}" | sed -n 1p | grep -c -- '-p core')" -eq 1 ] \
+    && [ "$(grep 'cargo publish' "${CARGO_LOG}" | sed -n 2p | grep -c -- '-p apps')" -eq 1 ]; then
+    t_ok "publish: 1 件ずつ・順序"
+  else
+    t_ng "publish: 1 件ずつ・順序"
+  fi
+  if grep -q '^cargo publish .*|token=<set>' "${CARGO_LOG}" && [ "$(grep -c '|token=<set>' "${CARGO_LOG}")" -eq 2 ]; then
+    t_ok "publish: token は cargo publish の環境にだけ渡る"
+  else
+    t_ng "publish: token の範囲"
+  fi
+  expect_no_leak "publish: token がログに出ない" "${TOKEN}"
+  expect_file_lacks "publish: token が記録に出ない" "${CARGO_LOG}" "${TOKEN}"
+  expect_file_has "publish: Step Summary" "${GITHUB_STEP_SUMMARY}" "| core | ${V} | $(crate_sha core "${V}") | published |"
+  expect_exists "publish: 公開後に index へ版が現れる" "$(idx_file apps)"
+)
+(
+  pub_setup
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  run_sut publish.sh publish
+  expect_ok "publish: 直前の確認で公開済みなら飛ばす"
+  expect_out "publish: 飛ばした表示" "already published with a matching digest: skipped"
+  expect_file_has "publish: Step Summary の skipped" "${GITHUB_STEP_SUMMARY}" "| core | ${V} | $(crate_sha core "${V}") | skipped |"
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ="429 ok"
+  run_sut publish.sh publish
+  expect_ok "publish: 429 のあと再試行"
+  expect_out "publish: 待ちの表示" "rate limited (429): waiting 30s (retry 1/2)"
+  expect_file_has "publish: sleep は待ち秒数" "${c}/sleep.log" "30"
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ="429" CR_RATE_LIMIT_RETRIES=1
+  run_sut publish.sh publish
+  expect_fail "publish: 429 の再試行の上限" "rate limited (429) and the retry limit is reached"
+  expect_file_has "publish: 途中失敗の Summary（未着手）" "${GITHUB_STEP_SUMMARY}" "not started: core apps"
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ="429"
+  echo $(($(date +%s) - 1700)) > "${RUNNER_TEMP}/crates-release-started"
+  run_sut publish.sh publish
+  expect_fail "publish: 429 の待ちに予算が足りない" "not enough time left in the job to wait for the rate limit"
+)
+(
+  pub_setup
+  echo $(($(date +%s) - 3500)) > "${RUNNER_TEMP}/crates-release-started"
+  run_sut publish.sh publish
+  expect_fail "publish: 予算が足りない" "not enough time left in the job to publish"
+  expect_no_out "publish: 公開しない" "Uploaded"
+)
+(
+  pub_setup
+  echo $(($(date +%s) - 1790)) > "${work}/auth-started"
+  run_sut publish.sh publish
+  expect_fail "publish: OIDC の token の期限が近い" "the OIDC token is about to expire"
+)
+(
+  pub_setup
+  export CR_AUTH=token
+  echo $(($(date +%s) - 1790)) > "${work}/auth-started"
+  run_sut publish.sh publish
+  expect_ok "publish: auth: token では OIDC の期限を見ない"
+)
+(
+  pub_setup
+  export STUB_CRATE_SALT=changed
+  run_sut publish.sh publish
+  expect_fail "publish: 作り直しのダイジェスト不一致" "the rebuilt package differs from the package job digest; not published"
+  expect_out "publish: 期待値が別行" "expected: $(crate_sha core "${V}")"
+  expect_out "publish: 実際の値が別行" "actual:   $(crate_sha core "${V}" changed)"
+  expect_no_out "publish: 公開しない" "Uploaded"
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ=fail
+  run_sut publish.sh publish
+  expect_fail "publish: 版が現れなければ未確認" "could not confirm that the crate was published"
+  expect_file_has "publish: Summary の未確認" "${GITHUB_STEP_SUMMARY}" "unverified (check crates.io and the index): core"
+  if [ "$(wc -l < "${c}/sleep.log" | tr -d ' ')" -eq 14 ]; then t_ok "publish: 事後照合は 15 回（待ちは 14 回）"; else t_ng "publish: 待ちの回数"; fi
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ=failpub
+  run_sut publish.sh publish
+  expect_fail "publish: cargo が失敗でも版が現れたら再公開しない" "do not publish it again"
+  expect_file_has "publish: Summary の済み" "${GITHUB_STEP_SUMMARY}" "published and verified: core"
+)
+(
+  pub_setup
+  export STUB_PUBLISH_SEQ=badsum
+  run_sut publish.sh publish
+  expect_fail "publish: 事後照合の cksum 不一致" "the published digest does not match"
+  if [ "$(grep -c 'cargo publish --registry' "${CARGO_LOG}")" -eq 1 ]; then t_ok "publish: 不一致のあとは公開しない"; else t_ng "publish: 以降の公開"; fi
+)
+(
+  pub_setup
+  echo 1 > "${c}/curl.fail"
+  export STUB_PUBLISH_SEQ=ok
+  # 公開前の確認の取得失敗は致命的（soft は事後照合だけ）
+  run_sut publish.sh publish
+  expect_fail "publish: 公開前の index 取得失敗は失敗" "failed to query the crates.io index"
+)
+(
+  pub_setup
+  export CARGO_REGISTRY_TOKEN=""
+  run_sut publish.sh publish
+  expect_fail "publish: token が空" "the registry token is empty"
+)
+(
+  pub_setup
+  export CR_AUTH=bogus
+  run_sut publish.sh publish
+  expect_fail "publish: 不正な auth" "invalid auth input"
+)
+(
+  pub_setup
+  export CR_RATE_LIMIT_WAIT_SECONDS=10
+  run_sut publish.sh publish
+  expect_fail "publish: 不正な wait" "invalid rate-limit wait input"
+)
+(
+  pub_setup
+  export CR_RATE_LIMIT_RETRIES=21
+  run_sut publish.sh publish
+  expect_fail "publish: 不正な retries" "invalid rate-limit retries input"
+)
+(
+  pub_setup
+  export CR_PUBLISH_TIMEOUT_MINUTES=5
+  run_sut publish.sh publish
+  expect_fail "publish: 不正な timeout" "invalid publish timeout input"
+)
+(
+  pub_setup
+  printf 'zzzz\n' > "${work}/to-publish"
+  run_sut publish.sh publish
+  expect_fail "publish: to-publish が計画と合わない" "the publish list is unexpected"
+)
+(
+  pub_setup
+  printf 'apps\ncore\n' > "${work}/to-publish"
+  run_sut publish.sh publish
+  expect_fail "publish: to-publish が公開順でない" "the publish list is unexpected"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  run_sut publish.sh publish
+  expect_fail "publish: to-publish が無い" "the publish list is missing"
+)
+(
+  pub_setup
+  mkdir -p "${CARGO_TARGET_DIR}/package"
+  run_sut publish.sh publish
+  expect_fail "publish: package/ が既にある" "the package output directory already exists"
+)
+(
+  pub_setup
+  export CR_CRATES_JSON='[]'
+  run_sut publish.sh publish
+  expect_fail "publish: crates_json が不正" "crates_json from the package job is missing or malformed"
+)
+(
+  pub_setup
+  printf 'core\n' > "${work}/to-publish"
+  run_sut publish.sh publish
+  expect_ok "publish: to-publish が部分列なら残りを skipped にする"
+  expect_file_has "publish: Summary の skipped" "${GITHUB_STEP_SUMMARY}" "| apps | ${V} | $(crate_sha apps "${V}") | skipped |"
+)

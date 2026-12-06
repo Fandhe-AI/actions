@@ -6,7 +6,7 @@ crates.io への公開を共通化する reusable workflow。設計の正本は
 > **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`・
 > `publish` ジョブを実行する。`publish` は `mode: publish` のときだけ動き、複数クレートを依存順に
 > 1 件ずつ公開する（公開済みで cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行する）。
-> outputs、テスト（#405）、雛形（#406）は後続の issue で追加する。
+> テストは `tests/test.sh` と `.github/workflows/crates-release-test.yml`。outputs、雛形（#406）は後続の issue で追加する。
 
 ## 前提条件
 

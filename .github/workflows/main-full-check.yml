@@ -31,6 +31,12 @@ jobs:
     uses: ./.github/workflows/ai-review-scripts-test.yml
   changed-paths-test:
     uses: ./.github/workflows/changed-paths-test.yml
+  crates-release-test:
+    # 呼ばれる側の dry-run ジョブが id-token: write を要る（本体の publish ジョブの静的な宣言のため）
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/crates-release-test.yml
   lint-docs-test:
     uses: ./.github/workflows/lint-docs-test.yml
   main-red-issue-test:
@@ -54,6 +60,7 @@ jobs:
     needs:
       - ai-review-scripts-test
       - changed-paths-test
+      - crates-release-test
       - lint-docs-test
       - main-red-issue-test
       - move-latest-tag-test
@@ -75,7 +82,7 @@ jobs:
           # success 以外（failure・cancelled・skipped）が 1 つでもあれば失敗にする。件数 0 も失敗にする
           total=$(jq 'length' <<<"${NEEDS_JSON}")
           bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"${NEEDS_JSON}")
-          if [ "${total}" -ne 10 ] || [ -n "${bad}" ]; then
+          if [ "${total}" -ne 11 ] || [ -n "${bad}" ]; then
             echo "::error::success 以外のジョブがある（対象 ${total} 件）"
             echo "${bad}"
             exit 1
