@@ -1,0 +1,95 @@
+# crates-release
+
+crates.io への公開を共通化する reusable workflow。設計の正本は
+[`docs/crates-release.md`](../docs/crates-release.md)。
+
+> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package` ジョブの先頭まで
+> （tools の取得・入力の検証・承認 SHA の照合・checkout・設定の検査・rustup・対象の解決）だけを
+> 実行する。package の後半・build・verify・publish・outputs は後続の issue で追加するため、
+> **現時点では実際の公開は行われない**。`build-*`・`publish-*`・`rate-limit-*` などの入力は
+> 受け取って検証するだけで、まだ使われない。
+
+## 前提条件
+
+- 呼び出し側は `workflow_dispatch` だけで起動する。
+- 呼び出し側は 40 桁のコミット SHA で固定して参照する（`@latest` は使わない。理由は設計文書 §7.2）。
+- `concurrency` は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
+- `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
+- `auth: token` のときは `CARGO_REGISTRY_TOKEN` secret を渡す。`auth: oidc` はトークン不要。
+
+## セットアップ
+
+```yaml
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: { type: string, required: true }
+      expected_sha: { type: string, required: false }
+
+permissions: {}
+
+concurrency:
+  group: crates-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: read
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
+    with:
+      crates: my-crate
+      version: ${{ inputs.version }}
+      mode: dry-run-only
+      expected_sha: ${{ inputs.expected_sha }}
+      auth: oidc
+```
+
+## Inputs
+
+| 名前 | 必須 | デフォルト | 説明 |
+|---|---|---|---|
+| `crates` | いいえ | `''` | 公開するパッケージ名（空白・改行区切り）。`workspace` と同時には指定しない |
+| `workspace` | いいえ | `false` | true なら workspace の公開可能なメンバー全部を対象にする |
+| `version` | はい | - | 公開する版（対象の全パッケージの `Cargo.toml` の version と一致すること） |
+| `mode` | はい | - | `dry-run-only` または `publish` |
+| `expected_sha` | いいえ | `''` | 承認したコミットの 40 桁の SHA（小文字）。`mode: publish` では必須 |
+| `auth` | はい | - | `oidc` または `token` |
+| `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名（現状は未使用） |
+| `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス） |
+| `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
+| `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味は `cargo-config-sha256` と同じ） |
+| `build-setup-script` | いいえ | `''` | 検証ビルドの前提を整える呼び出し側のスクリプト（現状は検証のみ） |
+| `build-check-script` | いいえ | `''` | 検証ビルドの後に実行する呼び出し側のスクリプト（現状は検証のみ） |
+| `build-runners` | いいえ | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列（1〜4 件。現状は検証のみ） |
+| `build-timeout-minutes` | いいえ | `30` | build ジョブの上限（分。10〜360。現状は検証のみ） |
+| `verify-timeout-minutes` | いいえ | `30` | verify ジョブの上限（分。10〜360。現状は検証のみ） |
+| `publish-timeout-minutes` | いいえ | `55` | publish ジョブの上限（分。55〜360。現状は検証のみ） |
+| `rate-limit-retries` | いいえ | `12` | 429 のときの 1 クレートあたりの再試行回数の上限（0〜20。現状は検証のみ） |
+| `rate-limit-wait-seconds` | いいえ | `300` | 429 の後の待ち時間（秒。30〜900。現状は検証のみ） |
+
+Secrets: `CARGO_REGISTRY_TOKEN`（`auth: token` のときだけ）。
+
+## 参照バージョン
+
+他のアクションと異なり `@latest` ではなく、40 桁のコミット SHA で固定する（設計文書 §7.2）。
+
+SHA の取得（`main` の最新のコミットを使う場合）:
+
+```sh
+gh api repos/Fandhe-AI/actions/commits/main --jq .sha
+```
+
+更新するときは、呼び出し側のワークフローの `uses: ...crates-release.yml@<SHA>` の SHA を上のコマンドで得た
+新しい 40 桁の値に書き換え、PR でレビューしてからマージする。
+
+## 注意事項
+
+- package ジョブは `ubuntu-latest` 固定（`runner-label` 入力はない。`docs/runner-policy.md` の例外を参照）。private リポジトリの self-hosted は対象外。
+- `auth: token` の Secret は呼び出し側のリポジトリの Settings > Secrets and variables > Actions に `CARGO_REGISTRY_TOKEN` として登録し、`secrets:` で渡す。
+- 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
+- スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
+- 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
+- 段階実装のため、仕様は後続の issue で拡張される。

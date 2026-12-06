@@ -1,0 +1,204 @@
+name: crates-release (reusable)
+
+# crates.io 公開の共通 workflow（設計の正本は docs/crates-release.md）。呼び出し側は 40 桁の
+# コミット SHA で固定し（`@latest` ではない。理由は同 §7.2）、workflow_dispatch だけで起動する。
+# concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
+#
+# 実装は #399〜#406 で順次入れる。現状は package ジョブの先頭（tools の取得・入力の検証・
+# checkout・設定の検査・rustup・対象の解決）まで。package の後半・build・verify・publish・outputs は
+# 後続の issue で足す（Clean up の前にステップを足す）。
+# スクリプトは job.workflow_repository / job.workflow_sha から取得する（secret-scan と同じ方式）。
+
+on:
+  workflow_call:
+    inputs:
+      crates:
+        description: 公開するパッケージ名（空白・改行区切り）。workspace と同時には指定しない
+        type: string
+        required: false
+        default: ''
+      workspace:
+        description: true なら workspace の公開可能なメンバー全部を対象にする
+        type: boolean
+        required: false
+        default: false
+      version:
+        description: 公開する版（対象の全パッケージの Cargo.toml の version と一致すること）
+        type: string
+        required: true
+      mode:
+        description: dry-run-only または publish
+        type: string
+        required: true
+      expected_sha:
+        description: 承認したコミットの 40 桁の SHA（小文字）。mode が publish では必須
+        type: string
+        required: false
+        default: ''
+      auth:
+        description: oidc または token
+        type: string
+        required: true
+      environment:
+        description: publish ジョブの environment 名
+        type: string
+        required: false
+        default: crates-io-release
+      workspace-dir:
+        description: Cargo の workspace のルート（checkout のルートからの相対パス）
+        type: string
+        required: false
+        default: .
+      cargo-config-sha256:
+        description: .cargo/config.toml の扱い（空は照合なし・absent は存在不可・64 桁の 16 進は sha256 の一致）
+        type: string
+        required: false
+        default: ''
+      rust-toolchain-sha256:
+        description: rust-toolchain.toml の扱い（値の意味は cargo-config-sha256 と同じ）
+        type: string
+        required: false
+        default: ''
+      build-setup-script:
+        description: 検証ビルドの前提を整える呼び出し側のスクリプト（checkout のルートからの相対パス）
+        type: string
+        required: false
+        default: ''
+      build-check-script:
+        description: 検証ビルドの後に実行する呼び出し側のスクリプト
+        type: string
+        required: false
+        default: ''
+      build-runners:
+        description: build ジョブの runner の JSON 配列（1〜4 件）
+        type: string
+        required: false
+        default: '["ubuntu-latest"]'
+      build-timeout-minutes:
+        description: build ジョブの上限（分。10〜360）
+        type: number
+        required: false
+        default: 30
+      verify-timeout-minutes:
+        description: verify ジョブの上限（分。10〜360）
+        type: number
+        required: false
+        default: 30
+      publish-timeout-minutes:
+        description: publish ジョブの上限（分。55〜360）
+        type: number
+        required: false
+        default: 55
+      rate-limit-retries:
+        description: crates.io が 429 を返したときの 1 クレートあたりの再試行回数の上限（0〜20）
+        type: number
+        required: false
+        default: 12
+      rate-limit-wait-seconds:
+        description: 429 の後の待ち時間（秒。30〜900）
+        type: number
+        required: false
+        default: 300
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        description: crates.io の API トークン（auth が token のときだけ）
+        required: false
+
+permissions: {}
+
+jobs:
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch tools (the commit of this workflow)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          TOOLS_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLS_SHA: ${{ job.workflow_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::crates-release: failed to fetch the tools"; exit 2; }
+          [[ "${TOOLS_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail
+          [[ "${TOOLS_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          base="${RUNNER_TEMP}/crates-release"
+          rm -rf -- "${base}" || fail
+          mkdir -p -- "${base}" || fail
+          dir="${base}/tools"
+          git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${TOOLS_REPOSITORY}.git" "${TOOLS_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${TOOLS_SHA}" ] || fail
+          echo "tools: ${TOOLS_REPOSITORY}@${TOOLS_SHA}"
+
+      - name: Validate inputs
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_MODE: ${{ inputs.mode }}
+          CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_ENVIRONMENT: ${{ inputs.environment }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+          CR_BUILD_SETUP_SCRIPT: ${{ inputs.build-setup-script }}
+          CR_BUILD_CHECK_SCRIPT: ${{ inputs.build-check-script }}
+          CR_BUILD_RUNNERS: ${{ inputs.build-runners }}
+          CR_BUILD_TIMEOUT_MINUTES: ${{ inputs.build-timeout-minutes }}
+          CR_VERIFY_TIMEOUT_MINUTES: ${{ inputs.verify-timeout-minutes }}
+          CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_RATE_LIMIT_RETRIES: ${{ inputs.rate-limit-retries }}
+          CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
+          CR_EVENT_SHA: ${{ github.sha }}
+          CR_EVENT_NAME: ${{ github.event_name }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check config
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/config-guard.sh"
+
+      - name: Set up Rust
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/rustup-setup.sh"
+
+      - name: Resolve targets
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/resolve.sh"
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # RUNNER_TEMP が空のときに別の場所を消さないよう、未定義・空なら失敗にする
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "${RUNNER_TEMP}/crates-release"

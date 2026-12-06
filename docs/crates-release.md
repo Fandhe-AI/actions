@@ -1,6 +1,6 @@
 # crates.io 公開の共通ワークフローの設計
 
-組織内の Rust リポジトリが crates.io へ公開する処理を、本リポジトリの reusable workflow `crates-release` にまとめるための設計。ツリー #394 の Phase 1（#396）の後続 issue（#398〜#406）は本書を正本として実装する。本書の時点では実装は無い。
+組織内の Rust リポジトリが crates.io へ公開する処理を、本リポジトリの reusable workflow `crates-release` にまとめるための設計。ツリー #394 の Phase 1（#396）の後続 issue（#398〜#406）は本書を正本として実装する。実装は #399〜#406 で順次入れる。#399 で入力の検証・設定ガード・対象の解決（package ジョブの先頭）までが入った。
 
 抽出元は fandhe-frontend の `.github/workflows/release.yml`（package / build / verify / publish の 4 ジョブ）と `tools/ci/release-*.sh`（設定ガード・rustup・ダイジェスト・検証ビルド・verify・publish）。以下で「抽出元」と書くときはこの 2 つを指す。
 
@@ -143,11 +143,11 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `crates` | 各名前が `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。重複は失敗。50 件まで。workspace のメンバーであり、`publish` が crates.io を許す（`cargo metadata` の `publish` が `null` か `crates-io` を含む）ことは package・build・verify の `resolve` で確かめる |
 | `workspace: true` | 解決した対象が 0 件なら失敗 |
 | `version` | 単一行の `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`。bash の `[[ =~ ]]` の全体一致で判定する（`echo` から `grep -E` へ渡す行単位の判定は複数行を通すので使わない。fandhe-db の穴） |
-| `mode` | `dry-run-only` / `publish` の完全一致 |
+| `mode` | `dry-run-only` / `publish` の完全一致。`publish` は `github.event_name == workflow_dispatch` のときだけ許す（呼び出し側は workflow_dispatch のみ、の判断の機械的な強制。`dry-run-only` は #405 のテスト用ワークフローが `pull_request` から呼ぶため強制しない） |
 | `expected_sha` | 空か `^[0-9a-f]{40}$`。`mode: publish` で空なら失敗。空でなければ `github.sha`（呼び出し側の run が解決したコミット）と一致すること |
 | `auth` | `oidc` / `token` の完全一致。publish ジョブでは `auth: token` なのに secret が空なら失敗。`auth: oidc` で secret が渡されていれば notice を出す（失敗にはしない） |
 | `environment` | `^[A-Za-z0-9._-]{1,255}$` |
-| `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` を持つこと |
+| `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` を持つこと。`guard-inputs.sh` は checkout 前なので形式だけを検査し、symlink・種別の検査は checkout 後に `config-guard.sh`（前段）と `run-caller-script.sh` で行う |
 | `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$` のいずれか |
 | `build-runners` | JSON の配列で、要素は `^[A-Za-z0-9._-]+$` の文字列、1〜4 件 |
 | 数値の入力 | 上の表の範囲の整数 |
@@ -266,8 +266,8 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
 | `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み書き） | 各スクリプトの重複部分 |
-| `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
-| `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2） | `release-config-guard.sh` |
+| `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
+| `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
 | `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
 | `package-digest.sh` | `emit` / `extract` / `check` | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
