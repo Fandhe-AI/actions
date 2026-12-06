@@ -73,7 +73,7 @@ check_pin "rust-toolchain.toml" "${toolchain_pin}" "${tc_count}" "${tc_hash}"
 found="$(find "${ws}" \( -path "${ws}/target" -o -path "${ws}/.git" \) -prune -o \
   \( -name rust-toolchain -o -name rust-toolchain.toml -o -name .cargo \) \
   ! -path "${ws}/rust-toolchain" ! -path "${ws}/rust-toolchain.toml" ! -path "${ws}/.cargo" \
-  -print -quit)"
+  -print)"
 [ -z "${found}" ] || fail "rust-toolchain / .cargo found under workspace-dir (member-level config is not allowed)"
 
 echo "config: ok"

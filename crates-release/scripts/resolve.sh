@@ -42,6 +42,16 @@ else
   done
 fi
 
+# crates.io は大文字小文字と - / _ を同一視する。正規化後に重複する対象は拒否する（guard-inputs.sh と同じ規則）
+seen=$'\n'
+for n in "${selected[@]}"; do
+  key="$(printf '%s' "${n}" | tr 'A-Z-' 'a-z_')"
+  case "${seen}" in
+    *$'\n'"${key}"$'\n'*) fail "duplicate crate name after normalization (case / - / _): ${n}" ;;
+  esac
+  seen="${seen}${key}"$'\n'
+done
+
 # 版の一致（名前は cargo 由来なので形式を確かめてから出力する）
 targets=""
 for n in "${selected[@]}"; do
