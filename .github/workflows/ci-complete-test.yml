@@ -44,7 +44,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: echo "upstream ok"
+      - name: Upstream ok
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "upstream ok"
 
   # action.yml の配線（env 経由の受け渡し・GITHUB_ACTION_PATH）を実際の needs で確かめる
   action:
