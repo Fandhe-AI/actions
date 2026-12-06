@@ -72,6 +72,17 @@ plan_load() {
   PLAN_VERSION="$(jq -r '.packages[0].version' "${f}")"
 }
 
+# package ジョブの crates_json（$1）が形式どおりで、plan.json の対象と一致するか（成功 0 / 失敗 1）。plan_load の後に呼ぶ
+crates_json_valid() {
+  printf '%s' "$1" | jq -e --slurpfile plan "${RUNNER_TEMP}/crates-release/plan.json" '
+    type == "array" and length == ($plan[0].packages | length)
+    and all(.[]; type == "object" and (keys | sort) == ["name", "sha256", "version"]
+      and (.name | type == "string" and test("\\A[A-Za-z][A-Za-z0-9_-]{0,63}\\z"))
+      and (.version | type == "string")
+      and (.sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
+    and ([.[] | {name, version}] == $plan[0].packages)' > /dev/null 2>&1
+}
+
 # crates.io の sparse index でのパス（名前は小文字にして計算する。純関数）。不正な名前は失敗する
 index_path() {
   local n

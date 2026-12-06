@@ -4,8 +4,8 @@ name: crates-release (reusable)
 # コミット SHA で固定し（`@latest` ではない。理由は同 §7.2）、workflow_dispatch だけで起動する。
 # concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 #
-# 実装は #399〜#406 で順次入れる。現状は package（ダイジェストまで）・build・verify。publish・
-# outputs は後続の issue で足す（Clean up の前にステップを足す）。
+# 実装は #399〜#406 で順次入れる。現状は package（ダイジェストまで）・build・verify・publish
+# （1 クレート）。outputs と複数クレートの公開は後続の issue で足す。
 # スクリプトは job.workflow_repository / job.workflow_sha から取得する（secret-scan と同じ方式）。
 
 on:
@@ -465,6 +465,167 @@ jobs:
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-verify-target
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/verify.sh" dry-run
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "${RUNNER_TEMP}/crates-release"
+
+  # 公開は 1 クレートのみ（複数クレートと 429 の再試行は後続）。時間の予算は docs/crates-release.md §6.5:
+  # 公開より前のステップの上限の合計 1320 秒 + 作り直し 310 + 公開と事後照合 1360 + 余白 240 = 3230 秒
+  # （53 分 50 秒）に収まる 55 分を既定と下限にする。id-token を持つのはこのジョブだけ。
+  publish:
+    name: publish
+    needs: [package, build, verify]
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.publish-timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch tools (the commit of this workflow)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          TOOLS_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLS_SHA: ${{ job.workflow_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::crates-release: failed to fetch the tools"; exit 2; }
+          [[ "${TOOLS_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail
+          [[ "${TOOLS_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          base="${RUNNER_TEMP}/crates-release"
+          rm -rf -- "${base}" || fail
+          mkdir -p -- "${base}" || fail
+          dir="${base}/tools"
+          git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${TOOLS_REPOSITORY}.git" "${TOOLS_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${TOOLS_SHA}" ] || fail
+          echo "tools: ${TOOLS_REPOSITORY}@${TOOLS_SHA}"
+
+      - name: Record start time
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          tmp="$(mktemp "${RUNNER_TEMP}/crates-release/started.XXXXXX")"
+          date +%s > "${tmp}"
+          mv -f -- "${tmp}" "${RUNNER_TEMP}/crates-release/started"
+
+      - name: Validate inputs
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_MODE: ${{ inputs.mode }}
+          CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_ENVIRONMENT: ${{ inputs.environment }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+          CR_BUILD_SETUP_SCRIPT: ${{ inputs.build-setup-script }}
+          CR_BUILD_CHECK_SCRIPT: ${{ inputs.build-check-script }}
+          CR_BUILD_RUNNERS: ${{ inputs.build-runners }}
+          CR_BUILD_TIMEOUT_MINUTES: ${{ inputs.build-timeout-minutes }}
+          CR_VERIFY_TIMEOUT_MINUTES: ${{ inputs.verify-timeout-minutes }}
+          CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_RATE_LIMIT_RETRIES: ${{ inputs.rate-limit-retries }}
+          CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
+          CR_EVENT_SHA: ${{ github.sha }}
+          CR_EVENT_NAME: ${{ github.event_name }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check config
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/config-guard.sh"
+
+      - name: Set up Rust
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/rustup-setup.sh"
+
+      - name: Resolve targets
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/resolve.sh"
+
+      - name: Check digest and published
+        shell: bash
+        env:
+          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-precheck-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" precheck
+
+      - name: Record auth time
+        if: inputs.auth == 'oidc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          tmp="$(mktemp "${RUNNER_TEMP}/crates-release/auth-started.XXXXXX")"
+          date +%s > "${tmp}"
+          mv -f -- "${tmp}" "${RUNNER_TEMP}/crates-release/auth-started"
+
+      - name: Authenticate
+        id: auth
+        if: inputs.auth == 'oidc'
+        timeout-minutes: 2
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      # 認証方式ごとにステップを分け、oidc のステップに secret を渡さない（空のトークンからの
+      # フォールバックを防ぐ）。トークンを持つのはこのどちらかのステップだけ
+      - name: Publish (oidc)
+        if: inputs.auth == 'oidc'
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
+          CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-publish-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" publish
+
+      - name: Publish (token)
+        if: inputs.auth == 'token'
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
+          CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-publish-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" publish
 
       - name: Clean up
         if: always()

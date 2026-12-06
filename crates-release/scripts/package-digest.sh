@@ -2,6 +2,7 @@
 # 公開物（.crate）のダイジェストの確定と照合（docs/crates-release.md §4.4・§4.5）。
 #   emit    package ジョブ。sha256 を公開順の JSON にして GITHUB_OUTPUT の crates_json に書く（書き手はここだけ）。
 #   extract build ジョブ。crates_json を検証し、.crate を作り直して全件を照合する。1 件のときだけ展開して読み取り専用にする。
+#   check   publish ジョブ（認証の前）。extract と同じ照合だけを行い、展開しない。
 # 作業ディレクトリは workspace-dir。--no-verify のため build.rs・proc-macro は動かない。
 set -euo pipefail
 export LC_ALL=C
@@ -54,17 +55,11 @@ cmd_emit() {
   echo "crates_json=${json}" >> "${GITHUB_OUTPUT}"
 }
 
-cmd_extract() {
-  local json="${CR_CRATES_JSON-}" i exp bad=0 dir entries=() e
+# crates_json を検証し、.crate を作り直して全件の sha256 を照合する（不一致は失敗）
+verify_digests() {
+  local json="${CR_CRATES_JSON-}" i exp bad=0
   plan_load
-  printf '%s' "${json}" | jq -e --slurpfile plan "${RUNNER_TEMP}/crates-release/plan.json" '
-    type == "array" and length == ($plan[0].packages | length)
-    and all(.[]; type == "object" and (keys | sort) == ["name", "sha256", "version"]
-      and (.name | type == "string" and test("\\A[A-Za-z][A-Za-z0-9_-]{0,63}\\z"))
-      and (.version | type == "string")
-      and (.sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
-    and ([.[] | {name, version}] == $plan[0].packages)' > /dev/null 2>&1 \
-    || fail "crates_json from the package job is missing or malformed"
+  crates_json_valid "${json}" || fail "crates_json from the package job is missing or malformed"
 
   package_crates
   for i in "${!PLAN_NAMES[@]}"; do
@@ -78,6 +73,16 @@ cmd_extract() {
     fi
   done
   [ "${bad}" -eq 0 ] || exit 1
+}
+
+cmd_check() {
+  verify_digests
+  echo "digests verified: ${#PLAN_NAMES[@]} packages"
+}
+
+cmd_extract() {
+  local dir entries=() e
+  verify_digests
 
   # 2 件以上は展開しない（docs §6.3）
   if [ "${#PLAN_NAMES[@]}" -ne 1 ]; then
@@ -102,5 +107,6 @@ cmd_extract() {
 case "${1:-}" in
   emit) cmd_emit ;;
   extract) cmd_extract ;;
+  check) cmd_check ;;
   *) fail "unknown subcommand" ;;
 esac
