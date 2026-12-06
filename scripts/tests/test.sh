@@ -7,7 +7,6 @@
 # フィクスチャはリポジトリに置かない（置くと、その action.yml や workflow を本物の検証が拾う）。
 # 一覧の照合は here-string で渡す（pipefail の下で grep -q が先に終わると、書き手の SIGPIPE で結果が揺れる）
 set -uo pipefail
-echo "#443 の確認用にわざと失敗させる（使い捨て・マージしない）"; exit 1
 # 診断は PR 由来のファイル名や YAML を含むので、Actions では workflow command として解釈させない。
 # 検証器（check-manifests.py）と同じく、stderr も stdout へまとめて到着順をずらさず、出力の全体を
 # ランダムなトークンの stop-commands の内側に置き、外側には固定の文言だけを出す。検査対象の検証器は
