@@ -164,8 +164,7 @@ check "multiple" "lint-docs-test secret-scan-test" selected
 
 # 一致してはいけないもの（全部 false で skipped に全件が並ぶ）
 for p in lint-docsx/a ai-review/README.md .github/workflows/ai-review-self.yml README.md \
-  .github/workflows/validate-manifests.yml scripts-extra/a changed-paths/../x.txt; do
-  case "${p}" in *..*) continue ;; esac
+  .github/workflows/validate-manifests.yml scripts-extra/a; do
   build_repo "${p}"
   run_select pull_request "${EXPECTED}" "${PRHEAD}"
   check "no match ${p}" "" selected
