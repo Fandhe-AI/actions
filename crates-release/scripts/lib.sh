@@ -89,10 +89,11 @@ index_path() {
 index_has_version() {
   local name="$1" version="$2" path tmp code
   : "${RUNNER_TEMP:?}"
-  path="$(index_path "${name}")"
+  path="$(index_path "${name}")" || fail "failed to compute the crates.io index path"
+  [ -n "${path}" ] || fail "failed to compute the crates.io index path"
   INDEX_CKSUM=""
-  mkdir -p -- "${RUNNER_TEMP}/crates-release"
-  tmp="$(mktemp "${RUNNER_TEMP}/crates-release/index.XXXXXX")"
+  mkdir -p -- "${RUNNER_TEMP}/crates-release" || fail "failed to create the work directory"
+  tmp="$(mktemp "${RUNNER_TEMP}/crates-release/index.XXXXXX")" || fail "failed to create a temporary file"
   code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --retry 3 \
     -o "${tmp}" -w '%{http_code}' "https://index.crates.io/${path}" 2> /dev/null)" || {
     rm -f -- "${tmp}"
@@ -107,7 +108,7 @@ index_has_version() {
     fail "unexpected response from the crates.io index"
   fi
   INDEX_CKSUM="$(jq -s -r --arg v "${version}" '
-    if all(.[]; type == "object" and (.vers | type == "string")
+    if length > 0 and all(.[]; type == "object" and (.vers | type == "string")
       and (.cksum | type == "string" and test("\\A[0-9a-f]{64}\\z")))
     then ([.[] | select(.vers == $v) | .cksum] | .[0]) // ""
     else error("malformed") end' "${tmp}" 2> /dev/null)" || {
