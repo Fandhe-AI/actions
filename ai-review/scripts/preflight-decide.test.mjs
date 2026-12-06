@@ -1,12 +1,14 @@
 // ai-review.yml の preflight（Resolve inputs and decide whether to review）と review ジョブ（home-dir 検証・
-// 作業ツリーの正規化・Antigravity CLI の導入と実行）の単体テスト（node --test。ネットワーク・gh は使わない。
+// 作業ツリーの正規化・Antigravity CLI の導入と実行・openai-compatible の設定ファイル方式）の単体テスト
+// （node --test。外部のネットワーク・gh は使わない。設定ファイル方式は 127.0.0.1 の HTTP サーバーだけを使う。
 // curl・agy などは代役に差し替える）。
 // workflow の run: 本文をそのまま取り出して bash で実行するので、テスト用の写しとの乖離が起きない。
 // bash 4 以降が要る（本文が ${VAR^^} を使う。GitHub ホステッドの ubuntu は bash 5）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +45,8 @@ const BASE_ENV = {
   CLI_VERSION: '',
   AUTH: 'auto',
   FIXED_HOME_DIR: 'false',
+  FAIL_ON_FINDINGS: 'true',
+  INLINE_COMMENTS: 'true',
   API_BASE_URL: '',
   API_RESPONSE_FORMAT: 'json_schema',
   SKIP_PREFIXES: '',
@@ -147,8 +151,67 @@ test('fixed-home-dir: secret があっても決まったパスの home-dir を�
 test('fixed-home-dir: 決まったパスの無い provider・api-key との併用は skip せず失敗', () => {
   fails(decide({ PROVIDER: 'claude', FIXED_HOME_DIR: 'true' }), /決まったパスがありません/);
   fails(decide({ PROVIDER: 'grok', MODEL: 'grok-5', HAS_API_KEY: 'true', FIXED_HOME_DIR: 'true' }), /fixed-home-dir/);
-  fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true' }), /fixed-home-dir/);
   fails(decide({ FIXED_HOME_DIR: 'true', AUTH: 'api-key', HAS_API_KEY: 'true' }), /api-key/);
+});
+
+// ---- openai-compatible + fixed-home-dir: true（設定ファイル方式。multi の local-llm） ----
+
+const fixedFile = { PROVIDER: 'openai-compatible', MODEL: 'deepseek-v4.1-flash', FIXED_HOME_DIR: 'true' };
+
+test('設定ファイル方式: /opt/llm を使い、接続先は preflight で決めない', () => {
+  const r = decide({ ...fixedFile, EFFORT: 'low', REVIEWER_ID: 'local-llm', REVIEWER_NAME: 'Local LLM', FAIL_ON_FINDINGS: 'false' });
+  reviews(r, 'fixed-file', '/opt/llm');
+  assert.equal(r.outputs.mode, 'api');
+  assert.equal(r.outputs['api-base-url'], '');
+  assert.equal(r.outputs.model, 'deepseek-v4.1-flash');
+  assert.equal(r.outputs.effort, 'low');
+  assert.equal(r.outputs['reviewer-id'], 'local-llm');
+  assert.equal(r.outputs['reviewer-name'], 'Local LLM');
+});
+
+test('設定ファイル方式: api-base-url・許可リストの variable・secret API_KEY・auth の明示との混在は失敗', () => {
+  fails(decide({ ...fixedFile, API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1' }), /api-base-url/);
+  fails(decide({ ...fixedFile, API_BASE_URL: 'http://127.0.0.1:8000/v1' }), /api-base-url/);
+  fails(decide({ ...fixedFile, VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1' }), /AI_REVIEW_API_BASE_URLS/);
+  fails(decide({ ...fixedFile, HAS_API_KEY: 'true' }), /API_KEY/);
+  for (const auth of ['api-key', 'home-dir']) {
+    fails(decide({ ...fixedFile, AUTH: auth }), /auth/);
+  }
+});
+
+test('設定ファイル方式: model が無い・不正なら失敗', () => {
+  fails(decide({ ...fixedFile, MODEL: '' }), /model input が必須/);
+  fails(decide({ ...fixedFile, MODEL: 'bad model' }), /model input/);
+});
+
+test('設定ファイル方式: 設定ミスは skip 対象のブランチでも失敗にし、正しい設定は branch-prefix で skip', () => {
+  fails(decide({ ...fixedFile, HAS_API_KEY: 'true', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /API_KEY/);
+  skips(decide({ ...fixedFile, SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), 'branch-prefix');
+});
+
+test('直接の呼び出し（fixed-home-dir なし）の openai-compatible は今までどおり', () => {
+  skips(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1' }), 'not-configured');
+  const r = decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1' });
+  reviews(r, 'none', '');
+  assert.equal(r.outputs['api-base-url'], 'http://127.0.0.1:8000/v1');
+  reviews(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1', HAS_API_KEY: 'true' }), 'api-key', '');
+});
+
+test('inline-comments: false は設定ファイル方式でだけ通し、true / false 以外は失敗', () => {
+  reviews(decide({ ...fixedFile, INLINE_COMMENTS: 'false' }), 'fixed-file', '/opt/llm');
+  fails(decide({ FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false' }), /inline-comments: false/);
+  fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', INLINE_COMMENTS: 'false' }), /inline-comments: false/);
+  fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1', INLINE_COMMENTS: 'false' }), /inline-comments: false/);
+  // 設定ミスは skip 対象のブランチでも失敗にする
+  fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', INLINE_COMMENTS: 'false', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /inline-comments: false/);
+  fails(decide({ ...fixedFile, INLINE_COMMENTS: 'no' }), /inline-comments input/);
+});
+
+test('fail-on-findings: false は設定ファイル方式でだけ通し、true / false 以外は失敗', () => {
+  reviews(decide({ ...fixedFile, FAIL_ON_FINDINGS: 'false' }), 'fixed-file', '/opt/llm');
+  fails(decide({ FIXED_HOME_DIR: 'true', FAIL_ON_FINDINGS: 'false' }), /fail-on-findings/);
+  fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1', FAIL_ON_FINDINGS: 'false' }), /fail-on-findings/);
+  fails(decide({ ...fixedFile, FAIL_ON_FINDINGS: 'no' }), /fail-on-findings/);
 });
 
 test('fixed-home-dir: claude でも variable があれば variable を使う', () => {
@@ -771,4 +834,337 @@ test('run: antigravity の usage を数字だけ 1 行で出す', () => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /AI レビューのトークン: provider=antigravity input_tokens=1200 output_tokens=300 detail_thinking_tokens=90 turns=1/);
   assert.doesNotMatch(r.stdout + r.stderr, /conv-should-not-leak|RESPONSE-BODY/);
+});
+
+// ---- review ジョブ: Run AI review（openai-compatible の設定ファイル方式） ----
+// 設定ファイルのディレクトリ（ランナーでは /opt/llm を読み取り専用で mount する）を一時ディレクトリに作り、
+// api-review.mjs は同梱版（または env を記録する代役）を使う。HTTP サーバーへ応答させるため非同期で動かす
+
+const LLM_KEY = 'llm-test-key-0123456789';
+
+async function serveLlm(handler) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      requests.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+      handler(req, res);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, port: server.address().port, requests, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+const llmReply = (structured) => JSON.stringify({
+  model: 'deepseek-v4.1-flash',
+  choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(structured) } }],
+  usage: { prompt_tokens: 10, completion_tokens: 5 },
+});
+const llmResult = { summary: 'ok', review_completed: true, findings: [], resolved_threads: [] };
+
+async function runLlm({
+  config = (baseUrl) => JSON.stringify({ base_url: baseUrl, api_key: LLM_KEY }),
+  baseUrl = 'http://127.0.0.1:9/v1',
+  fileMode = 0o400,
+  setupDir = () => {},
+  dirReadOnly = true,
+  mountOptions = 'ro,relatime',
+  insideWorkspace = false,
+  recorder = false,
+  extraEnv = {},
+} = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'ai-review-run-llm-'));
+  try {
+    const workspace = join(root, 'workspace');
+    const runnerTemp = join(root, 'temp');
+    const llmDir = insideWorkspace ? join(workspace, 'llm') : join(root, 'opt', 'llm');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(llmDir, { recursive: true });
+    const llmFile = join(llmDir, 'llm.json');
+    if (config !== null) {
+      writeFileSync(llmFile, config(baseUrl));
+      spawnSync('chmod', [fileMode.toString(8), llmFile]);
+    }
+    setupDir(llmDir, root);
+    if (dirReadOnly) spawnSync('chmod', ['a-w', llmDir]);
+    const input = join(runnerTemp, 'ai-review-input');
+    const bundle = join(runnerTemp, 'ai-review-bundle');
+    mkdirSync(input, { recursive: true });
+    mkdirSync(bundle, { recursive: true });
+    writeFileSync(join(runnerTemp, 'review.md'), 'レビューの指示\n');
+    writeFileSync(join(runnerTemp, 'review-schema.json'), '{"type":"object"}');
+    writeFileSync(join(runnerTemp, 'review-schema.strict.json'), '{"type":"object"}');
+    writeFileSync(join(input, 'pr.diff'), 'diff --git a/x b/x\n');
+    writeFileSync(join(input, 'changed-files.txt'), 'M\tx\n');
+    writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
+    for (const f of ['normalize-output.mjs', 'collect-review-history.mjs']) {
+      writeFileSync(join(bundle, f), readFileSync(join(scriptsDir, f)));
+    }
+    const record = join(root, 'api-record.json');
+    if (recorder) {
+      // 代役: 受け取った env を記録し、結果を書く
+      writeFileSync(join(bundle, 'api-review.mjs'), [
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.env));`,
+        `writeFileSync(process.argv[5], ${JSON.stringify(JSON.stringify(llmResult))});`,
+      ].join('\n'));
+    } else {
+      writeFileSync(join(bundle, 'api-review.mjs'), readFileSync(join(scriptsDir, 'api-review.mjs')));
+    }
+    const stubBin = join(root, 'stub-bin');
+    mkdirSync(stubBin);
+    if (mountOptions !== null) writeFileSync(join(stubBin, 'findmnt'), `#!/bin/sh\necho '${mountOptions}'\n`, { mode: 0o755 });
+    const env = {
+      PATH: `${stubBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      HOME: root,
+      GITHUB_WORKSPACE: workspace,
+      RUNNER_TEMP: runnerTemp,
+      AI_REVIEW_PROVIDER: 'openai-compatible',
+      AI_REVIEW_MODE: 'api',
+      AI_REVIEW_MODEL: 'deepseek-v4.1-flash',
+      AI_REVIEW_REASONING_EFFORT: 'low',
+      AI_REVIEW_AUTH_MODE: 'fixed-file',
+      AI_REVIEW_HOME_DIR: llmDir,
+      AI_REVIEW_API_BASE_URL: '',
+      AI_REVIEW_RESPONSE_FORMAT: 'json_schema',
+      AI_REVIEW_MAX_DIFF_BYTES: '300000',
+      AI_REVIEW_API_KEY: '',
+      TIMEOUT_MINUTES: '30',
+      THREAD_COUNT: '0',
+      HISTORY_COUNT: '0',
+      ...extraEnv,
+    };
+    const child = spawn('bash', ['-c', runScript], { cwd: workspace, env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    const status = await new Promise((resolve) => child.on('close', resolve));
+    let rec = null;
+    try { rec = JSON.parse(readFileSync(record, 'utf8')); } catch { /* 呼ばれていない */ }
+    let out = null;
+    try { out = JSON.parse(readFileSync(join(runnerTemp, 'ai-review.json'), 'utf8')); } catch { /* 無い */ }
+    // Scan output for credentials も同じ設定ファイルで動かす
+    let scan = null;
+    if (out !== null) {
+      const s = spawnSync('bash', ['-c', runBlock('Scan output for credentials')], {
+        env: { PATH: env.PATH, RUNNER_TEMP: runnerTemp, AI_REVIEW_API_KEY: '', AI_REVIEW_AUTH_MODE: 'fixed-file', AI_REVIEW_HOME_DIR: llmDir },
+        encoding: 'utf8',
+      });
+      scan = { status: s.status, stdout: s.stdout };
+    }
+    return { status, stdout, stderr, rec, out, scan, llmDir, runnerTemp };
+  } finally {
+    spawnSync('chmod', ['-R', 'u+w', root]);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// ::add-mask:: の行を除いた出力にキーが出ていないこと
+const withoutMask = (text) => text.split('\n').filter((l) => !l.startsWith('::add-mask::')).join('\n');
+
+test('run: 設定ファイル方式は llm.json の接続先とキーだけで要求を送り、キーをマスクする', async () => {
+  const srv = await serveLlm((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(llmReply(llmResult));
+  });
+  try {
+    const r = await runLlm({ baseUrl: srv.url });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(srv.requests.length, 1);
+    assert.equal(srv.requests[0].url, '/v1/chat/completions');
+    assert.equal(srv.requests[0].headers.authorization, `Bearer ${LLM_KEY}`);
+    assert.equal(JSON.parse(srv.requests[0].body).model, 'deepseek-v4.1-flash');
+    assert.deepEqual(r.out, llmResult);
+    const lines = r.stdout.split('\n');
+    assert.ok(lines.includes(`::add-mask::${LLM_KEY}`), 'キーをマスクしていない');
+    assert.ok(lines.includes(`::add-mask::${srv.url}`), '接続先をマスクしていない');
+    assert.doesNotMatch(withoutMask(r.stdout + r.stderr), new RegExp(LLM_KEY));
+    assert.equal(r.scan.status, 0, r.scan.stdout);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('run: 設定ファイル方式は上限 840 秒・REDACT_ERRORS=1 で api-review.mjs を起動する', async () => {
+  const r = await runLlm({ recorder: true, baseUrl: 'http://127.0.0.1:9/v1' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '840');
+  assert.equal(r.rec.AI_REVIEW_REDACT_ERRORS, '1');
+  assert.equal(r.rec.AI_REVIEW_API_BASE_URL, 'http://127.0.0.1:9/v1');
+  assert.equal(r.rec.AI_REVIEW_API_KEY, LLM_KEY);
+  // ジョブの timeout が短ければ、そちらに合わせる
+  const short = await runLlm({ recorder: true, extraEnv: { TIMEOUT_MINUTES: '10' } });
+  assert.equal(short.status, 0, short.stdout + short.stderr);
+  assert.equal(short.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, String(10 * 60 - 180));
+});
+
+test('run: 設定ファイル方式は再実行せず、接続先・応答本文をログに出さない', async () => {
+  const srv = await serveLlm((_req, res) => {
+    res.writeHead(503, 'Service Unavailable');
+    res.end('BODY-SHOULD-NOT-LEAK');
+  });
+  try {
+    const r = await runLlm({ baseUrl: srv.url });
+    assert.notEqual(r.status, 0);
+    assert.equal(srv.requests.length, 1, '再実行している');
+    assert.match(r.stdout, /unexpected status 503/);
+    assert.match(r.stdout, /AI レビューの実行に失敗しました/);
+    assert.doesNotMatch(r.stdout, /再実行します/);
+    const shown = withoutMask(r.stdout + r.stderr);
+    assert.doesNotMatch(shown, /BODY-SHOULD-NOT-LEAK|Service Unavailable|127\.0\.0\.1/);
+    assert.doesNotMatch(shown, new RegExp(String(srv.port)));
+    assert.equal(r.out, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('run: 出力にキーの実値が混ざれば Scan output for credentials で止める', async () => {
+  const srv = await serveLlm((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(llmReply({ ...llmResult, summary: `leak ${LLM_KEY}` }));
+  });
+  try {
+    const r = await runLlm({ baseUrl: srv.url });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.notEqual(r.scan.status, 0);
+    assert.match(r.scan.stdout, /API キーの実値を検出/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('run: 設定ファイルが無い・権限が緩い・書ける・symlink なら要求を送らずに失敗する', async () => {
+  const srv = await serveLlm((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(llmReply(llmResult));
+  });
+  try {
+    const cases = {
+      無い: { config: null },
+      'group が読める': { fileMode: 0o440 },
+      'other が読める': { fileMode: 0o404 },
+      書ける: { fileMode: 0o600 },
+      読めない: { fileMode: 0o000 },
+      'ディレクトリが書ける': { dirReadOnly: false },
+      'ro の mount でない': { mountOptions: 'rw,relatime' },
+      'findmnt が無い': { mountOptions: null },
+      '作業ディレクトリの内側': { insideWorkspace: true },
+      symlink: {
+        config: null,
+        setupDir: (dir, root) => {
+          const real = join(root, 'real.json');
+          writeFileSync(real, JSON.stringify({ base_url: srv.url, api_key: LLM_KEY }), { mode: 0o400 });
+          symlinkSync(real, join(dir, 'llm.json'));
+        },
+      },
+    };
+    for (const [name, opts] of Object.entries(cases)) {
+      const r = await runLlm({ baseUrl: srv.url, ...opts });
+      assert.notEqual(r.status, 0, name);
+      assert.match(r.stdout, /::error::.*設定ファイル/, name);
+      assert.equal(r.out, null, name);
+    }
+    assert.equal(srv.requests.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('run: llm.json の形式違い・不正な base_url・キーなら要求を送らずに失敗し、値を出さない', async () => {
+  const srv = await serveLlm((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(llmReply(llmResult));
+  });
+  try {
+    const host = srv.url.replace('http://', '');
+    const configs = {
+      'JSON でない': () => 'base_url=x',
+      配列: () => '[]',
+      'api_key が無い': (u) => JSON.stringify({ base_url: u }),
+      'api_key が数値': (u) => JSON.stringify({ base_url: u, api_key: 123 }),
+      'api_key が空': (u) => JSON.stringify({ base_url: u, api_key: '' }),
+      'api_key に改行': (u) => JSON.stringify({ base_url: u, api_key: `${LLM_KEY}\n::warning::x` }),
+      'api_key の末尾に改行': (u) => JSON.stringify({ base_url: u, api_key: `${LLM_KEY}\n` }),
+      'api_key に %（マスクの復号で実値とずれる）': (u) => JSON.stringify({ base_url: u, api_key: `${LLM_KEY}%41` }),
+      'api_key に空白': (u) => JSON.stringify({ base_url: u, api_key: `${LLM_KEY} x` }),
+      'api_key が 8 文字未満': (u) => JSON.stringify({ base_url: u, api_key: 'abc1234' }),
+      'api_key が 512 文字超': (u) => JSON.stringify({ base_url: u, api_key: 'a'.repeat(513) }),
+      'api_key に非 ASCII': (u) => JSON.stringify({ base_url: u, api_key: `${LLM_KEY}é` }),
+      'base_url が無い': () => JSON.stringify({ api_key: LLM_KEY }),
+      'base_url に userinfo': () => JSON.stringify({ base_url: `http://user:pw@${host}`, api_key: LLM_KEY }),
+      'base_url にクエリ': (u) => JSON.stringify({ base_url: `${u}?x=1`, api_key: LLM_KEY }),
+      'base_url にフラグメント': (u) => JSON.stringify({ base_url: `${u}#x`, api_key: LLM_KEY }),
+      'base_url が ftp': () => JSON.stringify({ base_url: `ftp://${host}`, api_key: LLM_KEY }),
+      'base_url に改行': (u) => JSON.stringify({ base_url: `${u}\n::warning::x`, api_key: LLM_KEY }),
+    };
+    for (const [name, config] of Object.entries(configs)) {
+      const r = await runLlm({ baseUrl: srv.url, config });
+      assert.notEqual(r.status, 0, name);
+      assert.match(r.stdout, /::error::.*設定ファイル/, name);
+      assert.doesNotMatch(r.stdout, /::warning::x/, name);
+      assert.doesNotMatch(withoutMask(r.stdout + r.stderr), new RegExp(LLM_KEY), name);
+      assert.equal(r.out, null, name);
+    }
+    assert.equal(srv.requests.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('run: 直接の呼び出し（api-key）の API provider は今までどおり（伏せ字・マスクなし、step の env の接続先とキー）', async () => {
+  const r = await runLlm({
+    recorder: true,
+    config: null,
+    extraEnv: { AI_REVIEW_AUTH_MODE: 'api-key', AI_REVIEW_HOME_DIR: '', AI_REVIEW_API_BASE_URL: 'http://127.0.0.1:9/v1', AI_REVIEW_API_KEY: 'direct-key' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.rec.AI_REVIEW_REDACT_ERRORS, undefined);
+  assert.equal(r.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, String(30 * 60 - 180));
+  assert.equal(r.rec.AI_REVIEW_API_BASE_URL, 'http://127.0.0.1:9/v1');
+  assert.equal(r.rec.AI_REVIEW_API_KEY, 'direct-key');
+  assert.doesNotMatch(r.stdout, /::add-mask::/);
+});
+
+// ---- review ジョブ: Gate on blocking findings（fail-on-findings） ----
+
+function blockGate(env) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-block-'));
+  try {
+    const temp = join(dir, 'temp');
+    mkdirSync(temp);
+    writeFileSync(join(temp, 'ai-review.json'), JSON.stringify({
+      summary: 's', review_completed: true, resolved_threads: [],
+      findings: [{ priority: 'P1', title: 't', location: 'x:1', path: 'x', line: 1, detail: 'd' }, { priority: 'P3', title: 't', location: 'x:2', path: 'x', line: 2, detail: 'd' }],
+    }));
+    const outFile = join(dir, 'output');
+    writeFileSync(outFile, '');
+    const r = spawnSync('bash', ['-c', runBlock('Gate on blocking findings')], {
+      env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_OUTPUT: outFile, BLOCK_PRIORITIES: 'P0,P1', ...env },
+      encoding: 'utf8',
+    });
+    return { status: r.status, out: r.stdout + r.stderr, output: readFileSync(outFile, 'utf8') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('gate: fail-on-findings: false はブロック対象の指摘があっても失敗させず、件数は出す', () => {
+  const r = blockGate({ FAIL_ON_FINDINGS: 'false' });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.output, /^count=1$/m);
+  assert.match(r.out, /::warning::.*1 件.*fail-on-findings: false/);
+});
+
+test('gate: fail-on-findings: true（既定）・true / false 以外はブロック対象の指摘で失敗する', () => {
+  for (const v of ['true', '', 'no']) {
+    const r = blockGate({ FAIL_ON_FINDINGS: v });
+    assert.equal(r.status, 1, `${v}: ${r.out}`);
+    assert.match(r.output, /^count=1$/m, v);
+  }
+  // fail-on-findings: false でも block-priorities の検査（空・P0/P1 の除外）は今までどおり失敗
+  assert.equal(blockGate({ FAIL_ON_FINDINGS: 'false', BLOCK_PRIORITIES: '' }).status, 1);
+  assert.equal(blockGate({ FAIL_ON_FINDINGS: 'false', BLOCK_PRIORITIES: 'P0' }).status, 1);
 });

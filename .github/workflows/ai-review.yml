@@ -42,6 +42,10 @@ name: AI PR review (reusable)
 #   パスがランナーに無ければ review ジョブが失敗する。skip にはしない）。antigravity は
 #   variable・secret を持たず、決まったパス（agy の HOME。読み取り専用で mount）だけで動く
 # - api-key: 呼び出し側が `secrets: API_KEY:` で渡す API キー（従量課金）
+# - fixed-file（openai-compatible + `fixed-home-dir: true` のときだけ。ai-review-multi.yml の local LLM 用）:
+#   接続先とキーを、ランナー内の決まったパス /opt/llm（読み取り専用で mount）の llm.json から読む。
+#   input `api-base-url`・variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` は使わず、与えられて
+#   いれば失敗にする（混在させない）。接続先は設定ファイルを置けるランナーの管理者が決める
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
 # `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
 # fork からの PR では全ジョブを実行しない。また既定では、イベント
@@ -51,7 +55,8 @@ name: AI PR review (reusable)
 # 資格情報・ファイルシステム・ネットワークに届く値（home-dir・API の送信先）は、PR が
 # 書き換えられる呼び出し側 wrapper の input だけでは決めない（home-dir は Actions variable
 # または本ファイルに固定した決まったパス、grok の送信先は固定、openai-compatible の送信先は Actions variable
-# AI_REVIEW_API_BASE_URLS の許可リストとの完全一致を必須とする）。なお wrapper を書き換え
+# AI_REVIEW_API_BASE_URLS の許可リストとの完全一致を必須とする。fixed-file ではランナー内の
+# 設定ファイルの値を使う）。なお wrapper を書き換え
 # られる主体は run ステップの追加等で secret を直接扱えるため、これは PR 由来の値で
 # 資格情報の送信先が静かに変わる経路を塞ぐ多層防御であり、その主体に対する境界ではない。
 #
@@ -153,9 +158,13 @@ on:
           本 workflow に固定で書いたランナー内の決まったパス（codex: /opt/codex / gemini: /opt/gemini /
           antigravity: /opt/antigravity）を home-dir に使う（ai-review-multi.yml からの呼び出し用。
           antigravity は variable を持たず、true でだけ有効になる）。パスは input から指定できない。
-          variable が設定されていれば variable を優先する。決まったパスを持たない provider
-          （claude・grok・openai-compatible）や auth: api-key との併用は失敗、パスがランナーに無ければ
-          review ジョブが失敗する（skip にしない）。既定 false（variable 未設定なら skip する従来の挙動）
+          variable が設定されていれば variable を優先する。openai-compatible では設定ファイル方式になり、
+          接続先とキーをランナー内の /opt/llm/llm.json（{"base_url": ..., "api_key": ...}。読み取り専用で
+          mount し、ファイルは group/other の権限なし）から読む（api-base-url input・Actions variable
+          AI_REVIEW_API_BASE_URLS・secret API_KEY・auth の明示との併用は失敗。model は必須。要求は
+          再実行せず 1 回だけ）。決まったパスを持たない provider（claude・grok）や auth: api-key との
+          併用は失敗、パス・設定ファイルがランナーに無ければ review ジョブが失敗する（skip にしない）。
+          既定 false（variable 未設定なら skip する従来の挙動）
         type: boolean
         required: false
         default: false
@@ -164,7 +173,8 @@ on:
           openai-compatible provider の OpenAI 互換 base URL（/chat/completions の手前まで。
           例 http://llm-node:8000/v1）。Actions variable AI_REVIEW_API_BASE_URLS（カンマ区切りの
           許可リスト）のいずれかと完全一致する必要がある（不一致は失敗、許可リスト未設定・
-          本 input が空はレビュージョブを skip）。grok は https://api.x.ai/v1 固定で指定不可
+          本 input が空はレビュージョブを skip）。grok は https://api.x.ai/v1 固定で指定不可。
+          fixed-home-dir: true（設定ファイル方式）では指定不可（接続先は設定ファイルから読む）
         type: string
         required: false
         default: ""
@@ -209,6 +219,26 @@ on:
         type: string
         required: false
         default: "P0,P1"
+      fail-on-findings:
+        description: >-
+          false のとき、ブロック対象（block-priorities）の指摘があっても review ジョブを失敗させない
+          （件数は outputs.blocking-count に出す。レビュー未完了は今までどおり失敗）。観察中の reviewer
+          向けで、openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使える（ほかの
+          組み合わせで false にすると preflight が失敗する）。既定 true
+        type: boolean
+        required: false
+        default: true
+      inline-comments:
+        description: >-
+          false のとき、指摘を該当行へのインラインのレビューコメントにせず、レビュー本文（まとめ）に
+          箇条書きで入れる（priority・path:line・title・detail の要約）。false のときはスレッドを作らず触らない
+          （人・自分・他の reviewer のどのスレッドも resolve・unresolve しない。モデルの resolved_threads も使わない）。
+          openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使える（ほかの組み合わせで false に
+          すると preflight が失敗する）。同じ reviewer-id で true から false に変えると、旧インラインスレッドは
+          誰にも resolve されずに残る。既定 true（行を特定できた指摘はインラインコメント）
+        type: boolean
+        required: false
+        default: true
       skip-branch-prefixes:
         description: >-
           レビューを skip する head branch 名の接頭辞（カンマ区切り。例
@@ -359,6 +389,8 @@ jobs:
           CLI_VERSION: ${{ inputs.cli-version }}
           AUTH: ${{ inputs.auth }}
           FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+          INLINE_COMMENTS: ${{ inputs.inline-comments }}
           API_BASE_URL: ${{ inputs.api-base-url }}
           API_RESPONSE_FORMAT: ${{ inputs.api-response-format }}
           SKIP_PREFIXES: ${{ inputs.skip-branch-prefixes }}
@@ -522,9 +554,52 @@ jobs:
             true|false) ;;
             *) fail "fixed-home-dir input が true / false のいずれでもありません（値は表示しません）" ;;
           esac
+          # openai-compatible + fixed-home-dir: true は設定ファイル方式（fixed-file）。接続先とキーは
+          # review ジョブがランナー内の決まったパス（下の有効化判定に固定）の llm.json から読む。
+          # GitHub 側の接続先・許可リスト・キー・auth の明示と混在させない（どれが効いているかを
+          # 取り違えさせない）。設定ミスは skip 対象のブランチでも失敗にするため、skip 判定より前に置く
+          fixed_file=false
+          if [ "${FIXED_HOME_DIR}" = true ] && [ "${PROVIDER}" = openai-compatible ]; then
+            fixed_file=true
+            if [ "${AUTH}" != auto ]; then
+              fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）は auth の指定と併用できません（auth は auto のままにしてください）"
+            fi
+            if [ -n "${API_BASE_URL}" ]; then
+              fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）では api-base-url input を指定できません（接続先はランナー内の設定ファイルから読みます）"
+            fi
+            if [ -n "${VAR_API_BASE_URLS}" ]; then
+              fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）は Actions variable AI_REVIEW_API_BASE_URLS と併用できません（variable を外すか、fixed-home-dir を外してください）"
+            fi
+            if [ "${HAS_API_KEY}" = true ]; then
+              fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）は secret API_KEY と併用できません（キーはランナー内の設定ファイルから読みます）"
+            fi
+            if [ -z "${model}" ]; then
+              fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）では model input が必須です"
+            fi
+          fi
+          case "${FAIL_ON_FINDINGS}" in
+            true) ;;
+            false)
+              if [ "${fixed_file}" != true ]; then
+                fail "fail-on-findings: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使えます"
+              fi
+              ;;
+            *) fail "fail-on-findings input が true / false のいずれでもありません（値は表示しません）" ;;
+          esac
+          # inline-comments: false（スレッドを作らず触らない）も設定ファイル方式だけ。直接の呼び出しで
+          # 指摘がスレッドにならず、スレッドの全解決の条件から外れるのを防ぐ
+          case "${INLINE_COMMENTS}" in
+            true) ;;
+            false)
+              if [ "${fixed_file}" != true ]; then
+                fail "inline-comments: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使えます"
+              fi
+              ;;
+            *) fail "inline-comments input が true / false のいずれでもありません（値は表示しません）" ;;
+          esac
           if [ "${FIXED_HOME_DIR}" = true ]; then
-            if [ "${mode}" != agentic ]; then
-              fail "grok / openai-compatible provider は fixed-home-dir: true に対応していません"
+            if [ "${mode}" != agentic ] && [ "${fixed_file}" != true ]; then
+              fail "grok provider は fixed-home-dir: true に対応していません（設定ファイル方式は openai-compatible だけ）"
             fi
             if [ "${AUTH}" = api-key ]; then
               fail "fixed-home-dir: true は auth: api-key と併用できません（auth は auto か home-dir にしてください）"
@@ -610,6 +685,11 @@ jobs:
               fi
               not_ready "資格情報（Actions variable ${PROVIDER^^}_HOME_DIR / secret API_KEY）が未設定のため、${PROVIDER} レビューを skip します"
             fi
+          elif [ "${fixed_file}" = true ]; then
+            # 設定ファイル方式: 決まったパスは本ファイルに固定し、input から受け取らない。混在・model の
+            # 検査は上で済ませている。ここから skip（not_ready）へは進まない
+            auth_mode=fixed-file
+            home_dir=/opt/llm
           else
             if [ "${AUTH}" = home-dir ]; then
               fail "grok / openai-compatible provider は auth: home-dir に対応していません"
@@ -1186,7 +1266,8 @@ jobs:
       # provider ごとの実行。共通の流れ:
       # prompt 組み立て → CLI / API 実行（stdout・stderr は一旦ファイルへバッファ）→
       # normalize-output.mjs で契約検証・正規化 → ログを資格情報マスク + stop-commands で
-      # 無害化してから公開 → 上流の一時エラーに限り最大 3 回まで再実行（backoff 60s/120s）。
+      # 無害化してから公開 → 上流の一時エラーに限り最大 3 回まで再実行（backoff 60s/120s。
+      # openai-compatible の設定ファイル方式は再実行せず 1 回だけ）。
       # 恒久エラー（非 429 の 4xx）・タイムアウト・gate 判定は再実行しない（fail-closed 維持）
       - name: Run AI review
         shell: bash
@@ -1370,6 +1451,81 @@ jobs:
             auth_home="${ephemeral_home}"
           fi
 
+          # ---- openai-compatible の設定ファイル方式（fixed-file）の事前検証と読み込み ----
+          # 接続先とキーを、ランナー内の決まったパス（preflight が固定で決める /opt/llm）の llm.json から
+          # 読む。置けるのはランナーの管理者だけである前提を fail-closed で確かめる: ディレクトリは
+          # 読み取り専用の mount・ジョブから書けない・PR の作業ディレクトリとジョブ一時領域の外、
+          # ファイルは symlink でない通常ファイル・読める・書けない・group/other の権限なし。
+          # 値は workflow command 行へ展開しない（エラーは固定文だけ）。キーは検査の直後にマスクし、
+          # api-review.mjs の起動にだけ渡す（step の env・ファイル・output には置かない）
+          llm_base_url=""
+          llm_api_key=""
+          if [ "${AI_REVIEW_AUTH_MODE}" = fixed-file ]; then
+            llm_fail() { echo "::error::$1（ランナー内の設定ファイル。skip せずレビューを中止します）"; exit 1; }
+            if [ "${AI_REVIEW_PROVIDER}" != openai-compatible ]; then
+              llm_fail "設定ファイル方式は openai-compatible provider だけで使えます"
+            fi
+            llm_dir="${AI_REVIEW_HOME_DIR}"
+            llm_file="${llm_dir%/}/llm.json"
+            if [ -z "${llm_dir}" ] || [ -L "${llm_dir}" ] || [ ! -d "${llm_dir}" ]; then
+              llm_fail "設定ファイルのディレクトリがランナー上に存在しません（symlink は不可）"
+            fi
+            real_llm_dir="$(cd "${llm_dir}" && pwd -P)"
+            for untrusted_root in "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}"; do
+              real_root="$(cd "${untrusted_root}" && pwd -P)"
+              case "${real_llm_dir}/" in
+                "${real_root}"/*) llm_fail "設定ファイルのディレクトリが PR の作業ディレクトリまたはジョブ一時領域の内側にあります" ;;
+              esac
+            done
+            if ! command -v findmnt >/dev/null 2>&1; then
+              llm_fail "findmnt が無いため、設定ファイルのディレクトリが読み取り専用で mount されているかを確かめられません"
+            fi
+            llm_mount_opts="$(findmnt -n -o OPTIONS --target "${llm_dir}" 2>/dev/null || true)"
+            case ",${llm_mount_opts}," in
+              *,ro,*) ;;
+              *) llm_fail "設定ファイルのディレクトリが読み取り専用（ro）で mount されていません" ;;
+            esac
+            if [ -w "${llm_dir}" ]; then
+              llm_fail "設定ファイルのディレクトリがジョブから書き込めます"
+            fi
+            if [ -L "${llm_file}" ] || [ ! -f "${llm_file}" ] || [ ! -r "${llm_file}" ]; then
+              llm_fail "llm.json が無いか、通常ファイルでないか、読めません"
+            fi
+            if [ -w "${llm_file}" ]; then
+              llm_fail "llm.json がジョブから書き込めます"
+            fi
+            # group / other に権限があれば失敗にする（stat の書式は GNU と BSD で違うため node で見る）
+            if ! node -e 'const s = require("fs").lstatSync(process.argv[1]); process.exit(s.isFile() && (s.mode & 0o077) === 0 ? 0 : 1)' "${llm_file}" 2>/dev/null; then
+              llm_fail "llm.json の権限が緩すぎます（group / other の権限を外してください。例 400）"
+            fi
+            if ! command -v jq >/dev/null 2>&1; then
+              llm_fail "jq が無いため llm.json を読めません"
+            fi
+            # 形式: base_url と api_key が文字列のオブジェクト。キーは英数字と . _ ~ + / = - の 8〜512 文字
+            # （改行入りのキーを ::add-mask:: の行へ展開させない。% はマスクの登録時に復号されて実値と
+            # ずれるため許さない。コマンド置換が末尾の改行を落とす前に jq 側でも確かめる。jq の $ は末尾の
+            # 改行の前にも一致するため \A と \z で囲む）
+            if ! jq -e 'type == "object" and (.base_url | type) == "string" and (.api_key | type) == "string"
+                and (.api_key | test("\\A[A-Za-z0-9._~+/=-]{8,512}\\z"))' "${llm_file}" >/dev/null 2>&1; then
+              llm_fail "llm.json の形式が違います（base_url と api_key の文字列を持つ JSON オブジェクトで、api_key は英数字と . _ ~ + / = - の 8〜512 文字）"
+            fi
+            llm_api_key="$(jq -r '.api_key' "${llm_file}" 2>/dev/null)" || llm_fail "llm.json を読めません"
+            # 回数の上限 512 は BSD の regex（RE_DUP_MAX 255）で解釈できないため、長さは別に見る
+            key_re='^[A-Za-z0-9._~+/=-]+$'
+            if ! [[ "${llm_api_key}" =~ ${key_re} ]] || [ "${#llm_api_key}" -lt 8 ] || [ "${#llm_api_key}" -gt 512 ]; then
+              llm_fail "llm.json の api_key は英数字と . _ ~ + / = - の 8〜512 文字で指定してください"
+            fi
+            echo "::add-mask::${llm_api_key}"
+            llm_base_url="$(jq -r '.base_url' "${llm_file}" 2>/dev/null)" || llm_fail "llm.json を読めません"
+            # preflight の api-base-url と同じ形式（userinfo・クエリ・フラグメント不可）
+            url_re='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+            if ! [[ "${llm_base_url}" =~ ${url_re} ]]; then
+              llm_fail "llm.json の base_url は http(s)://host[:port][/path] 形式で指定してください（userinfo・クエリ不可）"
+            fi
+            echo "::add-mask::${llm_base_url}"
+            echo "設定ファイル（llm.json）の検査を通過しました（値は表示しません）"
+          fi
+
           # ---- antigravity（agy）の事前検証と設定 ----
           # agy は HOME の下（~/.gemini/antigravity-cli/・~/.config/antigravity/）にログイン情報と状態を
           # 置き、HOME 以外で置き場所を変えられない。決まったパス（読み取り専用で mount する）を HOME に
@@ -1484,6 +1640,9 @@ jobs:
           fi
           # agy 自身の上限（既定は無制限）。timeout より先に切れて終了コード 3 で終わるようにする
           agy_print_timeout=$(( attempt_timeout - 60 ))
+          # 設定ファイル方式の 1 回の要求の上限。ゲートウェイ側の上限（900 秒）より先に切る
+          llm_request_timeout="${attempt_timeout}"
+          if [ "${llm_request_timeout}" -gt 840 ]; then llm_request_timeout=840; fi
           with_timeout=()
           if command -v timeout >/dev/null 2>&1; then
             with_timeout=(timeout --kill-after=30 "${attempt_timeout}")
@@ -1591,6 +1750,17 @@ jobs:
                   < /dev/null > "${raw}" 2>> "${log}"
                 ;;
               grok|openai-compatible)
+                if [ "${AI_REVIEW_AUTH_MODE}" = fixed-file ]; then
+                  # 設定ファイルの接続先・キーはこの起動にだけ渡す。AI_REVIEW_REDACT_ERRORS=1: 失敗時の
+                  # メッセージに接続先・例外の本文・応答本文を出さない（public の repo のログに残るため）
+                  AI_REVIEW_API_BASE_URL="${llm_base_url}" \
+                    AI_REVIEW_API_KEY="${llm_api_key}" \
+                    AI_REVIEW_REDACT_ERRORS=1 \
+                    AI_REVIEW_REQUEST_TIMEOUT_SECONDS="${llm_request_timeout}" \
+                    node "${bundle}/api-review.mjs" "${prompt_input}" "${input}" \
+                    "$RUNNER_TEMP/review-schema.strict.json" "${raw}" >> "${log}" 2>&1
+                  return
+                fi
                 AI_REVIEW_API_KEY="${api_key}" \
                   AI_REVIEW_REQUEST_TIMEOUT_SECONDS="${attempt_timeout}" \
                   node "${bundle}/api-review.mjs" "${prompt_input}" "${input}" \
@@ -1623,6 +1793,8 @@ jobs:
           transient_pattern='Selected model is at capacity|[Ss]tream (disconnected|error)|error sending request|[Tt]oo [Mm]any [Rr]equests|status.? (429|5[0-9]{2})|unexpected status 5[0-9]{2}|[Oo]verloaded|RESOURCE_EXHAUSTED|UNAVAILABLE|ECONNRESET|ETIMEDOUT|socket hang up|fetch failed'
           permanent_pattern='status.? 4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])([^0-9]|$)|(^|[^0-9])4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9]) ([Uu]nauthorized|[Ff]orbidden|[Nn]ot [Ff]ound|[Bb]ad [Rr]equest)'
           max_attempts=3
+          # 設定ファイル方式（local LLM）は再実行しない（混んでいるときに負荷を増やさない）
+          if [ "${AI_REVIEW_AUTH_MODE}" = fixed-file ]; then max_attempts=1; fi
           attempt=1
           while :; do
             status=0
@@ -1712,9 +1884,22 @@ jobs:
         shell: bash
         env:
           AI_REVIEW_API_KEY: ${{ needs.preflight.outputs.auth-mode == 'api-key' && secrets.API_KEY || '' }}
+          AI_REVIEW_AUTH_MODE: ${{ needs.preflight.outputs.auth-mode }}
+          AI_REVIEW_HOME_DIR: ${{ needs.preflight.outputs.home-dir }}
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/ai-review.json"
+          # 設定ファイル方式のキーは前の step と同じファイルから読み直す（step の env・output を経由させない。
+          # マスクは前の step で登録済み）。読めなければ照合できないので失敗にする
+          if [ "${AI_REVIEW_AUTH_MODE}" = fixed-file ]; then
+            llm_file="${AI_REVIEW_HOME_DIR%/}/llm.json"
+            if [ -L "${llm_file}" ] || [ ! -f "${llm_file}" ] \
+              || ! AI_REVIEW_API_KEY="$(jq -er '.api_key | strings' "${llm_file}" 2>/dev/null)" \
+              || [ -z "${AI_REVIEW_API_KEY}" ]; then
+              echo "::error::設定ファイル（llm.json）のキーを読み直せないため、出力の照合ができません。公開を中止します"
+              exit 1
+            fi
+          fi
           if grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' "${f}"; then
             echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"
             exit 1
@@ -1769,6 +1954,8 @@ jobs:
         shell: bash
         env:
           BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          # preflight が設定ファイル方式以外での false を拒否済み
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
         run: |
           set -euo pipefail
           count="$(node -e '
@@ -1797,6 +1984,10 @@ jobs:
           # 検証済みだが、ログへは P0〜P3 とカンマ以外を除いた値だけを出す
           display="$(printf '%s' "${BLOCK_PRIORITIES}" | tr -cd 'P0123,')"
           if [ "${count}" -gt 0 ]; then
+            if [ "${FAIL_ON_FINDINGS}" = false ]; then
+              echo "::warning::AI レビューでブロック対象（${display}）の指摘が ${count} 件検出されました（fail-on-findings: false のためジョブは失敗させません。詳細は PR コメント参照）"
+              exit 0
+            fi
             echo "::error::AI レビューでブロック対象（${display}）の指摘が ${count} 件検出されました（詳細は PR コメント参照）"
             exit 1
           fi
@@ -1840,10 +2031,13 @@ jobs:
           AI_REVIEW_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
           AI_REVIEW_REVIEWER_NAME: ${{ needs.preflight.outputs.reviewer-name }}
           AI_REVIEW_MODEL: ${{ needs.preflight.outputs.model }}
+          AI_REVIEW_INLINE_COMMENTS: ${{ inputs.inline-comments }}
         with:
           github-token: ${{ github.token }}
           script: |
             const raw = require('fs').readFileSync(process.env.AI_REVIEW_RESULT_FILE, 'utf8');
+            // false のときは指摘をインラインコメントにせず、レビュー本文（まとめ）に箇条書きで入れる
+            const inlineComments = process.env.AI_REVIEW_INLINE_COMMENTS !== 'false';
             const artifactName = String(process.env.AI_REVIEW_RESULT_ARTIFACT || '').replace(/[^A-Za-z0-9._-]/g, '');
             const reviewerId = process.env.AI_REVIEW_REVIEWER_ID;
             // reviewer-id は preflight で ^[a-z0-9][a-z0-9-]{0,31}$ に検証済みだが、マーカーの
@@ -1908,6 +2102,17 @@ jobs:
             const renderFinding = f =>
               `- ${icon[f.priority] ?? '⬜'} **${f.priority}** ${f.title}（\`${f.location}\`）\n  ${String(f.detail).replace(/\n/g, '\n  ')}`;
 
+            // まとめだけの形（inline-comments: false）。箇所は path:line（無ければ location）、detail は先頭だけ。
+            // path はモデル出力（untrusted）のため、コード表記を壊す文字・制御文字を除く
+            const SUMMARY_DETAIL_MAX = 500;
+            const renderSummaryFinding = f => {
+              const path = typeof f.path === 'string' ? safe(f.path).replace(/[`\u0000-\u001f]/g, '') : '';
+              const where = path && Number.isInteger(f.line) ? `${path}:${f.line}` : (path || f.location);
+              const detail = String(f.detail).trim();
+              const short = detail.length > SUMMARY_DETAIL_MAX ? `${detail.slice(0, SUMMARY_DETAIL_MAX)}…` : detail;
+              return `- ${icon[f.priority] ?? '⬜'} **${f.priority}** \`${where}\` ${f.title}\n  ${short.replace(/\n/g, '\n  ')}`;
+            };
+
             const postPlainComment = async body => {
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
@@ -1933,8 +2138,10 @@ jobs:
 
             // モデルが「現 head で対応済み」と判定した未解決スレッド id 候補（untrusted）。
             // 後段で本 PR の実在の未解決・非 AI スレッド集合と突き合わせた交差のみを resolve する
+            // inline-comments: false（まとめだけ）の reviewer はスレッドを一切変更しない（resolve・unresolve
+            // しない）。gate の外の reviewer の判定で、スレッドの全解決の条件を満たさせないため
             const resolvedCandidates = new Set(
-              Array.isArray(result.resolved_threads) ? result.resolved_threads.filter(id => typeof id === 'string') : [],
+              inlineComments && Array.isArray(result.resolved_threads) ? result.resolved_threads.filter(id => typeof id === 'string') : [],
             );
 
             let threadVersions = {};
@@ -1948,8 +2155,9 @@ jobs:
             // インラインコメントのアンカー先検証: PR の diff（patch）から RIGHT 側で有効な
             // 行番号集合を path ごとに組み立てる。review_completed !== true の場合は空のまま
             // （部分的な findings を確定した指摘のようにインライン表示しない）
+            // inline-comments: false では行の特定をせず、全指摘をまとめ側へ入れる
             const validLines = new Map();
-            if (result.review_completed === true && findings.length > 0) {
+            if (inlineComments && result.review_completed === true && findings.length > 0) {
               try {
                 const files = await github.paginate(github.rest.pulls.listFiles, {
                   owner: context.repo.owner,
@@ -2011,8 +2219,11 @@ jobs:
               if (inline.length > 0) {
                 parts.push(`${inline.length} 件は該当行へインラインコメントとして投稿しています。`);
               }
+              if (!inlineComments) {
+                parts.push('この reviewer の指摘はまとめだけに載せています（インラインコメントは付けません）。');
+              }
               headSection = parts.join('\n\n');
-              listItems = bodyOnly.map(renderFinding);
+              listItems = bodyOnly.map(inlineComments ? renderFinding : renderSummaryFinding);
             }
             const [body, ...continuationBodies] = chunkBodies(`${heading}\n\n${result.summary}\n\n${headSection}`, listItems);
 
@@ -2021,10 +2232,14 @@ jobs:
             //   （今回のレビューが現時点の指摘を全件投稿し直すため）
             // - AI reviewer 以外の未解決スレッド → resolved_threads との突き合わせ用
             // 他の AI reviewer のスレッドはどちらにも含めない（各 reviewer が自分の分だけを
-            // 管理する）。review_completed !== true の場合は resolve しない（fail-closed）
+            // 管理する）。review_completed !== true の場合は resolve しない（fail-closed）。
+            // inline-comments: false の reviewer はスレッドを作らず触らないので、列挙もしない
             const staleThreadIds = [];
             const otherUnresolved = new Map();
-            if (result.review_completed === true) {
+            if (!inlineComments) {
+              core.info('inline-comments: false のため、レビュースレッドの resolve・unresolve はしません');
+            }
+            if (inlineComments && result.review_completed === true) {
               try {
                 let cursor = null;
                 for (let page = 0; page < 10; page += 1) {
@@ -2090,7 +2305,7 @@ jobs:
               const fallbackSection = result.review_completed === true
                 ? (findings.length > 0 ? `### 指摘（${findings.length} 件）` : '指摘はありません。')
                 : '⚠️ レビューが完了していません（gate 失敗。上記 summary の失敗理由を参照）。';
-              const fallbackItems = result.review_completed === true ? findings.map(renderFinding) : [];
+              const fallbackItems = result.review_completed === true ? findings.map(inlineComments ? renderFinding : renderSummaryFinding) : [];
               for (const b of chunkBodies(`${heading}\n\n${result.summary}\n\n${fallbackSection}`, fallbackItems)) {
                 await postPlainComment(b);
               }

@@ -210,3 +210,93 @@ test('先頭に BOM がある応答も読める', async () => {
     await srv.close();
   }
 });
+
+// ---- AI_REVIEW_REDACT_ERRORS=1（設定ファイル方式）: 接続先・例外の本文・応答本文を出さない ----
+
+test('REDACT_ERRORS=1: 接続の失敗は例外の名前とコードだけを出し、接続先の IP・ポートを出さない', async () => {
+  // 一度 listen して閉じたポート（接続は拒否される）
+  const srv = await serve(() => {});
+  const port = new URL(srv.url).port;
+  await srv.close();
+  const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^error sending request: Error ECONNREFUSED\n$/);
+  assert.doesNotMatch(r.stdout + r.stderr, /127\.0\.0\.1/);
+  assert.doesNotMatch(r.stdout + r.stderr, new RegExp(port));
+  // 既定（未設定）は今までどおり例外の本文を出す
+  const plain = await run(srv.url);
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /error sending request: Error: connect ECONNREFUSED 127\.0\.0\.1:/);
+});
+
+test('REDACT_ERRORS=1: 非 2xx はステータスコードだけを出し、応答本文を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(500, 'Internal Server Error');
+    res.end('upstream http://127.0.0.1:1/v1 BODY-SHOULD-NOT-LEAK');
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^unexpected status 500\n$/);
+    assert.doesNotMatch(r.stdout + r.stderr, /BODY-SHOULD-NOT-LEAK|Internal Server Error|127\.0\.0\.1/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 送信前の失敗（資格情報入りの URL）も例外の本文を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(reply);
+  });
+  try {
+    const r = await run(srv.url.replace('http://', 'http://user:pw@'), { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^error sending request: Error\n$/);
+    assert.doesNotMatch(r.stderr, /credentials|user|127\.0\.0\.1/);
+    assert.equal(srv.requests.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 成功時の行は要求した model を出し、応答の model を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...JSON.parse(reply), model: 'upstream/127.0.0.1:1/SHOULD-NOT-LEAK' }));
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /API 応答を受信しました（model="test-model" /);
+    assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|127\.0\.0\.1/);
+    // 既定（未設定）は今までどおり応答の model を出す
+    const plain = await run(srv.url);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /model="upstream\/127\.0\.0\.1:1\/SHOULD-NOT-LEAK"/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 本文が無いときの finish_reason は英数字と _ の 32 文字までに絞る', async () => {
+  const finish = `stop<!-- http://127.0.0.1:1/ -->${'a'.repeat(60)}`;
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: '' } }] }));
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    const shown = 'stophttp1270011' + 'a'.repeat(17);
+    assert.equal(shown.length, 32);
+    assert.match(r.stderr, new RegExp(`finish_reason=${shown}）`));
+    assert.doesNotMatch(r.stderr, /127\.0\.0\.1|<!--/);
+    // 既定（未設定）は今までどおり JSON の文字列で出す
+    const plain = await run(srv.url);
+    assert.equal(plain.status, 1);
+    assert.ok(plain.stderr.includes(`finish_reason=${JSON.stringify(finish)}`), plain.stderr);
+  } finally {
+    await srv.close();
+  }
+});

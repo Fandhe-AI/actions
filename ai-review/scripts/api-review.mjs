@@ -24,6 +24,9 @@
 //   AI_REVIEW_RESPONSE_FORMAT json_schema | json_object | none
 //   AI_REVIEW_MAX_DIFF_BYTES 差分の上限バイト数（超過時は API を呼ばず未完了扱いの結果を書く）
 //   AI_REVIEW_REQUEST_TIMEOUT_SECONDS リクエストのタイムアウト秒
+//   AI_REVIEW_REDACT_ERRORS  1 のとき、失敗のメッセージに接続先・例外の本文・応答本文を出さない
+//                            （送信の失敗は例外の名前とコードだけ、非 2xx はステータスコードだけ。
+//                            ランナー内の設定ファイルの接続先を public の repo のログに残さないため）
 //
 // 終了コード: 0 = 応答（または差分超過時の未完了結果）を書き出した / 1 = 失敗
 // 失敗時のメッセージは呼び出し側がリトライ判定（一時エラーパターン）に使うため、
@@ -50,6 +53,7 @@ const effort = env.AI_REVIEW_REASONING_EFFORT ?? '';
 const responseFormat = env.AI_REVIEW_RESPONSE_FORMAT ?? 'json_schema';
 const maxDiffBytes = Number(env.AI_REVIEW_MAX_DIFF_BYTES ?? '0');
 const timeoutSeconds = Number(env.AI_REVIEW_REQUEST_TIMEOUT_SECONDS ?? '900');
+const redactErrors = env.AI_REVIEW_REDACT_ERRORS === '1';
 
 if (!baseUrl || !model) {
   console.error('AI_REVIEW_API_BASE_URL / AI_REVIEW_MODEL が未設定です');
@@ -232,14 +236,26 @@ try {
   );
 } catch (e) {
   // ネットワーク断・タイムアウトは一時エラーとして扱う（呼び出し側のリトライ対象）
-  console.error(`error sending request: ${e?.name ?? 'Error'}: ${e?.message ?? e}`);
+  if (redactErrors) {
+    // e.message は接続先（IP・ポート・ホスト名）を含むため出さない。名前とコードも英数字と _ だけにする
+    const word = v => String(v ?? '').replace(/[^A-Za-z0-9_]/g, '');
+    const name = word(e?.name) || 'Error';
+    const code = word(e?.code);
+    console.error(`error sending request: ${name}${code ? ` ${code}` : ''}`);
+  } else {
+    console.error(`error sending request: ${e?.name ?? 'Error'}: ${e?.message ?? e}`);
+  }
   process.exit(1);
 }
 
 const text = res.text;
 if (res.status < 200 || res.status > 299) {
-  // 応答本文は診断用に先頭だけ出す（呼び出し側は資格情報パターンをマスクしてから公開する）
-  console.error(`unexpected status ${res.status} ${res.statusText}: ${text.slice(0, 500)}`);
+  if (redactErrors) {
+    console.error(`unexpected status ${res.status}`);
+  } else {
+    // 応答本文は診断用に先頭だけ出す（呼び出し側は資格情報パターンをマスクしてから公開する）
+    console.error(`unexpected status ${res.status} ${res.statusText}: ${text.slice(0, 500)}`);
+  }
   process.exit(1);
 }
 
@@ -251,6 +267,12 @@ try {
   process.exit(1);
 }
 
+// REDACT_ERRORS=1 では応答由来の文字列を英数字と _ の 32 文字までに絞る（応答に接続先などが入っても出さない）
+const shownFinishReason = v =>
+  redactErrors
+    ? (v === null || v === undefined ? 'null' : String(v).replace(/[^A-Za-z0-9_]/g, '').slice(0, 32))
+    : JSON.stringify(v ?? null);
+
 const choice = data?.choices?.[0];
 const message = choice?.message ?? {};
 let content = message.content;
@@ -259,7 +281,7 @@ if (Array.isArray(content)) {
 }
 if (typeof content !== 'string' || content.trim() === '') {
   console.error(
-    `API 応答に本文がありません（finish_reason=${JSON.stringify(choice?.finish_reason ?? null)}` +
+    `API 応答に本文がありません（finish_reason=${shownFinishReason(choice?.finish_reason)}` +
       `${message.refusal ? '・refusal あり' : ''}）`,
   );
   process.exit(1);
@@ -273,7 +295,7 @@ if (choice?.finish_reason === 'length') {
 writeFileSync(outPath, content);
 const usage = data?.usage ?? {};
 console.log(
-  `API 応答を受信しました（model=${JSON.stringify(data?.model ?? model)} prompt_tokens=${usage.prompt_tokens ?? '?'} completion_tokens=${usage.completion_tokens ?? '?'}）`,
+  `API 応答を受信しました（model=${JSON.stringify(redactErrors ? model : (data?.model ?? model))} prompt_tokens=${usage.prompt_tokens ?? '?'} completion_tokens=${usage.completion_tokens ?? '?'}）`,
 );
 // トークンの内訳を agentic provider と同じ形の 1 行で出す（数値だけ。usage-summary.mjs と同じ形式）
 const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
