@@ -3,7 +3,7 @@ description: 集約ジョブで toJSON(needs) を判定する（success と許�
 
 inputs:
   needs-json:
-    description: '`${{ toJSON(needs) }}` を渡す'
+    description: 'toJSON(needs) の結果を渡す'
     required: true
   allow-skipped:
     description: 'skipped を合格として扱うジョブ ID（改行区切り）。needs に無い ID があると不合格'
