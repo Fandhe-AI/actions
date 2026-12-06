@@ -1,0 +1,224 @@
+# shellcheck shell=bash disable=SC2034,SC2163,SC2030,SC2031,SC2154,SC2155,SC2016,SC2153
+# guard-inputs.sh・config-guard.sh・rustup-setup.sh・lib.sh のケース（test.sh から source する）
+
+base_inputs() {
+  export CR_CRATES="alpha beta" CR_WORKSPACE=false CR_VERSION=1.2.3 CR_MODE=dry-run-only CR_EXPECTED_SHA="" CR_AUTH=oidc
+  export CR_ENVIRONMENT=release CR_EVENT_SHA="${SHA40}" CR_EVENT_NAME=pull_request CR_WORKSPACE_DIR=.
+  export CR_BUILD_SETUP_SCRIPT="" CR_BUILD_CHECK_SCRIPT="" CR_CARGO_CONFIG_SHA256="" CR_RUST_TOOLCHAIN_SHA256=""
+  export CR_BUILD_RUNNERS='["ubuntu-latest"]' CR_BUILD_TIMEOUT_MINUTES=30 CR_VERIFY_TIMEOUT_MINUTES=30
+  export CR_PUBLISH_TIMEOUT_MINUTES=60 CR_RATE_LIMIT_RETRIES=5 CR_RATE_LIMIT_WAIT_SECONDS=60
+}
+
+# gi_ok <desc> [VAR=value...]
+gi_ok() {
+  local d="$1" kv
+  shift
+  (
+    new_case
+    base_inputs
+    for kv in "$@"; do export "${kv}"; done
+    run_sut guard-inputs.sh
+    expect_ok "guard-inputs: ${d}"
+  )
+}
+# gi_bad <desc> <msg> VAR=value...  失敗と固定文、最初の値がログに出ないこと
+gi_bad() {
+  local d="$1" m="$2" kv first
+  shift 2
+  first="${1#*=}"
+  (
+    new_case
+    base_inputs
+    for kv in "$@"; do export "${kv}"; done
+    run_sut guard-inputs.sh
+    expect_fail "guard-inputs: ${d}" "${m}"
+    if [ "${#first}" -ge 5 ] && [ "${first}" != publish ]; then expect_no_leak "guard-inputs: ${d} (no leak)" "${first}"; fi
+  )
+}
+
+gi_ok "crates 1 件" CR_CRATES=alpha
+gi_ok "workspace: true" CR_WORKSPACE=true CR_CRATES=""
+gi_ok "dry-run-only の pull_request"
+gi_ok "publish の workflow_dispatch と一致する expected_sha" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_ok "改行区切りの crates" CR_CRATES=$'alpha\nbeta'
+gi_ok "sha256 の pin と absent" CR_CARGO_CONFIG_SHA256=absent CR_RUST_TOOLCHAIN_SHA256="$(printf 'b%.0s' $(seq 64))"
+gi_ok "build-runners 4 件" CR_BUILD_RUNNERS='["a","b","c","d"]'
+gi_ok "サブディレクトリの workspace-dir と script" CR_WORKSPACE_DIR=crates/x CR_BUILD_SETUP_SCRIPT=ci/setup.sh
+
+gi_bad "crates と workspace: true の併用" "mutually exclusive" CR_WORKSPACE=true
+gi_bad "どちらも無い" "specify crates or workspace" CR_CRATES=""
+gi_bad "51 件" "too many crates" "CR_CRATES=$(seq -f 'c%g' 1 51 | tr '\n' ' ')"
+gi_bad "不正な名前" "invalid crate name" CR_CRATES='bad;name'
+gi_bad "数字始まりの名前" "invalid crate name" CR_CRATES='1abc'
+gi_bad "正規化後の重複" "duplicate crate name" CR_CRATES="Foo_bar foo-bar"
+gi_bad "完全な重複" "duplicate crate name" CR_CRATES="alpha alpha"
+gi_bad "workspace が true/false 以外" "workspace must be true or false" CR_WORKSPACE=yes
+gi_bad "複数行の version" "invalid version" CR_VERSION=$'1.2.3\n::error::x'
+gi_bad "不正な semver" "invalid version" CR_VERSION=v1.2
+gi_bad "不正な mode" "mode must be" CR_MODE=publish-now
+gi_bad "不正な auth" "auth must be" CR_AUTH=password
+gi_bad "不正な environment" "invalid environment name" CR_ENVIRONMENT='bad env'
+gi_bad "publish で expected_sha が空" "expected_sha is required" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch
+gi_bad "expected_sha の不一致" "does not match the commit" CR_EXPECTED_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+gi_bad "expected_sha が大文字" "40 lowercase hex" CR_EXPECTED_SHA=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+gi_bad "expected_sha が 39 桁" "40 lowercase hex" CR_EXPECTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+gi_bad "publish が workflow_dispatch 以外" "only for workflow_dispatch" CR_MODE=publish CR_EXPECTED_SHA="${SHA40}" CR_EVENT_NAME=push
+gi_bad "github.sha が不正な形式" "unexpected github.sha format" CR_EVENT_SHA=abc123
+gi_bad "workspace-dir の .." "invalid workspace-dir" CR_WORKSPACE_DIR=../outside
+gi_bad "workspace-dir が絶対パス" "invalid workspace-dir" CR_WORKSPACE_DIR=/etc
+gi_bad "workspace-dir が - 始まり" "invalid workspace-dir" CR_WORKSPACE_DIR=-rf
+gi_bad "build-setup-script が ." "invalid build script path" CR_BUILD_SETUP_SCRIPT=.
+gi_bad "build-check-script の .." "invalid build script path" CR_BUILD_CHECK_SCRIPT=a/../b
+gi_bad "不正な cargo-config-sha256" "invalid sha256 pin" CR_CARGO_CONFIG_SHA256=ABC
+gi_bad "不正な rust-toolchain-sha256" "invalid sha256 pin" CR_RUST_TOOLCHAIN_SHA256=zzzz
+gi_bad "build-runners が 0 件" "invalid build-runners" CR_BUILD_RUNNERS='[]'
+gi_bad "build-runners が 5 件" "invalid build-runners" CR_BUILD_RUNNERS='["a","b","c","d","e"]'
+gi_bad "build-runners が配列でない" "invalid build-runners" CR_BUILD_RUNNERS='"ubuntu-latest"'
+gi_bad "build-runners の要素に改行" "invalid build-runners" CR_BUILD_RUNNERS='["ubuntu\nlatest"]'
+gi_bad "build-runners が JSON でない" "invalid build-runners" CR_BUILD_RUNNERS='ubuntu-latest'
+gi_bad "build-timeout が下限未満" "build-timeout-minutes out of range" CR_BUILD_TIMEOUT_MINUTES=9
+gi_bad "build-timeout が上限超過" "build-timeout-minutes out of range" CR_BUILD_TIMEOUT_MINUTES=361
+gi_bad "verify-timeout が下限未満" "verify-timeout-minutes out of range" CR_VERIFY_TIMEOUT_MINUTES=9
+gi_bad "publish-timeout が下限未満" "publish-timeout-minutes out of range" CR_PUBLISH_TIMEOUT_MINUTES=54
+gi_bad "publish-timeout が上限超過" "publish-timeout-minutes out of range" CR_PUBLISH_TIMEOUT_MINUTES=361
+gi_bad "rate-limit-retries が上限超過" "rate-limit-retries out of range" CR_RATE_LIMIT_RETRIES=21
+gi_bad "rate-limit-wait が下限未満" "rate-limit-wait-seconds out of range" CR_RATE_LIMIT_WAIT_SECONDS=29
+gi_bad "rate-limit-wait が上限超過" "rate-limit-wait-seconds out of range" CR_RATE_LIMIT_WAIT_SECONDS=901
+gi_bad "数値でない timeout" "must be an integer" CR_BUILD_TIMEOUT_MINUTES=abc
+
+# ---- config-guard.sh ----
+cg_run() { # <desc> <ok|msg> [VAR=value...]（cwd = $c/co。事前に作った木に対して実行）
+  run_sut config-guard.sh
+}
+cg_case() { # <desc> <期待: ok または失敗文> <setup 関数> [VAR=value...]
+  local d="$1" want="$2" setup="$3" kv
+  shift 3
+  (
+    new_case
+    export CR_CARGO_CONFIG_SHA256="" CR_RUST_TOOLCHAIN_SHA256=""
+    printf '[workspace]\n' > "${CWD}/Cargo.toml"
+    "${setup}"
+    for kv in "$@"; do export "${kv}"; done
+    cg_run
+    if [ "${want}" = ok ]; then expect_ok "config-guard: ${d}"; else expect_fail "config-guard: ${d}" "${want}"; fi
+  )
+}
+s_none() { :; }
+s_sub() { mkdir -p "${CWD}/a/b" && printf '[workspace]\n' > "${CWD}/a/b/Cargo.toml" && rm -f "${CWD}/Cargo.toml"; }
+s_nocargo() { rm -f "${CWD}/Cargo.toml"; }
+s_cargo_link() { rm -f "${CWD}/Cargo.toml"; printf 'x' > "${CWD}/real.toml"; ln -s real.toml "${CWD}/Cargo.toml"; }
+s_ws_file() { printf 'x' > "${CWD}/afile"; }
+s_ws_link() { mkdir "${CWD}/real" && printf '[workspace]\n' > "${CWD}/real/Cargo.toml" && ln -s real "${CWD}/linked"; }
+s_dotcargo_link() { mkdir "${CWD}/elsewhere" && ln -s elsewhere "${CWD}/.cargo"; }
+s_legacy_config() { mkdir "${CWD}/.cargo" && : > "${CWD}/.cargo/config"; }
+s_legacy_toolchain() { : > "${CWD}/rust-toolchain"; }
+s_config_link() { mkdir "${CWD}/.cargo" && printf x > "${CWD}/real" && ln -s ../real "${CWD}/.cargo/config.toml"; }
+s_tc() { printf '[toolchain]\nchannel = "1.91.0"\n' > "${CWD}/rust-toolchain.toml"; }
+s_cfg() { mkdir "${CWD}/.cargo" && printf '[build]\n' > "${CWD}/.cargo/config.toml"; }
+s_tc_two() { s_sub; printf 'a\n' > "${CWD}/a/rust-toolchain.toml"; printf 'b\n' > "${CWD}/rust-toolchain.toml"; }
+s_member_tc() { mkdir "${CWD}/core" && : > "${CWD}/core/rust-toolchain.toml"; }
+s_member_cargo() { mkdir -p "${CWD}/core/.cargo"; }
+s_target_ok() { mkdir -p "${CWD}/target" "${CWD}/.git" && : > "${CWD}/target/rust-toolchain" && mkdir "${CWD}/.git/.cargo"; }
+s_nested_target() { mkdir -p "${CWD}/core/target" && : > "${CWD}/core/target/rust-toolchain"; }
+
+cg_case "最小の構成" ok s_none
+cg_case "サブディレクトリの workspace-dir" ok s_sub CR_WORKSPACE_DIR=a/b
+cg_case "Cargo.toml が無い" "workspace-dir/Cargo.toml must be a regular file" s_nocargo
+cg_case "Cargo.toml が symlink" "workspace-dir/Cargo.toml must be a regular file" s_cargo_link
+cg_case "workspace-dir がファイル" "workspace-dir is not a directory" s_ws_file CR_WORKSPACE_DIR=afile
+cg_case "workspace-dir の symlink 区間" "workspace-dir must not contain symlinks" s_ws_link CR_WORKSPACE_DIR=linked
+cg_case "不正な workspace-dir" "invalid workspace-dir" s_none CR_WORKSPACE_DIR=../x
+cg_case ".cargo が symlink" ".cargo must not be a symlink" s_dotcargo_link
+cg_case "旧 .cargo/config" "legacy .cargo/config is not allowed" s_legacy_config
+cg_case "旧 rust-toolchain" "legacy rust-toolchain is not allowed" s_legacy_toolchain
+cg_case ".cargo/config.toml が symlink" ".cargo/config.toml must be a regular file" s_config_link
+cg_case "toolchain の pin が absent で設定なし" ok s_none CR_RUST_TOOLCHAIN_SHA256=absent
+cg_case "toolchain の pin が absent で設定あり" "rust-toolchain.toml must be absent" s_tc CR_RUST_TOOLCHAIN_SHA256=absent
+cg_case "cargo の pin が absent で設定あり" ".cargo/config.toml must be absent" s_cfg CR_CARGO_CONFIG_SHA256=absent
+cg_case "pin ありで 0 件" "rust-toolchain.toml must exist in exactly one directory" s_none \
+  "CR_RUST_TOOLCHAIN_SHA256=$(printf 'c%.0s' $(seq 64))"
+cg_case "pin ありで 2 か所" "rust-toolchain.toml must exist in exactly one directory" s_tc_two CR_WORKSPACE_DIR=a/b \
+  "CR_RUST_TOOLCHAIN_SHA256=$(printf 'c%.0s' $(seq 64))"
+cg_case "メンバー配下の rust-toolchain.toml" "member-level config is not allowed" s_member_tc
+cg_case "メンバー配下の .cargo" "member-level config is not allowed" s_member_cargo
+cg_case "直下の target と .git は除外" ok s_target_ok
+cg_case "入れ子の target は除外しない" "member-level config is not allowed" s_nested_target
+
+(
+  new_case
+  printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  s_tc
+  actual="$(sha256_file "${CWD}/rust-toolchain.toml")"
+  export CR_RUST_TOOLCHAIN_SHA256="${actual}" CR_CARGO_CONFIG_SHA256=""
+  run_sut config-guard.sh
+  expect_ok "config-guard: 一致する sha256 の pin"
+  export CR_RUST_TOOLCHAIN_SHA256="$(printf 'd%.0s' $(seq 64))"
+  run_sut config-guard.sh
+  expect_fail "config-guard: pin の不一致" "rust-toolchain.toml sha256 does not match the pin"
+  expect_out "config-guard: 期待値が別行" "expected: ${CR_RUST_TOOLCHAIN_SHA256}"
+  expect_out "config-guard: 実際の値が別行" "actual:   ${actual}"
+)
+(
+  new_case
+  printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  s_cfg
+  export CR_CARGO_CONFIG_SHA256="$(sha256_file "${CWD}/.cargo/config.toml")" CR_RUST_TOOLCHAIN_SHA256=""
+  run_sut config-guard.sh
+  expect_ok "config-guard: cargo config の pin 一致"
+)
+
+# ---- rustup-setup.sh ----
+(
+  new_case
+  mkdir "${c}/rbin"
+  printf '#!/usr/bin/env bash\necho "rustup $*" >> "%s/rustup.log"\n' "${c}" > "${c}/rbin/rustup"
+  printf '#!/usr/bin/env bash\necho "cargo 1.0.0"\n' > "${c}/rbin/cargo"
+  chmod +x "${c}/rbin/rustup" "${c}/rbin/cargo"
+  PATH="${c}/rbin:${PATH}"
+  run_sut rustup-setup.sh
+  expect_ok "rustup-setup: rustup show を呼ぶ"
+  expect_file_has "rustup-setup: show の記録" "${c}/rustup.log" "rustup show"
+)
+(
+  new_case
+  mkdir "${c}/rbin"
+  printf '#!/usr/bin/env bash\necho "rustup $*" >> "%s/rustup.log"\n[ "$1 $2" = "show active-toolchain" ] && echo "stable-x86_64-unknown-linux-gnu (overridden by rust-toolchain.toml)"\nexit 0\n' "${c}" > "${c}/rbin/rustup"
+  printf '#!/usr/bin/env bash\necho "cargo 1.0.0"\n' > "${c}/rbin/cargo"
+  chmod +x "${c}/rbin/rustup" "${c}/rbin/cargo"
+  PATH="${c}/rbin:${PATH}"
+  run_sut rustup-setup.sh
+  expect_ok "rustup-setup: stable なら最新へ揃える"
+  expect_file_has "rustup-setup: stable の更新" "${c}/rustup.log" "rustup toolchain install stable --profile minimal"
+)
+(
+  new_case
+  mkdir "${c}/minbin"
+  ln -s "$(command -v dirname)" "${c}/minbin/dirname"
+  SUT_PATH="${c}/minbin"
+  run_sut rustup-setup.sh
+  expect_fail "rustup-setup: rustup が無ければ失敗" "rustup not found on this runner"
+)
+
+# ---- lib.sh ----
+lib_call() { # <fn> <arg> -> RC, OUT
+  "${SUT_BASH}" -c '. "$1"; "$2" "$3"' _ "${SCRIPTS}/lib.sh" "$1" "$2" > "${c}/lib.out" 2>&1
+  RC=$?
+  OUT="${c}/lib.out"
+}
+(
+  new_case
+  for pair in "a:1/a" "ab:2/ab" "abc:3/a/abc" "Core:co/re/core" "serde:se/rd/serde" "my-crate_x:my/-c/my-crate_x"; do
+    lib_call index_path "${pair%%:*}"
+    if [ "${RC}" -eq 0 ] && [ "$(cat "${OUT}")" = "${pair#*:}" ]; then t_ok "lib: index_path ${pair%%:*}"; else t_ng "lib: index_path ${pair%%:*}" "got $(cat "${OUT}")"; fi
+  done
+  lib_call index_path "1abc"
+  expect_fail "lib: index_path が不正な名前を拒否" "invalid crate name for the index"
+  for p in a a/b a-b/c.d_e . x/y/z; do
+    lib_call check_rel_path "${p}"
+    expect_ok "lib: check_rel_path 許可 '${p}'"
+  done
+  for p in "" /a -a a/../b a//b .. a/. "a b" a/ '$x' 'a;b'; do
+    lib_call check_rel_path "${p}"
+    if [ "${RC}" -ne 0 ]; then t_ok "lib: check_rel_path 拒否 '${p}'"; else t_ng "lib: check_rel_path 拒否 '${p}'"; fi
+  done
+)

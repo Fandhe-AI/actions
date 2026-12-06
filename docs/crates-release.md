@@ -36,8 +36,8 @@ crates-release/
 ├── templates/
 │   └── release.yml           # 呼び出し側の雛形（#406）
 └── tests/
-    ├── test.sh               # スクリプトのテスト（cargo・curl はスタブ。#405）
-    └── fixture/              # 2 クレートの小さな workspace（#405）
+    ├── test.sh               # スクリプトのテスト（cargo・curl・sleep・timeout・rustup はスタブ。cases-*.inc に分割。#405）
+    └── fixture/              # 2 クレートの小さな workspace（Cargo.lock・rust-toolchain.toml〔channel = "stable"〕を含む。公開しない名前。#405）
 ```
 
 スクリプトは呼ばれる側の `job.workflow_repository` / `job.workflow_sha` から取得する（secret-scan と同じ方式。§4.1）。呼び出し側の checkout には置かず、`${RUNNER_TEMP}/crates-release/tools` に置く。
@@ -174,7 +174,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 2. **入力と承認 SHA の検証**: `guard-inputs.sh`（§3.4）。checkout より前に走る。
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
-5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。
+5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。有効な channel が `stable` のときは `rustup toolchain install stable --profile minimal` で最新へ揃え（イメージ同梱の stable は版が runner ごとに違い、package のダイジェストが食い違うため）、`cargo --version` をログに出す。
 6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
 公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。
@@ -277,7 +277,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
 | `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
 
-テスト（#405）は `crates-release/tests/test.sh` で、cargo・curl をスタブにして各サブコマンドの成功と失敗を確かめる。index の応答はディレクトリで差し替えられるようにする（fandhe-browser の `RELEASE_INDEX_DIR` と同じ考え方。本番の経路では使えないよう、テスト用の変数は `CRATES_RELEASE_TEST_` 接頭辞にし、`GITHUB_ACTIONS=true` のときは無視する）。
+テスト（#405）は 2 層ある。(1) `crates-release/tests/test.sh`: cargo・curl・sleep・timeout・rustup を `$ROOT/bin` のスタブに差し替え、各サブコマンドの成功と失敗・ログに値が出ないこと・workflow の静的な不変条件（SHA 固定・`id-token: write` は publish だけ等）を確かめる。index の応答はスタブの curl が `$STUB_INDEX_DIR` のファイルから返す（本番スクリプトにテスト用の変数は入れない）。(2) `.github/workflows/crates-release-test.yml`: `scripts-test`（ubuntu・macOS の `/bin/bash` 3.2）と、fixture に対して本体を `mode: dry-run-only` で呼ぶ `dry-run`（publish は skipped で、OIDC・environment には触れない）。
 
 ## 6. 複数クレートの公開
 
@@ -451,7 +451,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
 | `auth: token` でも呼び出し側に `id-token: write` が要り、付けないと run の開始時に失敗する | 文書の「権限は上げられない」から導いた | #405 のテストの PR で、呼び出し側の権限から `id-token` を外した run を 1 回起こして結果を見る（その後戻す） |
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
-| 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 の test.sh に local-registry で同じ確認を入れる |
+| 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
 | 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時に原典を確認できず、未確認のまま。Phase 2 の初回の複数件の公開で実測する） |
 | 公開直後に依存先を registry から解決して、単独で作り直せる（index の反映後にキャッシュの影響がない） | 未確認。#404 の実装は 1 件ごとに照合し、不一致ならそのクレートの公開前に止まる | Phase 2 の最初の複数件の公開 |
