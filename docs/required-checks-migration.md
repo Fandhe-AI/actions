@@ -4,6 +4,7 @@
 9 件から 4 件へ置き換える手順と、戻す手順、記入用の確認票をまとめる。
 
 - ruleset を変更するのは組織のオーナー（人）。自動化やエージェントは、この文書の書き込み系コマンド（PUT）を実行しない
+- 状態: 2026-12-07 に置き換え済み（#445）。必須は 4 件、strict は true のまま。以降の節は手順の記録と、戻し・他の作業の参照用
 - 置き換えの実施と結果の記録は #445。他 repo への一般化は `ci-complete-rollout.md` 6 節
 - 関連: `ci-complete/README.md`「必須チェックの置き換えの順序」、`docs/manifest-validation.md`「必須化の設定」、
   `ai-review/README.md`（`ai-review-multi.yml` の節）
@@ -28,8 +29,8 @@
 - 置き換え後は 4 件（`ci-complete`・`validate manifests`・`ai-review / ai-review-gate`・`Cursor Bugbot`）
 - integration_id は GitHub Actions（15368）に固定する。Any source にしない（同名の check での偽装を防ぐ）
 - 外す 6 件は `ai-review / ai-review-gate` が `if: always()` で判定に含めているので、外しても判定は弱くならない
-- 現在の ruleset に、秘密情報の混入検査の check は含まれない（README.md などの記述との整合は #446）
-- `strict_required_status_checks_policy` は現在 true
+- 置き換えの前も後も、ruleset に秘密情報の混入検査の check は含まれない。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、`secret-scan-test.yml` は部品のテストで `ci-complete` 経由で判定に入る。README.md・AGENTS.md には #446 で注記した
+- `strict_required_status_checks_policy` は置き換えの前も後も true（6 節）
 
 ## 2. 前提の確認
 
@@ -115,10 +116,10 @@ echo "$work"
    PUT で bypass_actors を消さないため。表（1 節）と GET の内容が食い違うときも中止する。
 
 2. **本文を作る**。PUT が受け付けるフィールドだけを取り出し、`required_status_checks` の配列だけを 4 件にする。
-   `strict` は明示する（6 節で決める。判断前は現在の値 `true`）。
+   `strict` は明示する（6 節の決定どおり `true`）。
 
    ```bash
-   strict=true   # 6 節の判断で true か false
+   strict=true   # 6 節の決定どおり true
    jq --argjson strict "$strict" '
      {name, target, enforcement, conditions, bypass_actors,
       rules: [ .rules[] | del(.id) ]}
@@ -193,7 +194,9 @@ echo "$work"
 
 ## 6. strict の判断材料
 
-結論は書かない。人が決めて、確認票に理由を書く。リポジトリ内の文書の立場は割れている。
+**決定（2026-12-07、#445）**: true のまま。`@latest` で main に追従する利用側へ、古い base で通った変更や壊れた参照が届くのを PR の段階で止めるため。並列ランの再実行が増えることは受け入れる。
+
+以下は判断材料の記録。決定の前は、リポジトリ内の文書の立場が割れていた。
 `manifest-validation.md` は「外さない」、`ci-complete` / `changed-paths` の README は skip で合格になるため
 strict か merge queue を使う前提、implement-issue-tree の `automerge-design.md` は false を前提にしている。
 
@@ -207,16 +210,17 @@ strict か merge queue を使う前提、implement-issue-tree の `automerge-des
 - 補い方: main への push で走る `main-full-check.yml` と、赤なら Issue を立てる `main-red-notify.yml`。
   ただしマージ後の検出で、`@latest` は main に追従するため、検出までの間は利用側に壊れた参照が届きうる
 - false にした場合、`manifest-validation.md` の「外さない」と、`ci-complete` / `changed-paths` の README の
-  strict の前提が実態と食い違う。書き直しは #445・#446 への申し送り
+  strict の前提が実態と食い違う。書き直しは #445・#446 への申し送り（true にしたので書き直しは不要）
 
 **true のままにした場合**
 
 - G0 は strict を読まないので、autoMerge の判定そのものは変わらない
+- implement-issue-tree の `automerge-design.md`（upstream）は false を前提にしており、この決定とは食い違ったままになる
 - 並列ランは直列化し、再実行が増える。対策は `parallel: 1` か merge queue の検討（別 Issue。本リポジトリの workflow は `merge_group` に未対応）
 
 ## 7. 確認票
 
-#445 の結果のコメントへ写して記入する。非機密の情報だけを書く（トークン・画面の写しは書かない）。
+#445 の結果のコメントへ写して記入する（記入済みの票は #445 の結果のコメント）。非機密の情報だけを書く（トークン・画面の写しは書かない）。
 
 | 項目 | 記入欄 |
 |---|---|

@@ -87,9 +87,11 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 | template-skills | 2 | なし | 7 | なし | あり | なし | 混在 | E |
 | testtodo-app-frontend | 2 | 1 本 | 0 | なし | なし | なし | GitHub ホステッド | D |
 
+棚卸し時点の値。`actions` は 2026-12-07 に `ci-complete`・`validate manifests`・`ai-review / ai-review-gate`・`Cursor Bugbot` の 4 件へ置き換え済み（#445・`required-checks-migration.md`）。
+
 #### 2.2.1 public repo の必須チェック context
 
-- `actions`（9 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`ai-review / antigravity / post_feedback`、`ai-review / antigravity / preflight`、`ai-review / antigravity / review`、`ai-review / codex / post_feedback`、`ai-review / codex / preflight`、`ai-review / codex / review`、`validate manifests`
+- `actions`（9 件。棚卸し時点。2026-12-07 に 4 件へ置き換え済み〔#445〕）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`ai-review / antigravity / post_feedback`、`ai-review / antigravity / preflight`、`ai-review / antigravity / review`、`ai-review / codex / post_feedback`、`ai-review / codex / preflight`、`ai-review / codex / review`、`validate manifests`
 - `agent-cli-skills`（15 件）: `Cursor Bugbot`、`JS unit tests`、`JS unit tests shard 1/3`、`JS unit tests shard 2/3`、`JS unit tests shard 3/3`、`Python unit tests`、`Skill structure check`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
 - `agent-reference-skills`（11 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
 - `agent-specialist-skills`（11 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`

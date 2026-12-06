@@ -33,7 +33,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [docs/runner-policy.md](docs/runner-policy.md) | 組織 runner 方針（public は GitHub ホステッド / private は self-hosted、対象リポジトリ一覧、ai-review（旧 codex-review）例外、rust-cache 利用時の注意） |
 | [docs/free-org.md](docs/free-org.md) | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
 | [docs/manifest-validation.md](docs/manifest-validation.md) | manifest の検証（`@latest` に入る前に action / workflow の manifest を検査する必須 workflow の仕組み、検証しないこと、必須化の設定・検証器の更新・不具合時の手順） |
-| [docs/required-checks-migration.md](docs/required-checks-migration.md) | main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票 |
+| [docs/required-checks-migration.md](docs/required-checks-migration.md) | main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票（2026-12-07 に置き換え済み） |
 | [ai-review/docs/runner-exception.md](ai-review/docs/runner-exception.md) | ai-review runner 例外の適用ガイド（適用条件の担保責任、public 向け wrapper、例外が及ばない範囲、消費側規約からの参照方法） |
 
 ## 使い方
@@ -111,3 +111,5 @@ jobs:
 **誤認しないための注記**: fork の PR では ai-review の `preflight` が起動せず（`.github/workflows/ai-review.yml` の `preflight` の `if`）、後続の job も skipped になる。集約の判定は fork の PR を対象外として通す（`.github/workflows/ai-review-multi.yml` の `ai-review-gate`）ので、必須の `ai-review / ai-review-gate` は fork の PR を止めない。fork の PR を止めているのは、上の実行承認とマージの権限である。
 
 **受容の範囲外**（従来どおり P0/P1）: 外部の fork の PR が承認なしに workflow を動かせる構成への変更（実行承認の設定を緩める前提の設計など）、`pull_request_target` など secrets が露出するトリガーの追加、検査の fail-closed 構造（取得の失敗・検査対象 0 件を失敗にする等）の fail-open 化、必須チェックの job 名を変えて check が出なくなる変更。
+
+**現状の注記（2026-12-07、#445 の置き換え後）**: 必須チェックは `ci-complete`・`validate manifests`・`ai-review / ai-review-gate`・`Cursor Bugbot` の 4 件（strict は true）。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、秘密情報の混入検査の check は必須チェックに含まれない。上の設計の記述は 2026-12-02 の判断時のもの。`ci-complete`（`ci.yml`）も PR の版の workflow で動く check である。この注記は受容の範囲を広げない。`ci-complete` などをこの受容に含めるかはオーナーが判断する。
