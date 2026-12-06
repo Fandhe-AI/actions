@@ -1,6 +1,6 @@
 # crates.io 公開の共通ワークフローの設計
 
-組織内の Rust リポジトリが crates.io へ公開する処理を、本リポジトリの reusable workflow `crates-release` にまとめるための設計。ツリー #394 の Phase 1（#396）の後続 issue（#398〜#406）は本書を正本として実装する。実装は #399〜#406 で順次入れる。#399 で入力の検証・設定ガード・対象の解決（package ジョブの先頭）までが入った。
+組織内の Rust リポジトリが crates.io へ公開する処理を、本リポジトリの reusable workflow `crates-release` にまとめるための設計。ツリー #394 の Phase 1（#396）の後続 issue（#398〜#406）は本書を正本として実装する。実装は #399〜#406 で入れた。#399 で入力の検証・設定ガード・対象の解決（package ジョブの先頭）までが入った。
 
 抽出元は fandhe-frontend の `.github/workflows/release.yml`（package / build / verify / publish の 4 ジョブ）と `tools/ci/release-*.sh`（設定ガード・rustup・ダイジェスト・検証ビルド・verify・publish）。以下で「抽出元」と書くときはこの 2 つを指す。
 
@@ -31,10 +31,10 @@
 ├── crates-release.yml        # 本体（on: workflow_call）
 └── crates-release-test.yml   # fixture に対して mode: dry-run-only で本体を呼ぶテスト（#405）
 crates-release/
-├── README.md                 # 利用者向け（README 規約に従う。#406）
+├── README.md                 # 利用者向け（README 規約に従う）
 ├── scripts/                  # 各ジョブが呼ぶスクリプト（§5）
 ├── templates/
-│   └── release.yml           # 呼び出し側の雛形（#406）
+│   └── release.yml           # 呼び出し側の雛形
 └── tests/
     ├── test.sh               # スクリプトのテスト（cargo・curl・sleep・timeout・rustup はスタブ。cases-*.inc に分割。#405）
     └── fixture/              # 2 クレートの小さな workspace（Cargo.lock・rust-toolchain.toml〔channel = "stable"〕を含む。公開しない名前。#405）
@@ -46,7 +46,7 @@ crates-release/
 
 ### 3.1 呼び出し側（雛形の骨子）
 
-雛形の正は #406 で置く `crates-release/templates/release.yml`。ファイル名は Trusted Publishing の登録に使うので `release.yml` にする（§7.3）。
+雛形の正は `crates-release/templates/release.yml`。ファイル名は Trusted Publishing の登録に使うので `release.yml` にする（§7.3）。
 
 ```yaml
 name: release
@@ -367,10 +367,10 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 - GitHub の文書も「Using the commit SHA is the safest option for stability and security.」とする（[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)）。
 - 代わりに SHA の更新の手間が増える。公開は頻度が低く、更新を急ぐ必要がない処理なので受け入れる。
 
-この例外は本ワークフローだけに適用する。次の規約の文書に例外を書く必要がある（#406 で対応。本書は規約を変えない）。
+この例外は本ワークフローだけに適用する。次の規約の文書に例外を書いた（#406）。
 
-- `CLAUDE.md` の「利用側の参照方法」（#406 の受け入れ条件にある）
-- `AGENTS.md` §1 の「アクション参照」（AI レビューの基準。base の版が読まれるので、#406 の PR より前に呼び出し側の SHA 固定を持ち込む PR があると指摘されうる）
+- `CLAUDE.md` の「利用側の参照方法」
+- `AGENTS.md` §1 の「アクション参照」（AI レビューの基準。base の版が読まれるので、#406 より前に呼び出し側の SHA 固定を持ち込む PR があると指摘されうる）
 - `.claude/rules/coding-actions.md` の「利用側の参照」
 
 ### 7.3 Trusted Publishing が照合するもの

@@ -3,10 +3,10 @@
 crates.io への公開を共通化する reusable workflow。設計の正本は
 [`docs/crates-release.md`](../docs/crates-release.md)。
 
-> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`・
-> `publish` ジョブを実行する。`publish` は `mode: publish` のときだけ動き、複数クレートを依存順に
-> 1 件ずつ公開する（公開済みで cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行する）。
-> テストは `tests/test.sh` と `.github/workflows/crates-release-test.yml`。outputs、雛形（#406）は後続の issue で追加する。
+ジョブは `package`（入力の検証・承認 SHA の照合・対象の解決）→ `build`（`build-runners` の matrix で検証ビルド）
+→ `verify` → `publish`（`mode: publish` のときだけ。複数クレートは依存順に 1 件ずつ公開し、公開済みで
+cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行する）の順に動く。
+テストは `tests/test.sh` と `.github/workflows/crates-release-test.yml`。
 
 ## 前提条件
 
@@ -26,34 +26,42 @@ crates.io への公開を共通化する reusable workflow。設計の正本は
 
 ## セットアップ
 
-```yaml
-name: release
+### 1. environment を作る
 
-on:
-  workflow_dispatch:
-    inputs:
-      version: { type: string, required: true }
-      expected_sha: { type: string, required: false }
+呼び出し側のリポジトリに `crates-io-release`（`environment` 入力と同じ名前）を作り、required reviewers と
+deployment branch policy（`main` のみ）を設定する。
 
-permissions: {}
+### 2. 認証を用意する（どちらか一方）
 
-concurrency:
-  group: crates-release
-  cancel-in-progress: false
+- `auth: token`（初回公開・移行期間）: 呼び出し側の Settings > Secrets and variables > Actions に
+  `CARGO_REGISTRY_TOKEN` を登録し、`secrets:` で名指しして渡す。
+- `auth: oidc`（Trusted Publishing）: crates.io のクレートの設定に次の値を登録する。
 
-jobs:
-  release:
-    permissions:
-      contents: read
-      id-token: write
-    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
-    with:
-      crates: my-crate
-      version: ${{ inputs.version }}
-      mode: dry-run-only
-      expected_sha: ${{ inputs.expected_sha }}
-      auth: oidc
-```
+| 項目 | 登録する値 |
+|---|---|
+| Repository owner | `Fandhe-AI` |
+| Repository name | 呼び出し側のリポジトリ名（本リポジトリ `actions` ではない） |
+| Workflow filename | `release.yml`（本ワークフローの `crates-release.yml` ではない） |
+| Environment | `crates-io-release`（`environment` 入力の値と一致させる） |
+
+- crates.io が照合するのは `repository`・`workflow_ref` のファイル名・environment で、`job_workflow_ref` は見ない
+  （設計文書 §7.3）。呼び出し側の `release.yml` を書き換えられる者が公開できるので、防御は呼び出し側の
+  書き込み権限と environment の保護ルールになる。
+- 登録できるのは既存のクレートだけ。reusable workflow 経由での照合は実機未確認（設計文書 §10）。
+- crates.io の画面での手順とリポジトリごとの登録対象は #419 で `docs/crates-release.md` に書く。
+
+### 3. ワークフローを置く
+
+雛形 [`templates/release.yml`](templates/release.yml) を呼び出し側の `.github/workflows/release.yml` に
+コピーし、プレースホルダ（クレート名・SHA・日付）を置き換える。ファイル名を変えると Trusted Publishing の
+照合に失敗する。任意の設定（`cargo-config-sha256` の pin など）は雛形のコメントを参照。
+
+### 4. 実行する
+
+1. まず `mode: dry-run-only` で実行する。
+2. 承認したコミットの 40 桁 SHA（`gh api repos/<owner>/<repo>/commits/main --jq .sha` など）を `expected_sha` に入れ、
+   同じコミットを指す ref（`main`）から `mode: publish` で実行する。
+3. 失敗したら「Re-run failed jobs」で再開する。
 
 ## Inputs
 
@@ -69,16 +77,22 @@ jobs:
 | `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス） |
 | `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
 | `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味は `cargo-config-sha256` と同じ） |
-| `build-setup-script` | いいえ | `''` | 検証ビルドの前提を整える呼び出し側のスクリプト（現状は検証のみ） |
-| `build-check-script` | いいえ | `''` | 検証ビルドの後に実行する呼び出し側のスクリプト（現状は検証のみ） |
-| `build-runners` | いいえ | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列（1〜4 件。現状は検証のみ） |
-| `build-timeout-minutes` | いいえ | `30` | build ジョブの上限（分。10〜360。現状は検証のみ） |
-| `verify-timeout-minutes` | いいえ | `30` | verify ジョブの上限（分。10〜360。現状は検証のみ） |
+| `build-setup-script` | いいえ | `''` | 検証ビルドの前提を整える呼び出し側のスクリプト |
+| `build-check-script` | いいえ | `''` | 検証ビルドの後に実行する呼び出し側のスクリプト |
+| `build-runners` | いいえ | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列（1〜4 件） |
+| `build-timeout-minutes` | いいえ | `30` | build ジョブの上限（分。10〜360） |
+| `verify-timeout-minutes` | いいえ | `30` | verify ジョブの上限（分。10〜360） |
 | `publish-timeout-minutes` | いいえ | `55` | publish ジョブの上限（分。55〜360） |
 | `rate-limit-retries` | いいえ | `12` | 429 のときの 1 クレートあたりの再試行回数の上限（0〜20） |
 | `rate-limit-wait-seconds` | いいえ | `300` | 429 の後の待ち時間（秒。30〜900） |
 
-Secrets: `CARGO_REGISTRY_TOKEN`（`auth: token` のときだけ）。
+### Secrets
+
+`CARGO_REGISTRY_TOKEN`（`auth: token` のときだけ）。
+
+### Outputs
+
+現状は無い（設計文書 §3.3 の `crates-json` は未実装）。
 
 ## 参照バージョン
 
@@ -93,6 +107,9 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 更新するときは、呼び出し側のワークフローの `uses: ...crates-release.yml@<SHA>` の SHA を上のコマンドで得た
 新しい 40 桁の値に書き換え、PR でレビューしてからマージする。
 
+`@latest` にしない理由: Trusted Publishing は `job_workflow_ref` を見ないため、`@latest` だと本リポジトリの
+変更が各リポジトリの公開権限の下でそのまま動く。SHA で固定すれば変更は呼び出し側の PR を経てから効く。
+
 ## 注意事項
 
 - package ジョブは `ubuntu-latest` 固定（`runner-label` 入力はない。`docs/runner-policy.md` の例外を参照）。private リポジトリの self-hosted は対象外。
@@ -103,4 +120,4 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 複数件を公開するときの `publish-timeout-minutes` は、1 件あたり数分〜最悪 約 23 分 + 作り直し 約 5 分を見込み、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
 - `auth: oidc` のトークンは 30 分有効。予算が足りなければ止まるので、Re-run failed jobs で再開する。
 - 新規クレートの初回公開の 429 は、token 認証で起きやすい。
-- 段階実装のため、仕様は後続の issue で拡張される。
+- 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。

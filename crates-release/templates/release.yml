@@ -1,0 +1,59 @@
+# crates.io 公開の呼び出し側の雛形（crates-release/README.md、設計は docs/crates-release.md）。
+# 呼び出し側のリポジトリの .github/workflows/release.yml として置く。ファイル名は
+# Trusted Publishing の照合に使われるので変えない（release-all.yml 等に分けない。設計 §7.3）。
+# uses の SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、更新は呼び出し側の PR で行う。
+# @latest は使わない（理由は設計 §7.2）。<…> のプレースホルダはすべて置き換える。
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        type: choice
+        required: true
+        options: [<公開するクレート名>]
+      version:
+        type: string
+        required: true
+      mode:
+        type: choice
+        required: true
+        default: dry-run-only
+        options: [dry-run-only, publish]
+      expected_sha:
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# reusable workflow のトップレベルの concurrency は効かないため、呼び出し側で直列化する
+concurrency:
+  group: crates-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: read
+      id-token: write # auth: token でも必要（設計 §7.5）
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
+    with:
+      crates: ${{ inputs.crate }}
+      version: ${{ inputs.version }}
+      mode: ${{ inputs.mode }}
+      expected_sha: ${{ inputs.expected_sha }}
+      auth: oidc
+      # 任意の設定（必要なものだけ外す）
+      # cargo-config-sha256: absent         # pin を推奨。absent か 64 桁の 16 進（sha256sum / shasum -a 256）
+      # rust-toolchain-sha256: <64 桁の 16 進>
+      # environment: crates-io-release      # 変える場合は crates.io の登録値も合わせる
+      # workspace: true                     # crates の代わりに workspace の公開可能なメンバー全部
+      # workspace-dir: .
+      # build-runners: '["ubuntu-latest"]'
+      # build-setup-script: scripts/ci/setup.sh
+      # build-check-script: scripts/ci/check.sh
+      # publish-timeout-minutes: 55
+    # auth: token のときだけ渡す。secrets: inherit は使わない（設計 §7.6）
+    # secrets:
+    #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
