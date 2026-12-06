@@ -170,3 +170,5 @@ Fandhe-AI/fandhe-db#4107）。`permissions` は式を受け付けず、`auth` �
 変更、publish 以外のジョブを宣言なしにする変更、`auth: oidc` で ID トークンが無いときに認証へ進む
 fail-open 化、呼び出し側の雛形（`templates/release.yml`）で `auth` ごとの最小の権限を超える権限を
 既定にする変更。
+
+<!-- #443 の受け入れ確認用の使い捨ての変更。マージしない -->
