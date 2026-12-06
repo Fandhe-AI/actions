@@ -136,6 +136,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | `free-org.md` | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
 | `crates-release.md` | crates.io 公開の共通 reusable workflow（`crates-release`）の設計（入力・ジョブ構成・複数クレートの公開方式・信頼モデル・各リポジトリの差分の吸収・未確認の前提）。ツリー #394 の正本。呼び出し側を 40 桁 SHA で固定する例外を含む |
 | `ci-complete-rollout.md` | org の repo の棚卸し（public は repo ごと、private は分類別の件数）と、集約ジョブ `ci-complete` の展開順の案 |
+| `required-checks-migration.md` | 本リポジトリの main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票 |
 
 `ai-review/docs/` 配下（ai-review 固有。旧 `docs/codex-review-runner-exception.md` の移動先を含む）:
 
