@@ -96,6 +96,29 @@ vf_setup() { # <name>...（既定は core apps）
   expect_fail "verify published: 壊れた本文" "the crates.io index response is malformed"
 )
 
+(
+  vf_setup
+  idx_add core "${V}" "$(crate_sha core "${V}" other)"
+  run_sut verify.sh published
+  expect_ok "verify published: 1 件で cksum が違っても公開済み（照合は publish ジョブ）"
+  if [ "$(cat "${work}/unpublished")" = "apps" ]; then t_ok "verify published: cksum 不一致の 1 件も公開済みに数える"; else t_ng "verify published: cksum 不一致の 1 件"; fi
+)
+# 同じ版の行が 2 件以上なら、cksum が同じでも違っても公開済みとも未公開ともみなさず失敗する
+for dup in same diff; do
+  (
+    vf_setup
+    idx_add core "${V}" "$(crate_sha core "${V}")"
+    if [ "${dup}" = same ]; then
+      idx_add core "${V}" "$(crate_sha core "${V}")"
+    else
+      idx_add core "${V}" "$(crate_sha core "${V}" other)"
+    fi
+    run_sut verify.sh published
+    expect_fail "verify published: 同じ版の行が 2 件（cksum ${dup}）は失敗" "the crates.io index has more than one entry for this version"
+    expect_absent "verify published: 同じ版の行が 2 件（cksum ${dup}）なら unpublished を書かない" "${work}/unpublished"
+  )
+done
+
 # ---- verify.sh list ----
 (
   vf_setup
@@ -202,6 +225,22 @@ vf_setup() { # <name>...（既定は core apps）
   run_sut publish.sh precheck
   expect_fail "publish precheck: ダイジェストの再照合" "package digest mismatch"
 )
+
+# 同じ版の行が 2 件以上（同じ cksum / 期待値が先 / 期待値が後）は、先頭が期待値でも認証の前に失敗する
+for dup in same first last; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+    case "${dup}" in
+      same) idx_add core "${V}" "$(crate_sha core "${V}")"; idx_add core "${V}" "$(crate_sha core "${V}")" ;;
+      first) idx_add core "${V}" "$(crate_sha core "${V}")"; idx_add core "${V}" "$(crate_sha core "${V}" other)" ;;
+      last) idx_add core "${V}" "$(crate_sha core "${V}" other)"; idx_add core "${V}" "$(crate_sha core "${V}")" ;;
+    esac
+    run_sut publish.sh precheck
+    expect_fail "publish precheck: 同じ版の行が 2 件（${dup}）は失敗" "the crates.io index has more than one entry for this version"
+    expect_absent "publish precheck: 同じ版の行が 2 件（${dup}）なら to-publish を残さない" "${work}/to-publish"
+  )
+done
 
 # ---- publish.sh publish ----
 (
@@ -380,4 +419,43 @@ vf_setup() { # <name>...（既定は core apps）
   run_sut publish.sh publish
   expect_ok "publish: to-publish が部分列なら残りを skipped にする"
   expect_file_has "publish: Summary の skipped" "${GITHUB_STEP_SUMMARY}" "| apps | ${V} | $(crate_sha apps "${V}") | skipped |"
+)
+
+# ---- publish.sh publish: index の当該版の行の件数 ----
+# 公開直前の再確認で同じ版の行が 2 件以上なら、公開せずに失敗する
+for dup in same first last; do
+  (
+    pub_setup
+    case "${dup}" in
+      same) idx_add core "${V}" "$(crate_sha core "${V}")"; idx_add core "${V}" "$(crate_sha core "${V}")" ;;
+      first) idx_add core "${V}" "$(crate_sha core "${V}")"; idx_add core "${V}" "$(crate_sha core "${V}" other)" ;;
+      last) idx_add core "${V}" "$(crate_sha core "${V}" other)"; idx_add core "${V}" "$(crate_sha core "${V}")" ;;
+    esac
+    run_sut publish.sh publish
+    expect_fail "publish: 直前の確認で同じ版の行が 2 件（${dup}）は失敗" "the crates.io index has more than one entry for this version"
+    if ! grep -q 'cargo publish --registry' "${CARGO_LOG}"; then t_ok "publish: 直前の確認で 2 件（${dup}）なら公開しない"; else t_ng "publish: 直前の確認で 2 件（${dup}）でも公開した"; fi
+    expect_no_out "publish: 直前の確認で 2 件（${dup}）を飛ばさない" "already published with a matching digest: skipped"
+  )
+done
+# 事後照合で同じ版の行が 2 件以上なら、待たずにすぐ失敗し、残りを公開しない（先頭が期待値でも成功にしない）
+for dup in dupsame dupfirst duplast; do
+  (
+    pub_setup
+    export STUB_PUBLISH_SEQ="${dup}"
+    run_sut publish.sh publish
+    expect_fail "publish: 事後照合で同じ版の行が 2 件（${dup}）は失敗" "the crates.io index has more than one entry for this version"
+    if [ ! -s "${c}/sleep.log" ]; then t_ok "publish: 事後照合で 2 件（${dup}）は待たずに失敗"; else t_ng "publish: 事後照合で 2 件（${dup}）なのに待った"; fi
+    if [ "$(grep -c 'cargo publish --registry' "${CARGO_LOG}")" -eq 1 ]; then t_ok "publish: 事後照合で 2 件（${dup}）のあとは公開しない"; else t_ng "publish: 事後照合で 2 件（${dup}）のあとの公開"; fi
+    expect_no_out "publish: 事後照合で 2 件（${dup}）を照合済みにしない" "published and verified"
+    expect_file_has "publish: 事後照合で 2 件（${dup}）は Summary で未確認" "${GITHUB_STEP_SUMMARY}" "unverified (check crates.io and the index): core"
+  )
+done
+# 事後照合で当該版の行が 0 件（別の版の行だけがある 200）なら、上限まで待って未確認で失敗する
+(
+  pub_setup
+  idx_add core 0.9.0 "$(crate_sha core 0.9.0)"
+  export STUB_PUBLISH_SEQ=noindex
+  run_sut publish.sh publish
+  expect_fail "publish: 事後照合で当該版の行が 0 件なら未確認" "could not confirm that the crate was published"
+  if [ "$(wc -l < "${c}/sleep.log" | tr -d ' ')" -eq 14 ]; then t_ok "publish: 当該版の行が 0 件なら 15 回まで再試行（待ちは 14 回）"; else t_ng "publish: 0 件の待ちの回数"; fi
 )

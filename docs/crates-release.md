@@ -245,7 +245,7 @@ sha256 は Linux では `sha256sum`、macOS では `shasum -a 256` で求める�
 |---|---|---|
 | 1〜6 | 先頭 | §4.1 |
 | 7 | 版の一致 | `verify.sh cargo-version`。対象ごとに `cargo pkgid -p <name> --locked` の版が入力と一致すること |
-| 8 | 公開状況 | `verify.sh published`。sparse index（`https://index.crates.io/<index-path>`）で対象ごとに版の有無を見る。1 件のとき、公開済みなら失敗する。2 件以上のとき、全件が公開済みなら失敗し、一部が公開済みなら notice を出して未公開のものを dry-run の対象にする（再開の扱いは §6.4。公開済みのものの cksum の照合は publish ジョブが行う）。未公開の名前は公開順に `${RUNNER_TEMP}/crates-release/unpublished`（1 行 1 名。同じジョブの後続のステップだけが読む。`plan.json` は変えない）へ書く |
+| 8 | 公開状況 | `verify.sh published`。sparse index（`https://index.crates.io/<index-path>`）で対象ごとに版の有無を見る（当該版の行がちょうど 1 件なら公開済み、0 件なら未公開、2 件以上なら失敗）。1 件のとき、公開済みなら失敗する。2 件以上のとき、全件が公開済みなら失敗し、一部が公開済みなら notice を出して未公開のものを dry-run の対象にする（再開の扱いは §6.4。公開済みのものの cksum の照合は publish ジョブが行う）。未公開の名前は公開順に `${RUNNER_TEMP}/crates-release/unpublished`（1 行 1 名。同じジョブの後続のステップだけが読む。`plan.json` は変えない）へ書く |
 | 9 | 同梱ファイル | `verify.sh list`。対象ごとの `cargo package --list -p <name> --locked` を Step Summary にだけ記録する（制御文字は `?`、バッククォートは `'` に置換する。ファイル名は workflow command として解釈されうるのでログには出さず、件数だけを出す） |
 | 10 | 準備 | `build-setup-script`（指定時） |
 | 11 | dry-run | `verify.sh dry-run`。未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。ジョブの最後に置く |
@@ -261,7 +261,7 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 | 4 | 設定の検査 | - | §4.1 の 4 |
 | 5 | Rust の準備 | 5 分 | §4.1 の 5 |
 | 6 | 対象の解決 | 2 分 | §4.1 の 6 |
-| 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのものは、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
+| 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのもの（当該版の行がちょうど 1 件）は、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。当該版の行が 2 件以上なら、cksum によらず失敗する。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
 | 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
 | 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する |
 | 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。複数件は公開順に 1 件ずつ、公開済み（cksum 一致）は飛ばし、1 件ごとに package/ を消して作り直す。429 は `rate-limit-*` で有界に再試行する |
@@ -276,7 +276,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
-| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 だけを未公開とし、他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `config-guard.sh` | - | 全部 | `workspace-dir` から checkout のルートまでの Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
@@ -311,12 +311,12 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 1. package ジョブは `cargo package --no-verify --locked -p <全対象>` を 1 回で実行してダイジェストを確定する。
 2. verify ジョブは未公開の対象に `cargo publish --dry-run --locked -p <対象…>` を 1 回で実行する。
 3. publish ジョブは公開順に次を繰り返す。
-   1. index を見て、公開済みで cksum が一致すれば飛ばす（不一致なら失敗。§6.4）。
+   1. index を見て、公開済みで cksum が一致すれば飛ばす（不一致なら失敗。§6.4）。当該版の行が 2 件以上なら失敗する。
    2. `timeout --kill-after=10s 300s cargo package --no-verify --locked -p <name>` で、このクレートだけを作り直し、package ジョブの値と一致することを確かめる。一致しない・時間切れなら、このクレートを公開せずに止める。依存先は前の周回で公開して index の cksum を照合済みなので、単独でも解決できる。
    3. 時間の予算（§6.5）を確かめ、足りなければ公開を始めずに止める。作り直しの後、`cargo publish` の直前に確かめるので、作り直しにかかった時間も予算に入る。
    4. `timeout --kill-after=30s 600s cargo publish -p <name> --locked --no-verify`。出力を一時ファイルにも残す。
    5. 出力に `status 429 Too Many Requests` か `failed to get a 200 OK response, got 429` があり、index に版が無ければ、`rate-limit-wait-seconds` 待って 2. から再試行する（`rate-limit-retries` 回まで。待つ前にも予算を確かめる）。
-   6. index の当該版の `cksum` を 20 秒間隔で最大 15 回取得し、package ジョブの値と照合する。一致すれば次へ。現れない・不一致なら失敗して残りを公開しない（文言は §8）。
+   6. index の当該版の `cksum` を 20 秒間隔で最大 15 回取得し、package ジョブの値と照合する。照合するのは当該版の行がちょうど 1 件のときだけで、0 件なら次の回へ進み、2 件以上なら待たずに失敗する（先頭の行が一致していても成功にしない）。一致すれば次へ。現れない・不一致なら失敗して残りを公開しない（文言は §8）。
 
 1 件のときもこの手順で動き、抽出元の publish ジョブと同じ照合（認証の前の照合・公開・事後照合）になる。
 
@@ -432,6 +432,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 全件が公開済み | verify / publish | 失敗 |
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
+| index に当該版の行が 2 件以上ある（cksum が同じでも） | verify / publish の照合・事後照合 | 待たずに失敗（「公開済み」とも「未公開」ともみなさない）。事後照合では「未確認。所有者が crates.io と index を確かめる」として残りを公開しない |
 | 予算が足りない（§6.5） | publish | 公開を始めずに失敗。済み・未着手を Step Summary に出し、再開を案内する |
 | 単独の作り直しのダイジェストが違う・時間切れ（§6.2 の 3.2） | publish | そのクレートを公開せずに失敗 |
 | 429 | publish | 待って再試行。上限か予算を超えたら失敗 |
