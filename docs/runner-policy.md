@@ -135,7 +135,7 @@ reusable workflow ごとの runner 既定値:
 
 **例外: `crates-release`**: package（と publish）のジョブは `ubuntu-latest` に固定し、`runner-label` 入力を
 持たない。使い捨ての VM であること（前の run の状態が残らない）と GNU coreutils を前提にするため
-（`docs/crates-release.md` §6.3）。対象は public リポジトリの crates.io 公開で、private リポジトリでの
+（`docs/crates-release.md` のジョブ構成の節）。対象は public リポジトリの crates.io 公開で、private リポジトリでの
 self-hosted の利用は対象外とする。
 
 なお `rust-toolchain-setup` は self-hosted runner の永続環境で rustup を自己修復する
