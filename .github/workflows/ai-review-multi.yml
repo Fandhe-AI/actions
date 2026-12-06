@@ -21,9 +21,10 @@ name: AI PR review multi (reusable)
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
 #   variable・secret は使わない）。ランナーはラベル `llm`。指摘はまとめのコメントだけに載せ
 #   （inline-comments: false。スレッドを作らず触らない〔どのスレッドも resolve・unresolve しない〕）、
-#   指摘でジョブを失敗させない（fail-on-findings: false）。
+#   ほかの provider と同じく P0/P1 の指摘で review ジョブを失敗させる（指摘で失敗させない入力は
+#   fail-closed の弱体化になるため設けない）。
 #   ai-review-gate の needs・PROVIDERS には入れず、gate は local-llm を待たない（失敗しても gate の
-#   判定は変わらない）。必須に入れるときは gate の 3 か所に足し、inline-comments を外す
+#   判定は変わらない。local-llm の check は必須に登録しないので、赤でもマージは止まらない）。必須に入れるときは gate の 3 か所に足し、inline-comments を外す
 # - provider を足す・外すのは本ファイルの変更で行う。足すときは、その provider のランナー（ラベルは
 #   provider 名。local-llm は llm）を先に用意してからマージする（マージで latest が動いた時点で、
 #   本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。ランナーが 1 台も無いとジョブは割り当て
@@ -164,7 +165,6 @@ jobs:
       reviewer-name: Local LLM
       model: deepseek-v4.1-flash
       reasoning-effort: low
-      fail-on-findings: false
       inline-comments: false
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}

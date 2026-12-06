@@ -219,15 +219,6 @@ on:
         type: string
         required: false
         default: "P0,P1"
-      fail-on-findings:
-        description: >-
-          false のとき、ブロック対象（block-priorities）の指摘があっても review ジョブを失敗させない
-          （件数は outputs.blocking-count に出す。レビュー未完了は今までどおり失敗）。観察中の reviewer
-          向けで、openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使える（ほかの
-          組み合わせで false にすると preflight が失敗する）。既定 true
-        type: boolean
-        required: false
-        default: true
       inline-comments:
         description: >-
           false のとき、指摘を該当行へのインラインのレビューコメントにせず、レビュー本文（まとめ）に
@@ -389,7 +380,6 @@ jobs:
           CLI_VERSION: ${{ inputs.cli-version }}
           AUTH: ${{ inputs.auth }}
           FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
-          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
           INLINE_COMMENTS: ${{ inputs.inline-comments }}
           API_BASE_URL: ${{ inputs.api-base-url }}
           API_RESPONSE_FORMAT: ${{ inputs.api-response-format }}
@@ -577,15 +567,6 @@ jobs:
               fail "openai-compatible の fixed-home-dir: true（設定ファイル方式）では model input が必須です"
             fi
           fi
-          case "${FAIL_ON_FINDINGS}" in
-            true) ;;
-            false)
-              if [ "${fixed_file}" != true ]; then
-                fail "fail-on-findings: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）でだけ使えます"
-              fi
-              ;;
-            *) fail "fail-on-findings input が true / false のいずれでもありません（値は表示しません）" ;;
-          esac
           # inline-comments: false（スレッドを作らず触らない）も設定ファイル方式だけ。直接の呼び出しで
           # 指摘がスレッドにならず、スレッドの全解決の条件から外れるのを防ぐ
           case "${INLINE_COMMENTS}" in
@@ -1954,8 +1935,6 @@ jobs:
         shell: bash
         env:
           BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
-          # preflight が設定ファイル方式以外での false を拒否済み
-          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
         run: |
           set -euo pipefail
           count="$(node -e '
@@ -1984,10 +1963,6 @@ jobs:
           # 検証済みだが、ログへは P0〜P3 とカンマ以外を除いた値だけを出す
           display="$(printf '%s' "${BLOCK_PRIORITIES}" | tr -cd 'P0123,')"
           if [ "${count}" -gt 0 ]; then
-            if [ "${FAIL_ON_FINDINGS}" = false ]; then
-              echo "::warning::AI レビューでブロック対象（${display}）の指摘が ${count} 件検出されました（fail-on-findings: false のためジョブは失敗させません。詳細は PR コメント参照）"
-              exit 0
-            fi
             echo "::error::AI レビューでブロック対象（${display}）の指摘が ${count} 件検出されました（詳細は PR コメント参照）"
             exit 1
           fi

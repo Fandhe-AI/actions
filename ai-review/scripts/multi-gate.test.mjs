@@ -152,15 +152,17 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 
 // ---- local-llm（gate の外。観察中。#368） ----
 
-test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘で失敗させない', () => {
+test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
   assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
-    'reviewer-name: Local LLM', 'reasoning-effort: low', 'fail-on-findings: false', 'inline-comments: false',
+    'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
   ]) {
     assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
   }
+  // 指摘で失敗させない入力は fail-closed の弱体化になるため渡さない（#464 の P0）
+  assert.ok(!b.some((l) => /fail-on-findings/.test(l)), 'local-llm: fail-on-findings を渡している');
   assert.ok(b.some((l) => /^ {6}model: \S+$/.test(l)), 'local-llm: model が無い');
   // ほかの provider と同じく multi の input を素通しする
   for (const k of ['post-feedback-runner', 'skip-branch-prefixes', 'collaborators-only', 'allowed-bot-actors',

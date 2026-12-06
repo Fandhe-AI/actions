@@ -45,7 +45,6 @@ const BASE_ENV = {
   CLI_VERSION: '',
   AUTH: 'auto',
   FIXED_HOME_DIR: 'false',
-  FAIL_ON_FINDINGS: 'true',
   INLINE_COMMENTS: 'true',
   API_BASE_URL: '',
   API_RESPONSE_FORMAT: 'json_schema',
@@ -159,7 +158,7 @@ test('fixed-home-dir: 決まったパスの無い provider・api-key との併�
 const fixedFile = { PROVIDER: 'openai-compatible', MODEL: 'deepseek-v4.1-flash', FIXED_HOME_DIR: 'true' };
 
 test('設定ファイル方式: /opt/llm を使い、接続先は preflight で決めない', () => {
-  const r = decide({ ...fixedFile, EFFORT: 'low', REVIEWER_ID: 'local-llm', REVIEWER_NAME: 'Local LLM', FAIL_ON_FINDINGS: 'false' });
+  const r = decide({ ...fixedFile, EFFORT: 'low', REVIEWER_ID: 'local-llm', REVIEWER_NAME: 'Local LLM' });
   reviews(r, 'fixed-file', '/opt/llm');
   assert.equal(r.outputs.mode, 'api');
   assert.equal(r.outputs['api-base-url'], '');
@@ -207,11 +206,9 @@ test('inline-comments: false は設定ファイル方式でだけ通し、true /
   fails(decide({ ...fixedFile, INLINE_COMMENTS: 'no' }), /inline-comments input/);
 });
 
-test('fail-on-findings: false は設定ファイル方式でだけ通し、true / false 以外は失敗', () => {
-  reviews(decide({ ...fixedFile, FAIL_ON_FINDINGS: 'false' }), 'fixed-file', '/opt/llm');
-  fails(decide({ FIXED_HOME_DIR: 'true', FAIL_ON_FINDINGS: 'false' }), /fail-on-findings/);
-  fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1', FAIL_ON_FINDINGS: 'false' }), /fail-on-findings/);
-  fails(decide({ ...fixedFile, FAIL_ON_FINDINGS: 'no' }), /fail-on-findings/);
+test('指摘で review を失敗させない入力（fail-on-findings）は持たない（fail-closed の弱体化を防ぐ。#464）', () => {
+  const wf = readFileSync(new URL('../../.github/workflows/ai-review.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(wf, /fail-on-findings|FAIL_ON_FINDINGS/);
 });
 
 test('fixed-home-dir: claude でも variable があれば variable を使う', () => {
@@ -1128,7 +1125,7 @@ test('run: 直接の呼び出し（api-key）の API provider は今までどお
   assert.doesNotMatch(r.stdout, /::add-mask::/);
 });
 
-// ---- review ジョブ: Gate on blocking findings（fail-on-findings） ----
+// ---- review ジョブ: Gate on blocking findings ----
 
 function blockGate(env) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-block-'));
@@ -1151,20 +1148,13 @@ function blockGate(env) {
   }
 }
 
-test('gate: fail-on-findings: false はブロック対象の指摘があっても失敗させず、件数は出す', () => {
-  const r = blockGate({ FAIL_ON_FINDINGS: 'false' });
-  assert.equal(r.status, 0, r.out);
-  assert.match(r.output, /^count=1$/m);
-  assert.match(r.out, /::warning::.*1 件.*fail-on-findings: false/);
-});
-
-test('gate: fail-on-findings: true（既定）・true / false 以外はブロック対象の指摘で失敗する', () => {
-  for (const v of ['true', '', 'no']) {
-    const r = blockGate({ FAIL_ON_FINDINGS: v });
-    assert.equal(r.status, 1, `${v}: ${r.out}`);
-    assert.match(r.output, /^count=1$/m, v);
+test('gate: ブロック対象の指摘があれば失敗し、件数を出す（環境変数で外せない）', () => {
+  for (const env of [{}, { FAIL_ON_FINDINGS: 'false' }]) {
+    const r = blockGate(env);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.output, /^count=1$/m);
   }
-  // fail-on-findings: false でも block-priorities の検査（空・P0/P1 の除外）は今までどおり失敗
-  assert.equal(blockGate({ FAIL_ON_FINDINGS: 'false', BLOCK_PRIORITIES: '' }).status, 1);
-  assert.equal(blockGate({ FAIL_ON_FINDINGS: 'false', BLOCK_PRIORITIES: 'P0' }).status, 1);
+  // block-priorities の検査（空・P0/P1 の除外）は失敗
+  assert.equal(blockGate({ BLOCK_PRIORITIES: '' }).status, 1);
+  assert.equal(blockGate({ BLOCK_PRIORITIES: 'P0' }).status, 1);
 });
