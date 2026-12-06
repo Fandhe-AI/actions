@@ -33,6 +33,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [docs/runner-policy.md](docs/runner-policy.md) | 組織 runner 方針（public は GitHub ホステッド / private は self-hosted、対象リポジトリ一覧、ai-review（旧 codex-review）例外、rust-cache 利用時の注意） |
 | [docs/free-org.md](docs/free-org.md) | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
 | [docs/manifest-validation.md](docs/manifest-validation.md) | manifest の検証（`@latest` に入る前に action / workflow の manifest を検査する必須 workflow の仕組み、検証しないこと、必須化の設定・検証器の更新・不具合時の手順） |
+| [docs/required-checks-migration.md](docs/required-checks-migration.md) | main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票 |
 | [ai-review/docs/runner-exception.md](ai-review/docs/runner-exception.md) | ai-review runner 例外の適用ガイド（適用条件の担保責任、public 向け wrapper、例外が及ばない範囲、消費側規約からの参照方法） |
 
 ## 使い方
