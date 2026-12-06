@@ -7,17 +7,19 @@ name: ci
 # 呼び出しの if は != 'false'。output が欠けたときは skip せずテストを走らせる（fail-closed）。
 # 部品を足すときは、select-tests.sh の対応表・changes の outputs・呼び出しジョブ・ci-complete の needs を揃える
 # （job ID は対応表と一致させる。ci-complete は needs に無い ID を不合格にする）。
-# id-token: write は crates-release-test の呼び出しだけに付ける（呼ばれる側が上げられないため）。
 # validate-manifests.yml は呼ばない（呼ぶと check 名が変わり、必須の `validate manifests` が報告されなくなる）。
 # main への push は main-full-check.yml が全部を実行するので、この workflow は pull_request だけで起動する。
 
-# edited（タイトル・本文・base の編集）では起動しない。編集のたびに同じテストを重複して走らせないため。
-# 限界: base の付け替えだけでは再実行されない（skip 判定は base との差分に依存する）。main へ付け替えた PR は、
-# base の取り込み（strict では必須）か空でない push で再実行させてからマージする。
+# base が main の PR だけで起動する（branches: [main]）。skip 判定は base との差分に依存するので、別の base で
+# 出した ci-complete を main 向けの判定に使わせないため。main 以外の base の PR には ci-complete が付かず、
+# main へ付け替えても edited では起動しないので、必須の ci-complete が無いままマージできない（fail-closed）。
+# その場合は base の取り込みか push で再実行させる。
+# edited では起動しない。タイトル・本文の編集のたびに同じテストを重複して走らせないため。
 # 呼ばれる *-test.yml は concurrency を持たない（workflow_call 専用）。新しい push では呼び出し元の run が
 # 下の group で取り消され、呼ばれたジョブも一緒に止まる。
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -89,9 +91,6 @@ jobs:
   crates-release-test:
     needs: [changes]
     if: needs.changes.outputs.crates-release-test != 'false'
-    permissions:
-      contents: read
-      id-token: write
     uses: ./.github/workflows/crates-release-test.yml
 
   lint-docs-test:
