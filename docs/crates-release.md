@@ -174,7 +174,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 2. **入力と承認 SHA の検証**: `guard-inputs.sh`（§3.4）。checkout より前に走る。
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
-5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。
+5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。有効な channel が `stable` のときは `rustup toolchain install stable --profile minimal` で最新へ揃え（イメージ同梱の stable は版が runner ごとに違い、package のダイジェストが食い違うため）、`cargo --version` をログに出す。
 6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
 公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。

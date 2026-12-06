@@ -172,11 +172,23 @@ cg_case "入れ子の target は除外しない" "member-level config is not all
   new_case
   mkdir "${c}/rbin"
   printf '#!/usr/bin/env bash\necho "rustup $*" >> "%s/rustup.log"\n' "${c}" > "${c}/rbin/rustup"
-  chmod +x "${c}/rbin/rustup"
+  printf '#!/usr/bin/env bash\necho "cargo 1.0.0"\n' > "${c}/rbin/cargo"
+  chmod +x "${c}/rbin/rustup" "${c}/rbin/cargo"
   PATH="${c}/rbin:${PATH}"
   run_sut rustup-setup.sh
   expect_ok "rustup-setup: rustup show を呼ぶ"
   expect_file_has "rustup-setup: show の記録" "${c}/rustup.log" "rustup show"
+)
+(
+  new_case
+  mkdir "${c}/rbin"
+  printf '#!/usr/bin/env bash\necho "rustup $*" >> "%s/rustup.log"\n[ "$1 $2" = "show active-toolchain" ] && echo "stable-x86_64-unknown-linux-gnu (overridden by rust-toolchain.toml)"\nexit 0\n' "${c}" > "${c}/rbin/rustup"
+  printf '#!/usr/bin/env bash\necho "cargo 1.0.0"\n' > "${c}/rbin/cargo"
+  chmod +x "${c}/rbin/rustup" "${c}/rbin/cargo"
+  PATH="${c}/rbin:${PATH}"
+  run_sut rustup-setup.sh
+  expect_ok "rustup-setup: stable なら最新へ揃える"
+  expect_file_has "rustup-setup: stable の更新" "${c}/rustup.log" "rustup toolchain install stable --profile minimal"
 )
 (
   new_case
