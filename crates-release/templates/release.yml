@@ -34,9 +34,14 @@ concurrency:
 
 jobs:
   release:
+    # このジョブの permissions が、そのまま publish ジョブの権限になる（publish は自分では宣言しない。設計 §7.5）。
+    # auth に合わせて次のどちらか一方だけを書き、これ以外の権限（contents: write・id-token の余分な付与など）は足さない。
+    # 呼び出し側の契約テストでこの permissions を固定する（例: fandhe-frontend の workflow_release_caller_contract.rs）。
+    # - auth: oidc  → contents: read と id-token: write（下の既定）
+    # - auth: token → contents: read だけ（id-token: write の行を消す）
     permissions:
       contents: read
-      id-token: write # auth: token でも必要（設計 §7.5）
+      id-token: write # auth: oidc のときだけ。auth: token では消す
     uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
     with:
       crates: ${{ inputs.crate }}

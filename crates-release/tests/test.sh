@@ -26,6 +26,7 @@ for v in $(compgen -v); do
   case "${v}" in GIT_* | CR_* | STUB_* | CRATES_RELEASE_* | INDEX_*) unset "${v}" ;; esac
 done
 unset CARGO_REGISTRY_TOKEN CARGO_TARGET_DIR RUNNER_OS RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY
+unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/crtest.XXXXXX")"
 ROOT="$(cd "${ROOT}" && pwd -P)"
