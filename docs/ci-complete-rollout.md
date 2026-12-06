@@ -9,7 +9,7 @@ Fandhe-AI の archived でない repo を棚卸しし、集約ジョブ `ci-comp
 - 各 repo の必須チェックを、集約ジョブ 1 件（`ci-complete`）に寄せる。仕組みは `ci-complete/README.md` を参照
 - 適用は **repo ごとに 1 件ずつ**行う。順序は「ci.yml へ導入 → 実 PR で動作を確認 → ruleset の必須チェックを置き換え」。
   org 全体への一括適用はしない
-- この文書は棚卸しと順序の案だけを扱う。各 repo の手順書と確認票は、後続の作業がこの文書の末尾へ足す
+- 5 節までは棚卸しと順序の案、6 節は repo ごとの展開手順、7 節は確認票
 - 集計は読み取りだけで行った。ruleset・branch protection・repo 設定は一切変えていない
 
 ## 2. 棚卸し
@@ -449,3 +449,270 @@ print("空 repo:", sum(r["empty"] for r in rows),
       "/ classic 取得失敗:", sum(1 for r in rows if r.get("classic") == FAIL),
       "/ 他の取得失敗:", sum(1 for r in rows if FAIL in (r.get("wf"), r.get("required"))))
 ```
+
+## 6. repo ごとの展開手順
+
+本 repo（`actions`）の移行（導入は #458、置き換えは `required-checks-migration.md`）を、repo 固有の値を
+プレースホルダにして一般化したもの。`<owner>/<repo>`・`<ruleset id>`・`<default branch>` は repo ごとに置き換える。
+private repo の名前・値・確認票はこの文書（public）に書かない。
+
+### 6.0 進め方と役割
+
+- 1 repo ずつ、次の順で進める: (1) ci.yml の導入 PR → (2) 実 PR で報告を確かめる → (3) ruleset の置き換え（人） → (4) 後片付けの PR
+- (3) より前に (1) をマージする。逆にすると、まだ報告されない必須チェックを待って全 PR が止まり、
+  bypass できる人がいない repo では誰もマージできない
+- 必須チェックは **repo の ruleset** で設定する。org の ruleset は使わない（Free には無い。また implement-issue-tree の G0 は
+  org から継承した ruleset を辞退するため、`ci-complete` をまだ持たない repo も止まる）
+- ruleset の変更（PUT / POST / DELETE）は組織のオーナー（人）が行う。自動化・エージェントは書き込み系コマンドを実行しない
+- 本 repo の値を固定した版は `required-checks-migration.md`
+
+### 6.1 事前の調査（読み取りだけ）
+
+1. 対象 repo の分類（3 節）と 2 節の表の行を確かめる
+2. 今の必須チェックを調べる。
+
+   ```bash
+   gh api repos/<owner>/<repo>/rulesets
+   gh api repos/<owner>/<repo>/rulesets/<ruleset id> --jq '.rules[]|select(.type=="required_status_checks")|.parameters'
+   gh api repos/<owner>/<repo>/rules/branches/<default branch>
+   gh api repos/<owner>/<repo>/branches/<default branch>/protection/required_status_checks   # 404 は classic の保護なし
+   ```
+
+3. 各必須 context が、どの workflow のどの job 名から出ているかの対応表を作る（列: `発行元 workflow`・`job 名`・
+   `置き換え後: 残す / 外す / 足す`。形は `required-checks-migration.md` 1 節）
+4. PR で走る workflow ごとに、`on`（`pull_request` / `pull_request_target`・paths・types・branches）・`concurrency`・
+   `permissions`・使う secrets を一覧にする
+5. `name: ci-complete` の job が既にないかを確かめる（同名の context が 2 件報告されないように。
+   4 節のとおり `template-dev` は既に `ci-complete` の context を持つ）
+6. private repo の self-hosted runner で `jq` が使えるかを確かめる（`ci-complete` の前提）。private repo は Free では
+   ruleset が効かない可能性がある（`free-org.md` の「推測」）。確認票の備考に記録する
+7. 分岐を決める。
+
+   | 分岐 | 状態 | 6.5 の手順 |
+   |---|---|---|
+   | a | repo の ruleset に `required_status_checks` がある | 置き換え |
+   | b | ruleset はあるが必須チェックの rule が無い | rule を足す |
+   | c | ruleset が無い | 新しく作る |
+   | d | 必須チェックが classic branch protection にある | この手順は ruleset だけを扱う。ruleset へ移すかを先に決め、決まるまで進めない（確認票に記録） |
+
+### 6.2 雛形の取り込み（導入 PR）
+
+`ci-complete/README.md` のセットアップ節を前提に、`ci-complete/templates/ci.yml` を `.github/workflows/ci.yml` に置く
+（既に `ci.yml` がある repo は、名前を変えるか中身を統合するかを決める）。`on.pull_request.branches` は必須にする
+ブランチ 1 本にし、paths は付けない。既存の PR 向け workflow は次のように寄せる。
+
+1. `on` を `workflow_call` だけにする（`pull_request` と paths を外す）。paths で絞っていた範囲は、
+   `changes` ジョブの `changed-paths` の `skip-globs`（除外型）と `allow-skipped` に移す
+2. `ci.yml` から `uses: ./.github/workflows/<file>.yml` と `if: needs.changes.outputs.<id> != 'false'` で呼ぶ。
+   `== 'true'` は output が欠けたときに skip され fail-open になるので使わない。
+   部品を足すときは 4 か所（`changes` の step・outputs・skipped の一覧・`ci-complete` の needs）を揃える
+3. **check 名が変わる**。呼ばれた workflow の check は `<呼び出し側の job id> / <job 名>` になる。
+   今の必須 context を出している workflow を寄せると、その context は報告されなくなる
+4. 呼ばれる側の `permissions` は、呼び出し側の job が渡した範囲を超えられない。`id-token: write`・`pull-requests: write`
+   などは呼び出し側の job に書く。secrets は `secrets:` で明示して渡す（`inherit` を使うかは repo で判断）
+5. `pull_request_target` の workflow は寄せない（権限の文脈が違う）。別系統の必須チェックとして残すかを 6.1 の表で決める
+6. 必須 context の名前を保ちたい workflow（本 repo の `validate manifests` など）は `ci.yml` から呼ばず、別系統として残す
+7. **今の必須 context を出している workflow の移行期間の扱い**: 導入 PR ではその workflow の `pull_request` トリガーを残し、
+   `ci.yml` からも呼ぶ（二重に走ることを受け入れる）。`pull_request` を外すのは置き換えの後の後片付け PR（6.5）。
+   導入 PR で外すと旧 context が報告されず、導入 PR 自身も含めて全 PR がマージできなくなる
+8. **concurrency の group 名**:
+   - `ci.yml` の group（雛形は `ci-${{ github.ref }}`）と、呼ばれる workflow の group を同じ名前にしない（deadlock・取り消しの原因になる）
+   - 呼ばれる workflow の中の `${{ github.workflow }}` は呼び出し側の名前に解決される。
+     `${{ github.workflow }}-${{ github.ref }}` のような group は呼び出し側と同名になりうる
+   - 移行期間に `pull_request` で単独でも動く workflow は、単独の run と `ci.yml` から呼ばれた run が
+     同じ group を共有して互いに取り消し合わないようにする。呼ばれた側の `github.event_name` は呼び出し元を引き継ぐ
+     ため、単独の run と呼ばれた run のどちらも `pull_request` になり、`event_name` では分けられない。
+     呼ばれる側の concurrency を外して `ci.yml` 側だけで取り消す（本 repo もこの方法。#458）
+   - 後片付けの後は、呼ばれる workflow は concurrency を持たない形に揃える
+9. main への push は、雛形どおり `ci.yml` の `push` で全部を実行するか、本 repo のように別の workflow
+   （`main-full-check.yml`）で全部を呼ぶかを決める。`pull_request` の `types` を `[opened, synchronize, reopened]` に
+   絞る選択肢もある（本文の編集で重複実行しない代わりに、base の付け替えでは再実行されない）
+10. 導入 PR の時点では ruleset を変えない
+
+### 6.3 実 PR で `ci-complete` の報告を確かめる
+
+次の PR で確かめ、番号を確認票に書く。
+
+- 部品が走る PR（対象のパスを変える）
+- 全部品が skip になる PR（対象外のパスだけを変える。`allow-skipped` の経路）
+- 推奨: 部品をわざと失敗させる draft PR で、`ci-complete` が `failure` になること（fail-closed の確認。確かめたら閉じる）
+
+```bash
+gh api repos/<owner>/<repo>/commits/<head sha>/check-runs \
+  --jq '.check_runs[]|select(.name=="ci-complete")|{app:.app.id,conclusion}'
+```
+
+`app` が 15368（GitHub Actions）、`conclusion` が期待どおり、`ci-complete` の行がちょうど 1 件であること
+（2 件なら同名の job がある）。続けて、open PR の head に `ci-complete` があるかを確かめる。
+
+```bash
+gh pr list --repo <owner>/<repo> --state open --json number,headRefOid
+```
+
+無い PR は、置き換えの後、base の取り込みか push で再実行させるまでマージできない。
+dependabot・fork の PR で、呼ばれる側の permissions（`id-token: write` など）が startup failure を起こさないかも確かめる。
+
+### 6.4 aggregateChecks（implement-issue-tree を回す repo だけ）
+
+- skills-update で aggregateChecks 対応の implement-issue-tree が届いていることを確かめる。
+  届くまでは autoMerge が `client-only` で止まりうるので、置き換えを待つか手動マージで運用する。
+
+  ```bash
+  git grep -c aggregateChecks origin/<default branch> -- .agents/skills/implement-issue-tree/references/args-reference.md
+  ```
+
+  出力が 1 以上なら届いている
+- args の宣言の形: `[{"name":"ci-complete","path":".github/workflows/ci.yml","sha":"<blob sha>"}]`。
+  別系統の集約チェック（例: `ai-review / ai-review-gate`）を残す repo は、その workflow の宣言も足す（最大 10 件）
+- sha は、人が「集約ジョブが needs に全ジョブを並べ、`if: always()` で判定している」と読んで確かめた版の
+  `git rev-parse origin/<default branch>:.github/workflows/ci.yml`。文書には固定で書かない。workflow を変えたら読み直して書き直す
+- 残るリスク: needs の網羅は機械では検証しない（人の確認が根拠）。呼び先の reusable workflow は宣言した sha では固定されない。
+  `.github/workflows` を変える PR では除外が効かない。詳細は upstream の args-reference の aggregateChecks 節
+
+### 6.5 ruleset の置き換えと戻し（人の作業）
+
+`required-checks-migration.md` 3〜5 節を一般化したもの。
+
+作業用の準備。リポジトリの外に作り、`set -x` は使わず、終わったら `rm -rf "$work"`。以降は同じシェルで続ける。
+
+```bash
+umask 077
+work=$(mktemp -d)
+repo=<owner>/<repo>
+rid=<ruleset id>   # 分岐 c（ruleset が無い）では不要
+branch=<default branch>
+strict=true   # 本節末尾の「strict」の判断で true か false に決める。分岐 a・b・c すべての jq が使う
+```
+
+置き換え後の必須チェックは `$work/checks.json` に配列で書く。残す context の `integration_id` は GET で得た値をそのまま使い、
+Any source（`integration_id` なし）にしない（同名の check での偽装を防ぐ）。
+
+```json
+[{"context":"ci-complete","integration_id":15368}]
+```
+
+**分岐 a（置き換え）**
+
+1. 保存。変更前の ruleset を保存して sha256 を控える。
+
+   ```bash
+   gh api "repos/$repo/rulesets/$rid" > "$work/before.json"
+   jq -e 'has("bypass_actors")' "$work/before.json"
+   shasum -a 256 "$work/before.json"
+   ```
+
+   `jq -e` が失敗（admin 権限のない認証で bypass_actors が取れていない）なら中止する。PUT で bypass_actors を消さないため。
+   6.1 の表と GET の内容が食い違うときも中止する。
+
+2. 本文を作る。context は jq に直書きせず `checks.json` から渡す。`strict` は作業用の準備で代入した値を使う。
+
+   ```bash
+   jq --argjson strict "$strict" --slurpfile checks "$work/checks.json" '
+     {name, target, enforcement, conditions, bypass_actors,
+      rules: [ .rules[] | del(.id) ]}
+     | .rules |= map(if .parameters == null then del(.parameters) else . end)
+     | .rules |= map(
+         if .type == "required_status_checks" then
+           .parameters.strict_required_status_checks_policy = $strict
+           | .parameters.required_status_checks = $checks[0]
+         else . end)
+   ' "$work/before.json" > "$work/after-body.json"
+   ```
+
+3. 差分を確かめる。変わるのが `required_status_checks` の配列（と strict）だけであること。
+
+   ```bash
+   jq 'del(.rules[]|select(.type=="required_status_checks"))' "$work/after-body.json" | jq -S . > "$work/a.json"
+   jq '{name, target, enforcement, conditions, bypass_actors, rules: [.rules[]|del(.id)]}
+       | .rules |= map(if .parameters == null then del(.parameters) else . end)
+       | del(.rules[]|select(.type=="required_status_checks"))' "$work/before.json" | jq -S . > "$work/b.json"
+   diff "$work/b.json" "$work/a.json" && echo "他の rule・条件に差なし"
+   jq -S '.rules[]|select(.type=="required_status_checks")' "$work/after-body.json"
+   ```
+
+4. 1 回の PUT で差し替える（追加と削除を分けない）。
+
+   ```bash
+   gh api -X PUT "repos/$repo/rulesets/$rid" --input "$work/after-body.json"
+   ```
+
+5. 反映を確かめる。どちらの出力も意図どおりで、同じであること。
+
+   ```bash
+   gh api "repos/$repo/rulesets/$rid" --jq '.rules[]|select(.type=="required_status_checks")|.parameters'
+   gh api "repos/$repo/rules/branches/$branch" --jq '.[]|select(.type=="required_status_checks")|.parameters'
+   ```
+
+6. 確認の PR。6.3 の skip する PR・しない PR を 1 件ずつマージできることを確かめる。
+   autoMerge を回した場合は G0 の結果（通過したか、止まったときの reason と detail）を記録する。
+
+**分岐 b（rule が無い）**: 手順 1・3〜6 は a と同じ。手順 2 の jq は、末尾へ rule を足す形にする。
+
+```bash
+jq --argjson strict "$strict" --slurpfile checks "$work/checks.json" '
+  {name, target, enforcement, conditions, bypass_actors, rules: [ .rules[] | del(.id) ]}
+  | .rules |= map(if .parameters == null then del(.parameters) else . end)
+  | .rules += [{type:"required_status_checks",
+                parameters:{strict_required_status_checks_policy:$strict,
+                            required_status_checks:$checks[0]}}]
+' "$work/before.json" > "$work/after-body.json"
+```
+
+手順 3 の `diff` は、`required_status_checks` の rule を両側で除くので、足した rule 以外に差がないことの確認になる。
+戻しは下の手順で、保存した本文を PUT する。
+
+**分岐 c（ruleset が無い）**: 必須チェックの rule だけを持つ ruleset を新しく作る。作った id を控える。
+
+```bash
+jq -n --argjson strict "$strict" --slurpfile checks "$work/checks.json" '
+  {name:"main-protection", target:"branch", enforcement:"active",
+   conditions:{ref_name:{include:["~DEFAULT_BRANCH"],exclude:[]}},
+   rules:[{type:"required_status_checks",
+           parameters:{strict_required_status_checks_policy:$strict,
+                       required_status_checks:$checks[0]}}]}
+' > "$work/create-body.json"
+gh api -X POST "repos/$repo/rulesets" --input "$work/create-body.json"
+```
+
+戻しは `gh api -X DELETE "repos/$repo/rulesets/<作った id>"`。
+
+**strict**: `required-checks-migration.md` 6 節の判断材料を見て、repo ごとに人が決め、理由を確認票に書く。
+
+**戻しの手順（分岐 a・b）**: 戻す条件の例は、`ci-complete` が報告されず全 PR が止まった／G0 で想定外に止まり続ける／
+誤った配列で保存した。戻しても `ci.yml` は動き続ける。
+
+```bash
+shasum -a 256 "$work/before.json"   # 控えた値と一致しなければ戻しに使わない
+jq '{name, target, enforcement, conditions, bypass_actors, rules: [.rules[]|del(.id)]}
+    | .rules |= map(if .parameters == null then del(.parameters) else . end)' \
+  "$work/before.json" > "$work/restore-body.json"
+gh api -X PUT "repos/$repo/rulesets/$rid" --input "$work/restore-body.json"
+```
+
+その後、手順 5 のコマンドで元どおりになったことを確かめる。
+
+**後片付けの PR（置き換えの後）**: 6.2 の手順 7 で残した `pull_request` トリガーを外し、concurrency を整理する。
+外した後の PR でも `ci-complete` が報告されることを 6.3 のコマンドで確かめる。
+
+## 7. 確認票
+
+- 記入先: 対象 repo の作業 Issue（またはその repo の展開の Issue）へのコメント。
+  **private repo の確認票は本 repo（public）に書かない**。トークン・画面の写しは書かない
+- 本 repo（`actions`）の確認票は `required-checks-migration.md` 7 節を使う（二重管理しない）
+
+| 項目 | 記入 |
+|---|---|
+| repo 名 | |
+| 分類（3 節）と分岐（6.1 の a〜d） | |
+| 導入した PR の番号（ci.yml） | |
+| 確認に使った PR の番号（部品が走る PR／全部 skip の PR／わざと失敗させる PR） | |
+| 置き換えた日時（JST） | |
+| 変更前の ruleset の id と sha256（分岐 c は「新規作成」と作った id） | |
+| 置き換え前の必須チェック（context と integration_id） | |
+| 置き換え後の必須チェック（GET の結果の context と integration_id） | |
+| strict の値と理由 | |
+| aggregateChecks に宣言した path・sha と確かめた日（implement-issue-tree を回さない repo は「対象外」） | |
+| implement-issue-tree の autoMerge で G0 を通ったか（通過／不通過と reason・detail／未実施） | |
+| 後片付けの PR の番号 | |
+| 戻しをしたか（日時と理由） | |
+| 備考（private で ruleset が効かない疑い・self-hosted の jq 確認など） | |
