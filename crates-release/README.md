@@ -3,11 +3,10 @@
 crates.io への公開を共通化する reusable workflow。設計の正本は
 [`docs/crates-release.md`](../docs/crates-release.md)。
 
-> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package` ジョブの先頭まで
-> （tools の取得・入力の検証・承認 SHA の照合・checkout・設定の検査・rustup・対象の解決）だけを
-> 実行する。package の後半・build・verify・publish・outputs は後続の issue で追加するため、
-> **現時点では実際の公開は行われない**。`build-*`・`publish-*`・`rate-limit-*` などの入力は
-> 受け取って検証するだけで、まだ使われない。
+> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`
+> ジョブまでを実行する（verify は版の一致・公開状況・同梱ファイル・`cargo publish --dry-run`）。
+> publish・outputs は後続の issue で追加するため、**現時点では実際の公開は行われない**。
+> `publish-*`・`rate-limit-*` などの入力は受け取って検証するだけで、まだ使われない。
 
 ## 前提条件
 
