@@ -246,7 +246,7 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 
 | 順 | ステップ | 上限 | 内容 |
 |---|---|---|---|
-| 1〜2 | 先頭 | - | §4.1 の 1・2。あわせて開始時刻を `${RUNNER_TEMP}/crates-release/started` に書く |
+| 1〜2 | 先頭 | - | §4.1 の 1・2。あわせて開始時刻を `${RUNNER_TEMP}/crates-release-started` に書く |
 | 3 | checkout | 3 分 | §4.1 の 3 |
 | 4 | 設定の検査 | - | §4.1 の 4 |
 | 5 | Rust の準備 | 5 分 | §4.1 の 5 |
