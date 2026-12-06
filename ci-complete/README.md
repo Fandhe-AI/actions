@@ -21,33 +21,26 @@
 
 ## セットアップ
 
-```yaml
-jobs:
-  changes:
-    # 変更パスの判定ジョブ（outputs に skip 対象の部品を出す）
-    runs-on: ubuntu-latest
-    # ...
+`on.pull_request.paths` で絞った workflow は、対象外の PR で check が報告されず必須チェックにできません。
+全 PR で起動する `ci.yml` に部品ごとのジョブと集約ジョブ `ci-complete` を置き、必須にするのは `ci-complete` だけにします。
 
-  a:
-    needs: [changes]
-    if: needs.changes.outputs.a == 'true'
-    # ...
+1. [`templates/ci.yml`](templates/ci.yml) を `.github/workflows/ci.yml` にコピーします
+2. 部品ごとに `changed-paths` の `skip-globs` を決めます。「その部品に影響しえないパス」を除外型で書き、
+   テストやビルドが読んでいないことを repo ごとに検索して確かめます
+3. 部品ジョブの中身（`test` / `docs` のプレースホルダ）を repo のコマンドに置き換えます
+4. 部品を足すときは 4 か所を触ります: `changes` の step、`changes` の outputs、`skipped` の一覧、`ci-complete` の `needs`
 
-  ci-complete:
-    if: always()
-    needs: [changes, a]
-    permissions: {}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: Fandhe-AI/actions/ci-complete@latest
-        with:
-          needs-json: ${{ toJSON(needs) }}
-          # 意図して skip したジョブだけを合格にする（例は a が対象外のとき）
-          allow-skipped: ${{ needs.changes.outputs.a != 'true' && 'a' || '' }}
-```
+構成は `changes`（変更パスの判定）→ 部品ジョブ（job レベルの `if: needs.changes.outputs.<id> != 'false'`。push では全部実行）
+→ `ci-complete`（`if: always()`、`allow-skipped` に判定ジョブが対象外としたジョブ ID を渡す）です。
 
-変更パスで部品を振り分ける詳細な雛形は別途追加します。
+### 必須チェックの置き換えの順序
+
+1. `ci.yml` を導入する PR をマージします。この時点では ruleset を変えません
+2. 実際の PR で `ci-complete` が報告され、合格になることを確かめます。対象外のパスだけを変える PR と、
+   対象のパスを変える PR の両方で確かめます
+3. ruleset の必須チェックを `ci-complete` に置き換えます（人の作業）。旧チェックを外すのは 3 の後です
+
+順序を逆にすると、まだ報告されない必須チェックを待って全 PR が止まります。
 
 ## Inputs
 
@@ -86,3 +79,12 @@ bash ci-complete/tests/test.sh "$(command -v bash)" ci-complete/ci-complete.sh
 - ログに出すのはジョブ ID と result の語彙（success / failure / cancelled / skipped / unknown）だけです。
   入力値や `needs` の outputs は出しません
 - 集約ジョブには `permissions: {}` を推奨します（API もトークンも使いません）
+- **matrix ジョブを job レベルの `if` で skip すると matrix は展開されません。** `test (ubuntu-latest)` のような個別の
+  check は報告されませんが、必須にするのは `ci-complete` だけなので問題ありません。個別の matrix の check は必須にしないでください
+- **reusable workflow にしません。** 呼び出すと check 名が `<呼び出し側の job id> / ci-complete` になります。
+  同じ repo に `ci-complete` という名前の job を 2 つ作らないでください（同名の context が 2 つ報告されます）
+- skip で合格になる check なので、`pull_request` の `branches` は必須にするブランチ 1 本に絞り、strict か merge queue を使います
+  （[changed-paths の「PR の向き先」「base の更新」](../changed-paths/README.md#注意事項)）
+- `skip-globs` は除外型で書きます（対象を列挙する形は書けません）。どの部品にも書いていないパスは全部品が走ります。
+  `<…>` のようなプレースホルダは `invalid-glob` になり、常に全体実行になります
+- 部品の数だけ `changed-paths` を呼ぶので、追跡ファイルを全部読む処理が部品数ぶん（各数秒）かかります
