@@ -4,7 +4,7 @@
 9 件から 4 件へ置き換える手順と、戻す手順、記入用の確認票をまとめる。
 
 - ruleset を変更するのは組織のオーナー（人）。自動化やエージェントは、この文書の書き込み系コマンド（PUT）を実行しない
-- 置き換えの実施と結果の記録は #445。他 repo への一般化は #449（`ci-complete-rollout.md` へ足す）
+- 置き換えの実施と結果の記録は #445。他 repo への一般化は `ci-complete-rollout.md` 6 節
 - 関連: `ci-complete/README.md`「必須チェックの置き換えの順序」、`docs/manifest-validation.md`「必須化の設定」、
   `ai-review/README.md`（`ai-review-multi.yml` の節）
 
