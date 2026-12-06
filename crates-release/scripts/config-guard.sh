@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# checkout 後のパス検査と Cargo / rustup の設定の検査（docs/crates-release.md §4.2）。
+# checkout 後のパス検査と、workspace-dir から checkout のルートまでの Cargo / rustup の設定の検査（docs/crates-release.md §4.2）。
+# cargo・rustup は実行ディレクトリ（workspace-dir）とその祖先から設定を探すので、cargo・rustup を呼ぶ前にこの範囲を確定させる。
 # 作業ディレクトリは checkout のルート。cargo・rustup は呼ばない。パス名はログへ出さない。
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -69,11 +70,6 @@ check_pin() { # <label> <pin> <count> <actual>
 check_pin ".cargo/config.toml" "${cargo_pin}" "${cargo_count}" "${cargo_hash}"
 check_pin "rust-toolchain.toml" "${toolchain_pin}" "${tc_count}" "${tc_hash}"
 
-# workspace-dir より下の設定（workspace-dir 自身の直下は上の検査の対象）。target と .git は直下だけ除く
-found="$(find "${ws}" \( -path "${ws}/target" -o -path "${ws}/.git" \) -prune -o \
-  \( -name rust-toolchain -o -name rust-toolchain.toml -o -name .cargo \) \
-  ! -path "${ws}/rust-toolchain" ! -path "${ws}/rust-toolchain.toml" ! -path "${ws}/.cargo" \
-  -print)"
-[ -z "${found}" ] || fail "rust-toolchain / .cargo found under workspace-dir (member-level config is not allowed)"
-
+# workspace-dir より下（メンバーとその配下・メンバーと workspace-dir の間）の検査は、メンバーの一覧が要るため
+# resolve.sh が cargo metadata の直後に行う。ここまでの検査で cargo / rustup が読む範囲は確定している
 echo "config: ok"

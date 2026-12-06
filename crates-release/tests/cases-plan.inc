@@ -70,6 +70,62 @@ rs_case "cargo の版を解釈できない" "cannot parse the cargo version" m_b
   expect_out "resolve: 一覧の出力" "- core ${V}"
 )
 
+# メンバー側の設定の検査（docs §4.2。workspace-dir 自身の直下は config-guard.sh の担当）
+MEMBER_CFG="member-level config is not allowed"
+m_cfg_unrelated() { m_basic; mkdir -p "${CWD}/.agents/skills/x/samples/p/.cargo" && : > "${CWD}/.agents/skills/x/samples/p/.cargo/config.toml" \
+  && : > "${CWD}/.agents/skills/x/samples/p/Cargo.toml" && mkdir -p "${CWD}/docs/.cargo" && : > "${CWD}/docs/rust-toolchain.toml"; }
+m_cfg_excluded_sibling() { m_basic; mkdir -p "${CWD}/servo-host/.cargo" && : > "${CWD}/servo-host/Cargo.toml" && : > "${CWD}/servo-host/.cargo/config.toml"; }
+m_cfg_ws_level() { m_basic; mkdir -p "${CWD}/.cargo" && : > "${CWD}/.cargo/config.toml" && : > "${CWD}/rust-toolchain.toml"; }
+m_cfg_member_tc() { m_basic; : > "${CWD}/core/rust-toolchain.toml"; }
+m_cfg_member_cargo() { m_basic; mkdir -p "${CWD}/apps/.cargo"; }
+m_cfg_member_legacy() { m_basic; : > "${CWD}/core/rust-toolchain"; }
+m_cfg_member_deep() { m_basic; mkdir -p "${CWD}/core/src/deep/.cargo"; }
+m_cfg_member_target() { m_basic; mkdir -p "${CWD}/core/target" && : > "${CWD}/core/target/rust-toolchain"; }
+m_cfg_member_link() { m_basic; mkdir -p "${CWD}/elsewhere" && ln -s ../elsewhere "${CWD}/core/.cargo"; }
+m_cfg_private_member() { m_basic; mkdir -p "${CWD}/priv/.cargo"; }
+m_cfg_nested_pkg() { m_basic; mkdir -p "${CWD}/core/examples/demo/.cargo" && : > "${CWD}/core/examples/demo/Cargo.toml"; }
+m_cfg_between() { meta "core|${V}|null||crates/core" "apps|${V}|null|core|crates/apps"; mkdir -p "${CWD}/crates/.cargo"; }
+m_cfg_between_tc() { meta "core|${V}|null||crates/core"; : > "${CWD}/crates/rust-toolchain.toml"; }
+m_cfg_between_ok() { meta "core|${V}|null||crates/core" "apps|${V}|null|core|crates/apps"; mkdir -p "${CWD}/.cargo" "${CWD}/other/.cargo"; }
+m_cfg_root_pkg() { meta "root|${V}|null||."; mkdir -p "${CWD}/.cargo" "${CWD}/target" "${CWD}/.git/.cargo" "${CWD}/tools/sample/.cargo" \
+  && : > "${CWD}/.cargo/config.toml" && : > "${CWD}/rust-toolchain.toml" && : > "${CWD}/target/rust-toolchain" && : > "${CWD}/tools/sample/Cargo.toml"; }
+m_cfg_root_pkg_bad() { m_cfg_root_pkg; mkdir -p "${CWD}/docs/.cargo"; }
+m_cfg_outside() { meta "core|${V}|null||../outside"; }
+m_cfg_member_symlink() { m_basic; mkdir -p "${c}/real-apps" && rm -rf "${CWD}/apps" && ln -s ../real-apps "${CWD}/apps"; }
+m_cfg_bad_manifest() { printf '{"workspace_members":["id:core"],"packages":[{"id":"id:core","name":"core","version":"%s","publish":null,"dependencies":[]}]}\n' "${V}" > "${STUB_META}"; }
+m_cfg_version_mismatch() { m_basic; mkdir -p "${CWD}/core/.cargo"; }
+
+rs_case "無関係なディレクトリの .cargo・rust-toolchain.toml は通る" ok m_cfg_unrelated CR_WORKSPACE=true
+rs_case "メンバーでない兄弟の workspace の .cargo は通る" ok m_cfg_excluded_sibling CR_WORKSPACE=true
+rs_case "workspace-dir 直下の設定は config-guard.sh の担当" ok m_cfg_ws_level CR_WORKSPACE=true
+rs_case "メンバー直下の rust-toolchain.toml" "${MEMBER_CFG}" m_cfg_member_tc CR_WORKSPACE=true
+rs_case "メンバー直下の .cargo" "${MEMBER_CFG}" m_cfg_member_cargo CR_WORKSPACE=true
+rs_case "メンバー直下の旧 rust-toolchain" "${MEMBER_CFG}" m_cfg_member_legacy CR_WORKSPACE=true
+rs_case "メンバーの深い配下の .cargo" "${MEMBER_CFG}" m_cfg_member_deep CR_WORKSPACE=true
+rs_case "メンバーの target は除外しない" "${MEMBER_CFG}" m_cfg_member_target CR_WORKSPACE=true
+rs_case "メンバーの .cargo が symlink" "${MEMBER_CFG}" m_cfg_member_link CR_WORKSPACE=true
+rs_case "公開しないメンバーも検査する" "${MEMBER_CFG}" m_cfg_private_member CR_CRATES=core
+rs_case "メンバー内の入れ子のパッケージは除く" ok m_cfg_nested_pkg CR_WORKSPACE=true
+rs_case "メンバーと workspace-dir の間の .cargo" "found between a workspace member and workspace-dir" m_cfg_between CR_WORKSPACE=true
+rs_case "メンバーと workspace-dir の間の rust-toolchain.toml" "found between a workspace member and workspace-dir" m_cfg_between_tc CR_WORKSPACE=true
+rs_case "メンバーの祖先でないディレクトリは通る" ok m_cfg_between_ok CR_WORKSPACE=true
+rs_case "ルートのパッケージ（直下・target・.git・入れ子のパッケージを除く）" ok m_cfg_root_pkg CR_WORKSPACE=true
+rs_case "ルートのパッケージの配下の .cargo" "${MEMBER_CFG}" m_cfg_root_pkg_bad CR_WORKSPACE=true
+rs_case "workspace-dir の外のメンバー" "a workspace member is outside workspace-dir" m_cfg_outside CR_WORKSPACE=true
+rs_case "外を指す symlink のメンバー" "a workspace member is outside workspace-dir" m_cfg_member_symlink CR_WORKSPACE=true
+rs_case "manifest_path が無い" "cargo metadata has an unexpected manifest_path" m_cfg_bad_manifest CR_WORKSPACE=true
+rs_case "設定の検査は版の照合より先" "${MEMBER_CFG}" m_cfg_version_mismatch CR_WORKSPACE=true CR_VERSION=1.0.1
+(
+  new_case
+  export CR_WORKSPACE=true CR_CRATES="" CR_VERSION="${V}"
+  m_basic
+  mkdir -p "${CWD}/core/secret-dir-name/.cargo"
+  run_sut resolve.sh
+  expect_fail "resolve: メンバー側の設定で失敗" "${MEMBER_CFG}"
+  expect_no_out "resolve: 見つけたパスをログに出さない" "secret-dir-name"
+  expect_absent "resolve: 失敗時は plan.json を書かない" "${work}/plan.json"
+)
+
 # ---- package-digest.sh ----
 pd_setup() { # <version> <name>...
   new_case

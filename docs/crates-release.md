@@ -175,7 +175,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
 5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。有効な channel が `stable` のときは `rustup toolchain install stable --profile minimal` で最新へ揃え（イメージ同梱の stable は版が runner ごとに違い、package のダイジェストが食い違うため）、`cargo --version` をログに出す。
-6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` から対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
+6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` の直後にメンバー側の設定を検査し（§4.2）、対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
 公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。
 
@@ -185,8 +185,18 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 
 - `workspace-dir` から checkout のルートまでの各ディレクトリについて、`.cargo` がシンボリックリンクでないこと、レガシーの `.cargo/config`・`rust-toolchain` が無いことを確かめる（cargo と rustup は実行ディレクトリから親へ設定を探すため）。
 - `.cargo/config.toml` と `rust-toolchain.toml` は、上のディレクトリのどこかにあれば通常ファイルであること（シンボリックリンクは失敗）。入力が `absent` なら、どこにも無いこと。64 桁の値なら、ちょうど 1 か所にあり、その sha256 が一致すること。`""` なら内容は照合しない。
-- `workspace-dir` より下のディレクトリ（`workspace-dir` 自身と、`target/`・`.git/` を除く）に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する（抽出元の `crates/` 配下の検査の一般化）。`workspace-dir` 自身とその親から checkout のルートまでにあるものは、上の 2 項目の検査と sha256 の照合の対象で、この検査では拒否しない（`workspace-dir: .` のときのルートの `.cargo/config.toml` と `rust-toolchain.toml` は pin できる）。
 - cargo も rustup も呼ばない。
+
+`workspace-dir` より下の検査（抽出元の `crates/` 配下の検査の一般化）は、メンバーの一覧が要るため `resolve.sh`（§4.1 の 6）が `cargo metadata` の直後、対象の解決より前に行う。
+
+- 全メンバー（`workspace_members`。公開対象に限らない）について、メンバーのディレクトリ（`manifest_path` のディレクトリを物理パスにしたもの）とその配下に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する。除くのは `workspace-dir` 直下の `target/`・`.git/` と、メンバーの配下で `Cargo.toml` を持つ入れ子のディレクトリ（別のパッケージで、メンバーの .crate に入らない。それ自身がメンバーなら別に検査する）。
+- メンバーと `workspace-dir` の間のディレクトリ（両端を除く）は、直下に `rust-toolchain`・`rust-toolchain.toml`・`.cargo` があれば失敗する（配下は見ない）。
+- メンバーのディレクトリが `workspace-dir` の外（symlink で外を指す場合を含む）なら失敗する。
+- `workspace-dir` 自身の直下は上の検査と sha256 の照合の対象で、この検査では拒否しない（`workspace-dir: .` のときのルートの `.cargo/config.toml` と `rust-toolchain.toml` は pin できる。ルートがパッケージでも同じ）。
+- メンバーでも祖先でもないディレクトリ（`npx skills add` が置くスキルのサンプル、`exclude` した別の workspace など）は見ない。cargo と rustup は実行ディレクトリとその祖先からしか設定を探さず（Cargo のドキュメントは、workspace のルートから実行したときメンバーの設定ファイルを読まないと明記している）、本 workflow が起動する cargo と rustup はすべて `workspace-dir` で動くため（呼び出し側のスクリプトは別。§4.3 のとおり公開するコードと同じ信頼の範囲）、そこにある設定はビルドにも公開物にも効かない。
+- `cargo metadata` を設定の検査より先に動かしても、そのとき読まれうる設定（`workspace-dir` とその祖先）は上の前段で検査済みなので、未検査の設定で cargo が動くことはない。
+
+.crate の中身（展開した木）に対する `.cargo`・`rust-toolchain` の検査は置かない。.crate に入るのはメンバーのディレクトリの配下（入れ子のパッケージを除く）と、`readme`・`license-file` で指した 1 ファイルずつで、前者は上の検査の範囲に収まる。どちらにしても、展開した木は build の `cargo build --manifest-path` で読まれるが、作業ディレクトリは `workspace-dir` なので展開先の設定は読まれない。
 
 照合しない場合、`.cargo/config.toml` の `build.rustc-wrapper` などや `rust-toolchain.toml` の `path` で、呼び出し側の設定が package・publish ジョブでもコードを動かせる。呼び出し側の設定は公開するコードと同じく呼び出し側の承認 SHA の一部なので信頼の範囲は変わらないが、pin しておくと変更が release.yml の差分として見える。雛形では pin を推奨する。
 
@@ -268,9 +278,9 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 |---|---|---|---|---|
 | `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 だけを未公開とし、他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
-| `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
+| `config-guard.sh` | - | 全部 | `workspace-dir` から checkout のルートまでの Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
-| `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
+| `resolve.sh` | - | 全部 | メンバー側の設定の検査（§4.2）・対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
 | `package-digest.sh` | `emit` / `extract` / `check`（`check` は `extract` と同じ照合だけで展開しない） | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
 | `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
 | `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
