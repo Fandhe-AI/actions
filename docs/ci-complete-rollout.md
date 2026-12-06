@@ -274,8 +274,10 @@ def analyze(text):
             rust = True
         if "runs-on" in j:
             kinds |= classify_runner(j["runs-on"])
-        elif isinstance(j.get("with"), dict) and "runner-label" in j["with"]:
-            kinds |= classify_runner(j["with"]["runner-label"])
+        if isinstance(j.get("with"), dict):
+            for k in ("runner-label", "runner", "post-feedback-runner"):
+                if k in j["with"]:
+                    kinds |= classify_runner(j["with"][k])
     return bool(pr), paths, ai, rust, old, kinds
 
 
@@ -322,7 +324,9 @@ def collect(r):
     row["wf"] = wf
     st, out = gh(["api", f"repos/{ORG}/{name}/rules/branches/{default}"])
     rc = FAIL
-    if st == 200:
+    if st == 404:
+        rc = []  # ruleset なし = 必須チェックなし
+    elif st == 200:
         try:
             rc = sorted({c["context"] for x in json.loads(out)
                          if x.get("type") == "required_status_checks"
@@ -349,7 +353,7 @@ def level(r):
         return FAIL
     if w["prs"] == 0:
         return "A"
-    if w["ai"] or len(rc) >= 5 or w["runner"] in ("混在", "self-hosted") or r["classic"] == "あり":
+    if w["ai"] or w["old"] or len(rc) >= 5 or w["runner"] in ("混在", "self-hosted") or r["classic"] == "あり":
         return "E"
     if w["paths"] or w["rust"]:
         return "D"
@@ -408,8 +412,9 @@ for r in pub:
 print()
 print("## public の必須チェック context")
 for r in pub:
-    if isinstance(r["required"], list) and r["required"]:
-        print(f'- `{r["repo"]}`（{len(r["required"])} 件）: ' + "、".join(f"`{x}`" for x in r["required"]))
+    req = r.get("required", [])
+    if isinstance(req, list) and req:
+        print(f'- `{r["repo"]}`（{len(req)} 件）: ' + "、".join(f"`{x}`" for x in req))
 print()
 print("## private")
 cnt = Counter(r["class"] for r in pri)
