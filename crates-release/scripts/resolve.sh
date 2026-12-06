@@ -88,7 +88,7 @@ if [ "${total}" -ge 2 ]; then
   cv="$(cargo --version)"
   re='^cargo ([0-9]+)\.([0-9]+)\.'
   [[ "${cv}" =~ ${re} ]] || fail "cannot parse the cargo version"
-  { [ "${BASH_REMATCH[1]}" -gt 1 ] || [ "${BASH_REMATCH[2]}" -ge 91 ]; } \
+  { [ "${BASH_REMATCH[1]}" -gt 1 ] || { [ "${BASH_REMATCH[1]}" -eq 1 ] && [ "${BASH_REMATCH[2]}" -ge 91 ]; }; } \
     || fail "cargo 1.91 or later is required to publish 2 or more packages"
 fi
 
