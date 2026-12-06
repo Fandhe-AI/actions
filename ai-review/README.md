@@ -19,7 +19,7 @@ provider は 2 方式に分かれる。
 | `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/gemini`）または API_KEY（`GEMINI_API_KEY`） |
 | `antigravity` | agentic | Antigravity CLI（`agy`）1.5.25（版付きの tarball を workflow に固定した sha512 で照合） | `agy -p --settings`（この実行だけの拒否の規則: `write_file(*)`・`command(*)`・`read_url(*)`・`execute_url(*)`・`mcp(*)`・資格情報の置き場所の `read_file`。Web 検索 `search_web` は許可） | `--json-schema`（`status` が `SUCCESS` で `structured_output` があるときだけ成功） | `antigravity`（用途ラベル） | `gemini-4-neon-low`（effort は slug の末尾） | `fixed-home-dir: true` の `/opt/antigravity` だけ（`HOME` として使い、読み取り専用で mount。変数・API_KEY は使わない） |
 | `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
-| `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意 |
+| `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest`（multi の local-llm は `llm`） | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意。`fixed-home-dir: true` では設定ファイル方式（`/opt/llm/llm.json` から接続先とキーを読む。variable・secret は使わない） |
 
 `gemini` は `reasoning-effort` 非対応。`antigravity` も `reasoning-effort` を受け付けず、effort は
 `model` の slug の末尾で選ぶ（例 `gemini-4-neon-high`。`agy models` の slug）。`antigravity` は
@@ -27,7 +27,8 @@ provider は 2 方式に分かれる。
 「antigravity provider」。API provider（`grok` / `openai-compatible`）は
 `max-diff-bytes` 超過時に API を呼ばず fail-closed で未完了扱いにする（部分レビューを完了扱いに
 しない）。`openai-compatible` で `auth: api-key` を明示した場合は secret `API_KEY` を必須とする
-（未設定なら skip。無認証送信へ黙って倒さない）。
+（未設定なら skip。無認証送信へ黙って倒さない）。`openai-compatible` に `fixed-home-dir: true` を付けると
+設定ファイル方式になる（後述「openai-compatible の設定ファイル方式」）。
 
 ## 仕組み
 
@@ -154,7 +155,7 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - 資格情報未設定の間は review ジョブを skip する（有効化スイッチ。`fixed-home-dir` を指定しない直接の
   呼び出しでは、設定が唯一の有効化操作）。`fixed-home-dir: true`（`ai-review-multi.yml` からの呼び出し用）
   では、変数が無くても provider ごとに workflow へ固定した決まったパスを使い、skip しない（後述「ランナー内の
-  決まったパス（`fixed-home-dir`）」）
+  決まったパス（`fixed-home-dir`）」。openai-compatible は「openai-compatible の設定ファイル方式」）
 - passwordless sudo を持つ runner では agentic レビューを拒否する（`Verify sudo is not
   available`。API provider はツールを持たないため対象外）
 - prompt / schema / `AGENTS.md` 等の制御ファイルは PR の base コミット（信頼済み参照）から
@@ -225,7 +226,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    ```
 
    **資格情報・送信先は Actions variable / secret からのみ解決する**（例外は `fixed-home-dir: true`
-   の決まったパスで、パスは workflow に固定。後述）。`home-dir` は
+   の決まったパスで、パスは workflow に固定。openai-compatible ではランナー内の設定ファイルから接続先と
+   キーを読む。後述）。`home-dir` は
    `*_HOME_DIR` 変数から読み（パスを input では受け取らない）、grok の送信先は
    `https://api.x.ai/v1` 固定、openai-compatible の `api-base-url` は許可リスト
    `AI_REVIEW_API_BASE_URLS` との完全一致を必須とする（PR が書き換えられる wrapper の input
@@ -280,7 +282,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 | `gemini` | `/opt/gemini` | 変数 `GEMINI_HOME_DIR` があれば変数、無ければ決まったパス |
 | `antigravity` | `/opt/antigravity` | 変数は無く、常に決まったパス（`fixed-home-dir` が無ければ skip） |
 | `claude` | なし | 変数 `CLAUDE_HOME_DIR` があれば変数、無ければ `preflight` が失敗する |
-| `grok` / `openai-compatible` | なし | `preflight` が失敗する（未対応） |
+| `openai-compatible` | `/opt/llm` | 設定ファイル方式（`llm.json` から接続先とキーを読む。変数・secret は使わない）。次節 |
+| `grok` | なし | `preflight` が失敗する（未対応） |
 
 - パスは provider ごとに workflow 本体へ固定で書き、input からは指定できない（input で選べるのは
   決まったパスを使うかどうかだけ）。PR が書き換えられる wrapper の input で CLI の設定ディレクトリを
@@ -295,6 +298,47 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - 変わる点: `fixed-home-dir: true` を書いた wrapper では、変数を設定しなくてもレビューが有効になる。
   wrapper を書き換えられる主体は元々 run ステップを足せるため、境界の後退にはならない。fork PR は
   従来どおり対象外（`preflight` の `if`）
+
+## openai-compatible の設定ファイル方式
+
+`provider: openai-compatible` に `fixed-home-dir: true` を付けると、接続先とキーを GitHub 側（input
+`api-base-url`・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY`）ではなく、ランナーのコンテナ内の
+決まったパスの設定ファイルから読む（`ai-review-multi.yml` の local-llm 用。パスは workflow に固定）。
+接続先を決められるのは設定ファイルを置けるランナーの管理者だけなので、GitHub 側の許可リストとの照合はしない。
+
+設定ファイル `/opt/llm/llm.json`（ホスト側のディレクトリを `/opt/llm` へ**読み取り専用**で mount する）:
+
+```json
+{"base_url": "http://<gateway>:<port>/v1", "api_key": "<キー>"}
+```
+
+`review` ジョブが要求の前に次を確かめ、満たさなければ skip せず失敗する（エラーには値を出さない）。
+
+- `/opt/llm`: symlink でないディレクトリ、`$GITHUB_WORKSPACE`・`$RUNNER_TEMP` の外、`findmnt` で `ro` の mount、
+  ジョブから書けない
+- `llm.json`: symlink でない通常ファイル、読める、書けない、group / other の権限なし（例 `400`）
+- 形式（`jq` で読む）: `base_url` と `api_key` の文字列を持つ JSON オブジェクト。`base_url` は
+  `http(s)://host[:port][/path]`（userinfo・クエリ・フラグメント不可。`api-base-url` と同じ検査）、`api_key` は
+  英数字と `. _ ~ + / = -` の 8〜512 文字（`%` は `::add-mask::` の登録で復号されてマスクが実値とずれるため不可）
+
+読み込みと要求:
+
+- キーと接続先は検査の直後に `::add-mask::` で隠し、`api-review.mjs` の起動にだけ渡す（step の env・output・
+  ファイルに置かない）。出力の資格情報の照合（`Scan output for credentials`）もこのキーで行う
+- 要求は 1 回だけ（一時エラーでも再実行しない）。1 回の上限は `min(timeout-minutes × 60 − 180, 840)` 秒
+- `AI_REVIEW_REDACT_ERRORS=1` で動かし、失敗のメッセージに接続先・例外の本文・応答本文を出さない（送信の
+  失敗は例外の名前とコード、非 2xx はステータスコードだけ。public の repo のログに残るため）
+
+`preflight` は次の組み合わせを skip せず失敗にする（どれが効いているかを取り違えないよう、混在させない）。
+`model` は必須。
+
+- `api-base-url` input・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` のいずれかがある
+- `auth` を `auto` 以外にした
+
+`fail-on-findings: false`・`inline-comments: false`（観察用の reviewer の動き）は、この方式でだけ使える
+（ほかの組み合わせで `false` にすると `preflight` が失敗する。Inputs 参照）。`fixed-home-dir` を付けない
+直接の呼び出しの挙動は変わらない。ランナーの用意は [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)
+「local LLM（設定ファイル方式。multi 用）」。
 
 ## antigravity provider
 
@@ -382,10 +426,16 @@ claude・grok・local LLM を使う場合や、variable / secret で provider �
 
 使い方・集約の判定・Inputs・入れ子の制約は次節「ai-review-multi.yml」。要点:
 
-- 呼ぶ provider（現在は codex と antigravity。2026-12-06 に gemini から置き換え）はすべて必須。`ai-review-gate` は全 provider がレビューを実行して
-  通ったときだけ成功し、skip を認めるのは fork の PR と `skip-branch-prefixes` の一致だけ（fail-closed）
-- 資格情報は各 provider のランナー（ラベルは provider 名）のコンテナ内の決まったパス
-  （codex: `/opt/codex` / antigravity: `/opt/antigravity`〔読み取り専用〕）から読む。ランナーの用意は
+- gate の対象の provider（現在は codex と antigravity。2026-12-06 に gemini から置き換え）はすべて必須。
+  `ai-review-gate` はそれらがレビューを実行して通ったときだけ成功し、skip を認めるのは fork の PR と
+  `skip-branch-prefixes` の一致だけ（fail-closed）
+- local-llm（`openai-compatible`。#368）は gate の外（観察中）。gate は local-llm を待たず、local-llm が
+  失敗しても gate の判定は変わらない。指摘はまとめのコメントだけに載せ、スレッドを作らず触らない
+  （`inline-comments: false`）。指摘でジョブを失敗させない（`fail-on-findings: false`。要求の失敗・
+  レビュー未完了では失敗する）
+- 資格情報は各 provider のランナーのコンテナ内の決まったパス（codex: `/opt/codex` / antigravity:
+  `/opt/antigravity`〔読み取り専用〕/ local-llm: `/opt/llm/llm.json`〔読み取り専用〕）から読む。ランナーの
+  ラベルは provider 名（local-llm は `llm`）。ランナーの用意は
   [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)「決まったパス（multi 用）」
 
 **provider を multi に足す順番**（取り違えると、multi を使う全 repo の PR が止まる）:
@@ -394,7 +444,8 @@ claude・grok・local LLM を使う場合や、variable / secret で provider �
    mount・sudo なし。ランナーグループのワークフロー制限を使う場合は、`review` ジョブを定義する
    `ai-review.yml` の行で許可されていること）。ランナーが揃ったことを人が確かめる
 2. `ai-review-multi.yml` に provider のジョブを足し、`ai-review-gate` の `needs`・env・`PROVIDERS` を揃える
-   （`ai-review/scripts/multi-gate.test.mjs` が揃っていることを検査する）
+   （`ai-review/scripts/multi-gate.test.mjs` が揃っていることを検査する）。gate の外で観察する provider
+   （local-llm）は gate に足さない
 3. マージする。`latest` が動いた時点で、multi を使う全 repo の次の PR からその provider のジョブが並ぶ
 
 ランナーが無いままマージすると、その provider の `review` は割り当て待ちのまま進まず（24 時間で失敗）、
@@ -422,7 +473,7 @@ required にする運用のどちらかを選ぶ。
 - quota・API 課金は reviewer の数だけ消費される
 - 構成例（provider ごとのジョブを並べる場合）: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で
   見落としの型を分散し、local LLM で従量課金を抑える）。`ai-review-multi.yml` が呼ぶ provider とは別
-  （multi は codex と antigravity）。gemini は OAuth ログインでは動かない（#382）
+  （multi は codex と antigravity、gate の外に local-llm）。gemini は OAuth ログインでは動かない（#382）
 
 ## ai-review-multi.yml（複数の provider を 1 回の呼び出しで）
 
@@ -450,6 +501,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
 |---|---|---|
 | `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
 | `antigravity` | `fixed-home-dir: true`（変数は持たず、常に `/opt/antigravity`。読み取り専用で mount する） | `antigravity`（用途ラベル） |
+| `local-llm`（`openai-compatible`。gate の外） | `fixed-home-dir: true` の設定ファイル方式（`/opt/llm/llm.json`。読み取り専用で mount する）。`model: deepseek-v4.1-flash`・`reasoning-effort: low`・`reviewer-name: Local LLM`・`fail-on-findings: false`・`inline-comments: false` | `llm` |
 
 - GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
   ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
@@ -457,14 +509,19 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   マージする。マージで `latest` が動いた時点で、本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。
   ランナーが 1 台も無いと `review` は割り当て待ちのまま進まず（GitHub の上限の 24 時間を超えると失敗・
   取り消し）、`ai-review-gate` もその間は結果が出ない
-- 各 provider のジョブ ID（`codex` / `antigravity`）が check 名の 2 段目になる（例
+- 各 provider のジョブ ID（`codex` / `antigravity` / `local-llm`）が check 名の 2 段目になる（例
   `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
+- local-llm は `ai-review-gate` の `needs`・`PROVIDERS` に入れていない（観察中）。必須に入れるときは gate の
+  3 か所に足し、`inline-comments: false`・`fail-on-findings: false` を外す。local-llm の check
+  （`ai-review / local-llm / …`）は要求の失敗・レビュー未完了のときは失敗（赤）になるので、利用側の必須
+  チェックにはしない
 
 ### 集約の判定（`ai-review-gate`）
 
-fail-closed。呼ぶ provider はすべて必須で、次のときだけ成功する。
+fail-closed。`needs` に並べた provider（codex・antigravity。gate の外の local-llm は含まない）はすべて
+必須で、次のときだけ成功する。
 
-- 全 provider のジョブ結果が `success` で、かつレビューを実行した（`reviewed == true`）
+- それらの provider のジョブ結果が `success` で、かつレビューを実行した（`reviewed == true`）
 - 例外 1: fork の PR（`ai-review.yml` は fork の PR で全ジョブを実行しない）。判定は gate 自身が
   `github.event.pull_request.head.repo.full_name` で行い、レビューが 1 つでも実行されていれば失敗にする
 - 例外 2: `skip-branch-prefixes` に一致した PR。全 provider の `skip-reason` が `branch-prefix` で、かつ
@@ -486,7 +543,7 @@ workflow が決め、利用側からは変えない。
 | `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
 | `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner |
-| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合） |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。local-llm は `fail-on-findings: false` のため、指摘では失敗しない（件数は数える） |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
@@ -546,9 +603,9 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-low`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex・claude は `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini・antigravity は非対応（antigravity は `model` の slug の末尾で選ぶ） |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。codex は 0.131.0 以上（`--ephemeral` のため）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
-| `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key`（antigravity は `api-key` 非対応） |
-| `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity`）を使う（`ai-review-multi.yml` からの呼び出し用。antigravity は変数を持たず、`true` でだけ有効）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider・`auth: api-key` との併用は失敗、パスがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」参照 |
-| `api-base-url` | - | （空） | openai-compatible の OpenAI 互換 base URL。Actions variable `AI_REVIEW_API_BASE_URLS`（カンマ区切りの許可リスト）のいずれかと完全一致が必要（不一致は失敗、許可リスト未設定・空は skip）。grok は `https://api.x.ai/v1` 固定で指定不可 |
+| `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key`（antigravity は `api-key` 非対応。openai-compatible の設定ファイル方式では `auto` のまま） |
+| `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity`）を使う（`ai-review-multi.yml` からの呼び出し用。antigravity は変数を持たず、`true` でだけ有効）。openai-compatible では設定ファイル方式（`/opt/llm/llm.json` から接続先とキーを読む。`api-base-url`・`AI_REVIEW_API_BASE_URLS`・`API_KEY`・`auth` の明示との併用は失敗、`model` 必須、要求は 1 回だけ）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider（claude〔変数なし〕・grok）・`auth: api-key` との併用は失敗、パス・設定ファイルがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」「openai-compatible の設定ファイル方式」参照 |
+| `api-base-url` | - | （空） | openai-compatible の OpenAI 互換 base URL。Actions variable `AI_REVIEW_API_BASE_URLS`（カンマ区切りの許可リスト）のいずれかと完全一致が必要（不一致は失敗、許可リスト未設定・空は skip）。grok は `https://api.x.ai/v1` 固定で指定不可。設定ファイル方式（`fixed-home-dir: true`）では指定不可 |
 | `api-response-format` | - | `json_schema` | `json_schema` / `json_object` / `none` |
 | `max-diff-bytes` | - | `300000` | API provider で prompt に埋め込む差分の上限バイト数。超過時は未完了扱い |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
@@ -556,6 +613,8 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス（英数字と `. _ / -` のみのリポジトリ相対パス。絶対パス・`..`・`.`・空セグメント・末尾 `/`・先頭 `-` は拒否） |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス（制約は `prompt-path` と同じ） |
 | `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合（除外不可） |
+| `fail-on-findings` | - | `true` | `false` のとき、ブロック対象（`block-priorities`）の指摘があっても `review` ジョブを失敗させない（警告を出し、件数は output `blocking-count` に出す。レビュー未完了は今までどおり失敗）。観察中の reviewer 向けで、openai-compatible の設定ファイル方式（`fixed-home-dir: true`）でだけ使える（ほかの組み合わせで `false` にすると `preflight` が失敗する） |
+| `inline-comments` | - | `true` | `false` のとき、指摘を該当行へのインラインコメントにせず、レビュー本文（まとめ）に箇条書きで入れる（priority・`path:line`・title・detail の先頭 500 文字）。スレッドを作らず触らない（人・自分・他の reviewer のどのスレッドも resolve・unresolve せず、モデルの `resolved_threads` も使わない）。openai-compatible の設定ファイル方式でだけ使える（ほかの組み合わせで `false` にすると `preflight` が失敗する）。同じ `reviewer-id` で `true` から `false` に変えると、旧インラインスレッドは誰にも resolve されずに残る |
 | `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り。例 `chore/skills-update-,chore/submodule-update-`）。`update-external.yml` の日次同期 PR のような自動生成 PR 用。`preflight` がリテラルの前方一致のみで判定し、一致時は `review` / `post_feedback` を実行しない（`skip-reason: branch-prefix`）。push できる主体はブランチ名で gate を回避できる（後述「受容済み残留リスク」）。接頭辞は自動生成 PR だけが使う十分に限定的な値にする（区切り文字 `-` まで含める） |
 | `collaborators-only` | - | `true` | イベント発生者（`github.actor`）が対象リポジトリに write 以上（admin / maintain / write）の権限を持つ場合、または `allowed-bot-actors` に一致する場合だけレビューする。満たさない場合・判定不能時は `preflight` を失敗させる（fail-closed）。`false` で無効化 |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `collaborators-only` 有効時に権限によらず許可する bot の login（カンマ区切り、完全一致）。各要素は `<name>[bot]` 形式必須で、満たさなければ fail-closed で拒否する（人間のアカウントは入れられない）。空にすると bot も権限判定に回す |
@@ -564,14 +623,14 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 
 | 名前 | 必須 | 説明 |
 |---|---|---|
-| `API_KEY` | - | `auth: auto` / `api-key` で使用する API キー。codex: OpenAI API キー / claude: Anthropic API キーまたは `claude setup-token` の OAuth トークン（`sk-ant-oat…`）/ gemini: Gemini API キー / grok: xAI API キー / openai-compatible: サーバーの API キー（任意）。antigravity は使わない |
+| `API_KEY` | - | `auth: auto` / `api-key` で使用する API キー。codex: OpenAI API キー / claude: Anthropic API キーまたは `claude setup-token` の OAuth トークン（`sk-ant-oat…`）/ gemini: Gemini API キー / grok: xAI API キー / openai-compatible: サーバーの API キー（任意。設定ファイル方式では渡すと失敗）。antigravity は使わない |
 
 ### Outputs
 
 | 名前 | 説明 |
 |---|---|
 | `result-artifact` | 正規化済みのレビュー結果 JSON（`ai-review.json`）を格納した同一 run 内の artifact 名（skip 時・結果未生成時は空。保持期間 1 日。`actions/download-artifact` で取得する）。結果本体は job output ではなく artifact で受け渡す（大きな結果の上限超過や、登録 secret と一致する部分文字列を含む output を Actions が黙って落とす挙動を避けるため） |
-| `blocking-count` | ブロック対象 priority の指摘件数（gate 未到達・skip 時は空） |
+| `blocking-count` | ブロック対象 priority の指摘件数（gate 未到達・skip 時は空。`fail-on-findings: false` でも数える） |
 | `reviewer-id` | 解決済みの reviewer-id |
 | `reviewed` | レビューが実行され結果が出たか（`"true"` / `"false"`） |
 | `skip-reason` | skip の理由（`not-configured` / `branch-prefix` / 空。空は skip していない場合のほか、fork PR で `preflight` が起動しない場合・actor 判定で `preflight` が失敗した場合を含む） |
@@ -735,7 +794,10 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 | `review_completed: false`（差分超過） | `max-diff-bytes` 超過（API provider） | `max-diff-bytes` を引き上げる、または PR を分割する |
 | preflight が「api-base-url が … 許可リストに含まれていません」で失敗する | `api-base-url` が Actions variable `AI_REVIEW_API_BASE_URLS` のどの値とも完全一致しない（末尾 `/` の有無も区別する） | 許可リストへ同じ文字列を登録する |
 | review ジョブが「home-dir … が runner 上に存在しません」で失敗する | `*_HOME_DIR` 変数のパス、または `fixed-home-dir: true` の決まったパス（`/opt/codex` / `/opt/gemini` / `/opt/antigravity`）が runner（コンテナ内）に無い | runner のマウント設定を確認する（`docs/self-hosted-runner.md`） |
-| preflight が「決まったパスがありません」「fixed-home-dir: true に対応していません」で失敗する | 決まったパスを持たない provider（claude・grok・openai-compatible）、または `auth: api-key` に `fixed-home-dir: true` を指定した | `fixed-home-dir` を外す（claude は変数 `CLAUDE_HOME_DIR` を設定してもよい） |
+| preflight が「決まったパスがありません」「fixed-home-dir: true に対応していません」で失敗する | 決まったパスを持たない provider（claude・grok）、または `auth: api-key` に `fixed-home-dir: true` を指定した | `fixed-home-dir` を外す（claude は変数 `CLAUDE_HOME_DIR` を設定してもよい） |
+| preflight が「設定ファイル方式）は … と併用できません」「model input が必須です」で失敗する | openai-compatible の `fixed-home-dir: true` に `api-base-url`・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY`・`auth` の明示を混ぜた、または `model` が空 | 混ぜた方を外す（variable は利用側 repo・org の設定も見る）。`model` を渡す |
+| preflight が「fail-on-findings: false / inline-comments: false は … 設定ファイル方式でだけ使えます」で失敗する | 設定ファイル方式でない呼び出しでこれらを `false` にした | `true`（既定）に戻す |
+| review ジョブが「（ランナー内の設定ファイル。skip せずレビューを中止します）」で失敗する | `/opt/llm` が無い・`ro` の mount でない・書ける、`llm.json` が無い・権限が緩い（group / other）・書ける・形式違い（`base_url`・`api_key` の検査）、または `jq` / `findmnt` が無い | 「openai-compatible の設定ファイル方式」と `docs/self-hosted-runner.md` に合わせてランナーを直す |
 | review ジョブが「home-dir が PR の作業ディレクトリまたはジョブ一時領域の内側を指しています」で失敗する | `*_HOME_DIR` 変数が `$GITHUB_WORKSPACE` / `$RUNNER_TEMP` 配下（symlink 解決後）を指している | runner のマウント先（例 `/opt/codex-home`）へ変更する |
 | review ジョブが「antigravity-oauth-token が home-dir に無いか読めません」で失敗する | `/opt/antigravity` が mount されていない、またはランナーで `agy` にログインしていない | `docs/self-hosted-runner.md` の antigravity の節でログインし、mount を確かめる |
 | `Install Antigravity CLI` が「pclmulqdq がありません」で失敗する | x86_64 の VM の CPU モデルが `pclmulqdq` を出していない（QEMU の `x86-64-v3` など） | VM の CPU モデルに `pclmulqdq` を足す（`docs/self-hosted-runner.md`） |

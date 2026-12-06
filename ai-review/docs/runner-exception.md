@@ -26,7 +26,7 @@ provider（`grok` / クラウドの OpenAI 互換 endpoint）は GitHub ホス�
 |---|---|
 | fork からの PR では review ジョブを実行しない | `github.event.pull_request.head.repo.full_name == github.repository` を `preflight` の `if` で判定（以降のジョブも連鎖的に起動しない） |
 | write 未満の主体（許可 bot を除く）が起こしたイベントでは実行しない | `preflight` の先頭で `github.actor` の権限を権限 API で判定し、write 以上でも許可 bot（既定 `dependabot[bot]`）でもなければ失敗（`collaborators-only`、既定有効。判定不能時も失敗） |
-| runner が未準備の間は実行しない | 資格情報（home-dir 用の Actions variable / secret `API_KEY`）が空なら job を skip（設定が唯一の有効化操作）。例外として `fixed-home-dir: true`（`ai-review-multi.yml` からの呼び出し用）では、変数が無くても workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity`）を使い、パスがランナーに無ければ skip せず失敗する。そのため multi に provider を足す前に、その provider のランナーを用意する |
+| runner が未準備の間は実行しない | 資格情報（home-dir 用の Actions variable / secret `API_KEY`）が空なら job を skip（設定が唯一の有効化操作）。例外として `fixed-home-dir: true`（`ai-review-multi.yml` からの呼び出し用）では、変数が無くても workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity` / openai-compatible: `/opt/llm/llm.json`〔設定ファイル方式。読み取り専用の mount・group / other の権限なしを確かめる〕）を使い、パスがランナーに無ければ skip せず失敗する。そのため multi に provider を足す前に、その provider のランナーを用意する |
 | ジョブユーザーが passwordless sudo を持たない（agentic のみ） | `sudo -n true` が通ったら `::error::` で即座に失敗 |
 | PR の内容がレビュー基準を書き換えない | prompt / schema / `AGENTS.md` 等を PR の checkout ではなく **base コミット**から読む |
 | local LLM もツールを一切持たない | `openai-compatible` provider はファイル読み取り・コマンド実行の経路自体が無く、PR コードを実行しない |
@@ -40,7 +40,8 @@ workflow からは検証できないため、runner 構築・org 設定の側で
   場合も、そのリポジトリの write 権限保有者を信頼できることが前提）
 - ジョブ実行ユーザーを非 root・sudo 非導入（または sudoers 非登録）にする
 - home-dir（`CODEX_HOME` / `CLAUDE_CONFIG_DIR` / `GEMINI_CLI_HOME`）の権限を絞る
-  （ディレクトリ `700`、認証ファイル `600`）。パスワード同等として扱う
+  （ディレクトリ `700`、認証ファイル `600`）。パスワード同等として扱う。local LLM の設定ファイル
+  （`llm.json`）も同じ扱いで、読み取り専用で mount する
 - 専用の用途ラベルで登録し、レビュー以外のジョブと混ぜない
 - `docker.sock` をマウントしない
 
