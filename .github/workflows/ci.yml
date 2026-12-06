@@ -1,0 +1,62 @@
+name: ci
+
+# PR の CI をこの workflow に集める（Fandhe-AI/actions#441）。この段階では、変更パスから走らせる
+# テストを決める判定ジョブ changes だけを置く。11 本の *-test.yml の呼び出し
+# （if: needs.changes.outputs.<job ID> == 'true'）と集約ジョブ（ci-complete。
+# allow-skipped に needs.changes.outputs.skipped を渡し、if: always()）は #443 で足す。
+# job ID は .github/ci/select-tests.sh の対応表と一致させる（ci-complete は needs に無い ID を不合格にする）。
+# main への push は main-full-check.yml が全部を実行するので、この workflow は pull_request だけで起動する。
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ai-review-scripts-test: ${{ steps.select.outputs.ai-review-scripts-test }}
+      changed-paths-test: ${{ steps.select.outputs.changed-paths-test }}
+      ci-complete-test: ${{ steps.select.outputs.ci-complete-test }}
+      crates-release-test: ${{ steps.select.outputs.crates-release-test }}
+      lint-docs-test: ${{ steps.select.outputs.lint-docs-test }}
+      main-red-issue-test: ${{ steps.select.outputs.main-red-issue-test }}
+      move-latest-tag-test: ${{ steps.select.outputs.move-latest-tag-test }}
+      rust-affected-test: ${{ steps.select.outputs.rust-affected-test }}
+      rust-base-ci-test: ${{ steps.select.outputs.rust-base-ci-test }}
+      secret-scan-test: ${{ steps.select.outputs.secret-scan-test }}
+      validate-manifests-test: ${{ steps.select.outputs.validate-manifests-test }}
+      skipped: ${{ steps.select.outputs.skipped }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # 判定の回帰テスト。落ちたら判定へ進まずジョブが失敗する（fail-closed）
+      - name: select-tests のテスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/ci/tests/test.sh "$(command -v bash)" .github/ci/select-tests.sh "${GITHUB_WORKSPACE}"
+
+      - name: 走らせるテストを決める
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bash .github/ci/select-tests.sh
