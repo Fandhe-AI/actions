@@ -157,6 +157,14 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   「受容の範囲外」に当たる変更は従来どおり P0/P1。fork の PR では各 provider のジョブが実行されず、
   必須の `ai-review / ai-review-gate` は fork の PR として通過するので、`ai-review / ai-review-gate` を
   fork の PR を止める根拠にしない
+- **受容済み残留リスク: crates-release の publish ジョブが権限を呼び出し側から引き継ぐ設計**:
+  `.github/workflows/crates-release.yml` のトップレベルと publish ジョブに `permissions` を置かず、
+  publish が呼び出し側の `uses:` の job の権限をそのまま使う設計（共通側が publish の権限の上限を
+  持たず、呼び出し側が余計な権限を渡すと publish の全ステップがその権限の下で動く残留リスクを含む）は、
+  `crates-release/README.md`「publish ジョブの権限の受容済み残留リスク」節（2026-12-06 判断）で受容済み。
+  同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
+  に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。同節の
+  「受容の範囲外」に当たる変更は従来どおり P0/P1
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意

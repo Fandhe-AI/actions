@@ -128,3 +128,45 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - `auth: oidc` のトークンは 30 分有効。予算が足りなければ止まるので、Re-run failed jobs で再開する。
 - 新規クレートの初回公開の 429 は、token 認証で起きやすい。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。
+
+## publish ジョブの権限の受容済み残留リスク（2026-12-06 オーナー判断）
+
+publish ジョブが `id-token: write` を静的に宣言していると、`auth: token` の呼び出し側が
+`id-token: write` を渡さない限り、publish が `if` で skipped になる dry-run を含めて run の開始時に
+`startup_failure` になる（[fandhe-db の run 47641183997](https://github.com/Fandhe-AI/fandhe-db/actions/runs/47641183997)、
+Fandhe-AI/fandhe-db#4107）。`permissions` は式を受け付けず、`auth` ごとに宣言を切り替えられない。
+このため、共通側で publish の権限の上限を宣言する代わりに、呼び出し側の job の権限をそのまま使う
+設計を採る。この節は受容判断の記載で、実装は本節を base に含む後続 PR（#407 配下）で入れる。
+
+受容する設計は次のとおり:
+
+- `.github/workflows/crates-release.yml` のトップレベルに `permissions` を置かず、publish ジョブも
+  `permissions` を宣言しない。publish は呼び出し側の `uses:` の job の権限をそのまま使う
+- package・build・verify は各ジョブで `contents: read` だけを宣言する（ビルドコードと呼び出し側の
+  スクリプトを動かすのはこの 2 つ〔build・verify〕だけで、そこには呼び出し側の権限が入らない）
+- 呼び出し側の job の権限は `auth` で分ける。`auth: oidc` は `contents: read` と `id-token: write`、
+  `auth: token` は `contents: read` だけ。呼び出し側は自分の契約テストでこの permissions を固定する
+  （例: fandhe-frontend の `crates/xtask/tests/workflow_release_caller_contract.rs`）
+- `auth: oidc` で ID トークンを要求できないときは、publish の先頭（認証・公開より前）で固定文で失敗する
+  （fail-closed）
+
+**共通側は publish ジョブの権限の上限を持たない。** 呼び出し側が job に余計な権限
+（`contents: write`・`auth: token` での `id-token: write` 等）を付けると、publish ジョブの全ステップ
+（`actions/checkout`・rustup・cargo・本リポジトリのスクリプト）がその権限の下で動く。公開の挙動は
+変わらない（publish で `GITHUB_TOKEN` を使うのは `persist-credentials: false` の `actions/checkout`
+だけで、`cargo` はすべて `--no-verify`、認証のステップは `auth: oidc` のときだけ動く）が、
+渡された `id-token: write` ではどのステップからでも ID トークンを要求できる。
+
+この残留を承知のうえで採る。根拠は次の 2 点。
+
+- 呼び出し側の job の権限を書けるのは、呼び出し側のリポジトリの `release.yml` へ push できる主体に
+  限られる（fork の PR からは書けない）。その主体は `release.yml` の `uses:` を別の workflow や
+  任意のステップに置き換えられるので、共通側に上限を置いてもその主体は制限できない
+  （`docs/crates-release.md` §7.3）。environment の保護ルール（required reviewers・deployment branch
+  policy）は、この設計でも従来どおり publish ジョブに効く
+- 上限の代わりに、呼び出し側の契約テストで job の permissions を固定する
+
+受容の範囲外（従来どおり P0/P1）: package・build・verify の `contents: read` の明示をやめる・広げる
+変更、publish 以外のジョブを宣言なしにする変更、`auth: oidc` で ID トークンが無いときに認証へ進む
+fail-open 化、呼び出し側の雛形（`templates/release.yml`）で `auth` ごとの最小の権限を超える権限を
+既定にする変更。
