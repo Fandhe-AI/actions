@@ -1,0 +1,91 @@
+name: ci-complete test
+
+# ci-complete の判定の回帰テスト（ci-complete/tests/test.sh）。skip を誤って合格にすると
+# 必須チェックが fail-open になるので、ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# on.pull_request は付けない。PR では Phase 1 の ci.yml（#441）から workflow_call で呼ぶ。
+# それまでは main への push の main-full-check.yml だけで実行する。
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-complete-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Run ci-complete tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -s)" in
+            Darwin) sut_bash=/bin/bash ;;
+            *) sut_bash=$(command -v bash) ;;
+          esac
+          bash ci-complete/tests/test.sh "${sut_bash}" ci-complete/ci-complete.sh
+
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "upstream ok"
+
+  # action.yml の配線（env 経由の受け渡し・GITHUB_ACTION_PATH）を実際の needs で確かめる
+  action:
+    needs: [upstream]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Pass with real needs
+        uses: ./ci-complete
+        with:
+          needs-json: ${{ toJSON(needs) }}
+
+      - name: Fail with failure result
+        id: fail_case
+        continue-on-error: true
+        uses: ./ci-complete
+        with:
+          needs-json: '{"a":{"result":"failure"}}'
+
+      - name: Fail with unknown allow-skipped id
+        id: allow_case
+        continue-on-error: true
+        uses: ./ci-complete
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          allow-skipped: nonexistent
+
+      - name: Verify expected outcomes
+        shell: bash
+        env:
+          FAIL_OUTCOME: ${{ steps.fail_case.outcome }}
+          ALLOW_OUTCOME: ${{ steps.allow_case.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "${FAIL_OUTCOME}" != "failure" ] || [ "${ALLOW_OUTCOME}" != "failure" ]; then
+            echo "::error::不合格を期待したケースが failure になっていない"
+            echo "fail_case=${FAIL_OUTCOME} allow_case=${ALLOW_OUTCOME}"
+            exit 1
+          fi
+          echo "期待どおり不合格になった"
