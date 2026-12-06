@@ -210,3 +210,137 @@ test('先頭に BOM がある応答も読める', async () => {
     await srv.close();
   }
 });
+
+// ---- AI_REVIEW_REDACT_ERRORS=1（設定ファイル方式）: 接続先・例外の本文・応答本文を出さない ----
+
+test('REDACT_ERRORS=1: 接続の失敗は例外の名前とコードだけを出し、接続先の IP・ポートを出さない', async () => {
+  // 一度 listen して閉じたポート（接続は拒否される）
+  const srv = await serve(() => {});
+  const port = new URL(srv.url).port;
+  await srv.close();
+  const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^error sending request: Error ECONNREFUSED\n$/);
+  assert.doesNotMatch(r.stdout + r.stderr, /127\.0\.0\.1/);
+  assert.doesNotMatch(r.stdout + r.stderr, new RegExp(port));
+  // 既定（未設定）は今までどおり例外の本文を出す
+  const plain = await run(srv.url);
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /error sending request: Error: connect ECONNREFUSED 127\.0\.0\.1:/);
+});
+
+test('REDACT_ERRORS=1: 非 2xx はステータスコードだけを出し、応答本文を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(500, 'Internal Server Error');
+    res.end('upstream http://127.0.0.1:1/v1 BODY-SHOULD-NOT-LEAK');
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^unexpected status 500\n$/);
+    assert.doesNotMatch(r.stdout + r.stderr, /BODY-SHOULD-NOT-LEAK|Internal Server Error|127\.0\.0\.1/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 送信前の失敗（資格情報入りの URL）も例外の本文を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(reply);
+  });
+  try {
+    const r = await run(srv.url.replace('http://', 'http://user:pw@'), { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^error sending request: Error\n$/);
+    assert.doesNotMatch(r.stderr, /credentials|user|127\.0\.0\.1/);
+    assert.equal(srv.requests.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 成功時の行は要求した model を出し、応答の model を出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...JSON.parse(reply), model: 'upstream/127.0.0.1:1/SHOULD-NOT-LEAK' }));
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /API 応答を受信しました（model="test-model" /);
+    assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|127\.0\.0\.1/);
+    // 既定（未設定）は今までどおり応答の model を出す
+    const plain = await run(srv.url);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /model="upstream\/127\.0\.0\.1:1\/SHOULD-NOT-LEAK"/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('REDACT_ERRORS=1: 本文が無いときの finish_reason は既知の値だけ出し、それ以外は unknown にする', async () => {
+  const finish = `stop<!-- http://127.0.0.1:1/ -->${'a'.repeat(60)}`;
+  let reason = finish;
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ finish_reason: reason, message: { content: '' } }] }));
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /finish_reason=unknown）/);
+    assert.doesNotMatch(r.stderr, /127\.0\.0\.1|<!--|aaaa/);
+    // 英数字だけの値（内部のホスト名など）も既知の値でなければ出さない
+    reason = 'llmhost01';
+    const host = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.match(host.stderr, /finish_reason=unknown）/);
+    assert.doesNotMatch(host.stderr, /llmhost01/);
+    // 既知の値はそのまま出す
+    reason = 'content_filter';
+    const known = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.match(known.stderr, /finish_reason=content_filter）/);
+    // 文字列でない値も unknown にする
+    for (const v of [{ host: 'llmhost01' }, 123]) {
+      reason = v;
+      const odd = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+      assert.match(odd.stderr, /finish_reason=unknown）/);
+      assert.doesNotMatch(odd.stderr, /llmhost01|123/);
+    }
+    reason = finish;
+    // 既定（未設定）は今までどおり JSON の文字列で出す
+    const plain = await run(srv.url);
+    assert.equal(plain.status, 1);
+    assert.ok(plain.stderr.includes(`finish_reason=${JSON.stringify(finish)}`), plain.stderr);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('usage のトークン数は 0 以上の整数だけを出し、それ以外は ? にする', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ...JSON.parse(reply),
+        usage: {
+          prompt_tokens: 'llmhost01.internal',
+          completion_tokens: { host: 'llmhost01' },
+          prompt_tokens_details: { cached_tokens: 'llmhost01' },
+          completion_tokens_details: { reasoning_tokens: Number.MAX_SAFE_INTEGER + 1 },
+        },
+      }),
+    );
+  });
+  try {
+    for (const extra of [{ AI_REVIEW_REDACT_ERRORS: '1' }, {}]) {
+      const r = await run(srv.url, extra);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /prompt_tokens=\? completion_tokens=\?）/);
+      assert.doesNotMatch(r.stdout + r.stderr, /llmhost01/);
+      assert.doesNotMatch(r.stdout, /cached_input=|reasoning=|input=|output=/);
+    }
+  } finally {
+    await srv.close();
+  }
+});

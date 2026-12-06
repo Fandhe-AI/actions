@@ -17,9 +17,18 @@ name: AI PR review multi (reusable)
 #   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
 #   資格情報を読む。GitHub 側の Actions variable・secret で
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
+# - local-llm（openai-compatible。#368）は gate の外（観察中）。ai-review.yml の `fixed-home-dir: true` の
+#   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
+#   variable・secret は使わない）。ランナーはラベル `llm`。指摘はまとめのコメントだけに載せ
+#   （inline-comments: false。スレッドを作らず触らない〔どのスレッドも resolve・unresolve しない〕）、
+#   ほかの provider と同じく P0/P1 の指摘で review ジョブを失敗させる（指摘で失敗させない入力は
+#   fail-closed の弱体化になるため設けない）。
+#   ai-review-gate の needs・PROVIDERS には入れず、gate は local-llm を待たない（失敗しても gate の
+#   判定は変わらない。local-llm の check は必須に登録しないので、赤でもマージは止まらない）。必須に入れるときは gate の 3 か所に足し、inline-comments を外す
 # - provider を足す・外すのは本ファイルの変更で行う。足すときは、その provider のランナー（ラベルは
-#   provider 名）を先に用意してからマージする（マージで latest が動いた時点で、本 workflow を使う
-#   全 repo のジョブがそのランナーへ並ぶ。ランナーが 1 台も無いとジョブは割り当て待ちのまま進まない）
+#   provider 名。local-llm は llm）を先に用意してからマージする（マージで latest が動いた時点で、
+#   本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。ランナーが 1 台も無いとジョブは割り当て
+#   待ちのまま進まない）
 #
 # 入れ子の呼び出し:
 # - ai-review.yml は `Fandhe-AI/actions/.github/workflows/ai-review.yml@latest` で呼ぶ。`./` の相対参照は
@@ -30,8 +39,9 @@ name: AI PR review multi (reusable)
 # - 詳細と、ランナーグループのワークフロー制限との照合は ai-review/README.md「ai-review-multi.yml」
 #
 # 集約の判定（ai-review-gate。利用側の必須チェックはこの 1 本にできる）:
-# - 呼ぶ provider はすべて必須。各 provider のジョブ結果が success で、かつレビューを実行した
-#   （outputs.reviewed == true）ときだけ、その provider を合格とする
+# - needs に並べた provider（codex・antigravity）はすべて必須（local-llm は対象外）。各 provider の
+#   ジョブ結果が success で、かつレビューを実行した（outputs.reviewed == true）ときだけ、その provider を
+#   合格とする
 # - 例外は 2 つだけ: fork の PR（ai-review.yml が全ジョブを実行しない）と、skip-branch-prefixes に
 #   一致した PR（全 provider の skip-reason が branch-prefix で、かつ本ジョブ自身の接頭辞の判定も一致
 #   した場合に限る）。それ以外の skip（not-configured 等）・失敗・取り消し・判定不能は失敗にする
@@ -140,9 +150,35 @@ jobs:
       diff-context-lines: ${{ inputs.diff-context-lines }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
+  # local LLM（ゲートウェイ経由。#368）。gate の外（観察中）: ai-review-gate の needs・PROVIDERS に入れない。
+  # 接続先とキーはランナー内の設定ファイル（/opt/llm/llm.json）から読み、secret は渡さない
+  local-llm:
+    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      provider: openai-compatible
+      fixed-home-dir: true
+      runner: llm
+      reviewer-id: local-llm
+      reviewer-name: Local LLM
+      model: deepseek-v4.1-flash
+      reasoning-effort: low
+      inline-comments: false
+      post-feedback-runner: ${{ inputs.post-feedback-runner }}
+      skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
+      collaborators-only: ${{ inputs.collaborators-only }}
+      allowed-bot-actors: ${{ inputs.allowed-bot-actors }}
+      block-priorities: ${{ inputs.block-priorities }}
+      prompt-path: ${{ inputs.prompt-path }}
+      schema-path: ${{ inputs.schema-path }}
+      diff-context-lines: ${{ inputs.diff-context-lines }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+
   # 集約の判定（fail-closed）。always() で、provider のジョブが失敗・取り消しでも必ず走らせる
   # （走らずに skipped になると、skipped は必須チェックを満たしてしまう）。
-  # needs と env の列挙は上の provider のジョブと揃えること（PROVIDERS も同じ）
+  # needs と env の列挙は上の provider のジョブと揃えること（PROVIDERS も同じ。gate の外の local-llm は除く）
   ai-review-gate:
     name: ai-review-gate
     if: always()
