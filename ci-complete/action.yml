@@ -1,0 +1,23 @@
+name: CI Complete
+description: 集約ジョブで toJSON(needs) を判定する（success と許可した skipped だけ合格。それ以外は fail-closed）
+
+inputs:
+  needs-json:
+    description: '`${{ toJSON(needs) }}` を渡す'
+    required: true
+  allow-skipped:
+    description: 'skipped を合格として扱うジョブ ID（改行区切り）。needs に無い ID があると不合格'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Judge needs
+      shell: bash
+      env:
+        NEEDS_JSON: ${{ inputs.needs-json }}
+        ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/ci-complete.sh"

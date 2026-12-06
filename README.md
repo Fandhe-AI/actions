@@ -13,6 +13,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [idempotent-issue](idempotent-issue/) | ラベルを冪等に作成し、同一検索条件の open Issue が存在しない場合のみ Issue を起票する |
 | [changed-paths](changed-paths/) | PR の変更が skip してよいパスだけかを判定する（判定できないときは実行側に倒す） |
 | [rust-affected](rust-affected/) | PR で変更した crate とその逆依存だけを `cargo test` の範囲にする（`changed-paths` と組み合わせる。判定できないときは全体実行に倒す。既定は observe） |
+| [ci-complete](ci-complete/) | 集約ジョブで `toJSON(needs)` を判定する（success と `allow-skipped` に挙げた skipped だけ合格。それ以外は不合格） |
 | [main-red-issue](main-red-issue/) | main の CI の最新の run が成功以外なら Issue を起票し、成功なら close する（`workflow_run` で呼ぶ） |
 | [project-sync](project-sync/) | Issue/PR の状態変更を GitHub Project (V2) の Status フィールドに自動同期する |
 | [submodule-update](submodule-update/) | git submodule を最新に追従させ、変更があれば PR を自動作成する |
