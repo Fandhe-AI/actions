@@ -5,27 +5,18 @@ name: validate-manifests test
 # checkout が通ることも確かめる。検査が効かなくなる回帰は、利用側が起動できない workflow を `latest` へ通すので止める。
 # 依存の lock は Python 3.12 用なので、validate-manifests.yml と同じ ubuntu-24.04 に固定する。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
-# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
-# （scripts/ に触れない PR では報告されず、必須にするとマージできなくなる）。
+# PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
+# この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
 # 本番の検証は main-protection が必須にする validate-manifests.yml（job 名 `validate manifests`）で、
 # この workflow はその代わりにならない。
 
-# main への push では起動しない。main は main-full-check.yml が workflow_call で全部を呼んで実行する
-# （Fandhe-AI/actions#227）。PR は on.pull_request.paths で絞った分だけ実行する。
+# main への push では起動せず、main-full-check.yml が workflow_call で全部を呼ぶ（Fandhe-AI/actions#227）。
 
 on:
-  pull_request:
-    paths:
-      - scripts/**
-      - .github/workflows/validate-manifests-test.yml
   workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: validate-manifests-test-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:

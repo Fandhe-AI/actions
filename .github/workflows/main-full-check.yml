@@ -1,17 +1,16 @@
 name: main full check
 
 # main への push で、本リポジトリの自己テストの workflow を全部実行する（Fandhe-AI/actions#227）。
-# 各 *-test.yml は PR では on.pull_request.paths で関係する分だけ実行し、main への push は起動しない。
-# ただし ci-complete-test.yml は pull_request を持たず、PR では ci.yml（#441）から呼ぶ予定。
-# それまでは main への push のこの workflow だけで実行する。
+# 各 *-test.yml は workflow_call だけを持つ。PR では ci.yml が変更パスで判定して関係する分だけ呼び、
+# main への push はこの workflow が全部を呼ぶ。
 # この workflow が workflow_call で全部を呼ぶので、触っていない部分の回帰も main で検出できる。
 # manifest の検証（validate-manifests.yml）も呼ぶ。main への push では main の HEAD を検証器と
 # 対象の両方に使うので、検証器を変えた PR のマージ後に、新しい検証器が main を通すことを確かめられる。
 # 赤を知らせる main-red-notify は、この workflow の ID が決まった後に別の PR で足す（main-red-issue/README.md）。
 #
 # on.push は branches だけで絞る（tags を足さない。main-red-issue の前提条件）。
-# 呼ばれる側の concurrency の group は `<name>-test-${{ github.ref }}` で、この workflow の group
-# （main-full-check-...）と別名なので衝突しない（同名だと deadlock・取り消しの原因になる）。
+# 呼ばれる *-test.yml は concurrency を持たない（workflow_call 専用）。取り消しはこの workflow の
+# group（main-full-check-...）だけで行う。
 # 呼ばれる側の permissions は contents: read 以下（validate-manifests は {}）で、ここは contents: read を
 # 渡す。secrets は使わない。
 # 集約ジョブ（main-full-check-complete）は、全部の呼び出しが success であることだけを成功とする

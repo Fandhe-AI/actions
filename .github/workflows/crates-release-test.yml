@@ -8,25 +8,16 @@ name: crates-release test
 # dry-run は auth: token の呼び出し側と同じく contents: read だけを渡す。本体の publish ジョブは permissions を
 # 宣言せず呼び出し側の権限を使うので、id-token: write が無くても run を開始できることをこの job で確かめる
 # （docs/crates-release.md §7.5）。
-# on.paths で絞り込むので、この workflow の check は ruleset の必須チェックにしない
-# （crates-release に触れない PR では報告されず、必須にするとマージできなくなる）。
+# PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
+# この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
 # main への push では起動せず、main-full-check.yml が workflow_call で呼ぶ。
 # rust-toolchain-sha256 は fixture/rust-toolchain.toml の sha256。そのファイルを変えたら更新する。
 
 on:
-  pull_request:
-    paths:
-      - crates-release/**
-      - .github/workflows/crates-release.yml
-      - .github/workflows/crates-release-test.yml
   workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: crates-release-test-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   scripts-test:
