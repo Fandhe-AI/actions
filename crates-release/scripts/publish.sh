@@ -81,6 +81,7 @@ summary() {
     echo "- skipped (already published): ${skipped_list[*]:-none}"
     if [ "${state}" = "unverified" ]; then
       echo "- unverified (check crates.io and the index): ${cur}"
+      echo "- not started: ${pending_list[*]:-none}"
     elif [ -n "${cur}" ]; then
       echo "- not started: ${cur} ${pending_list[*]:-}"
     else
@@ -90,7 +91,7 @@ summary() {
   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2> /dev/null || true
 }
 
-# 時間の予算の確認。$1 = 追加で待つ秒数（0 可）、$2 = 公開に必要な秒数（oidc 側に加える）
+# 時間の予算の確認。$1 = 追加で待つ秒数（0 可）
 check_budget() {
   local wait="$1" now started limit
   now="$(date +%s)"
@@ -248,6 +249,10 @@ cmd_publish() {
   { [ ! -e "${CARGO_TARGET_DIR}/package" ] && [ ! -L "${CARGO_TARGET_DIR}/package" ]; } \
     || fail "the package output directory already exists"
   pending_list=("${PUBLISH_NAMES[@]}")
+  # precheck で公開済みと判定され to-publish に無い対象は skipped に記録する
+  for n in "${PLAN_NAMES[@]}"; do
+    [[ " ${PUBLISH_NAMES[*]} " == *" ${n} "* ]] || skipped_list+=("${n}")
+  done
   trap summary EXIT
 
   for idx in "${!PUBLISH_NAMES[@]}"; do
