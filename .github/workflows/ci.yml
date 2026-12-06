@@ -11,7 +11,8 @@ name: ci
 # validate-manifests.yml は呼ばない（呼ぶと check 名が変わり、必須の `validate manifests` が報告されなくなる）。
 # main への push は main-full-check.yml が全部を実行するので、この workflow は pull_request だけで起動する。
 
-# edited は base の付け替え用。skip 判定が base との差分に依存するため、付け替えで再実行して古い緑の集約を残さない（本文の編集でも走る）。
+# edited は base の付け替え用。skip 判定が base との差分に依存するため、付け替えで再実行して古い緑の集約を残さない。
+# タイトル・本文だけの編集（changes.base なし）でも起動するが、実行中の CI を取り消さないよう run 固有の concurrency group に分ける。
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -20,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ (github.event.action == 'edited' && !github.event.changes.base) && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
