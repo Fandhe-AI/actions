@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: main-red-issue-test-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   test:
     name: main-red-issue test (${{ matrix.os }})

@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ai-review-scripts-test-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   test:
     name: ai-review scripts test

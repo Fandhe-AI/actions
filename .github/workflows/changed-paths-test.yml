@@ -17,10 +17,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: changed-paths-test-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   test:
     name: test (${{ matrix.os }})

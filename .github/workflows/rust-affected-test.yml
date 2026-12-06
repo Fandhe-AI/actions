@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: rust-affected-test-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   test:
     name: rust-affected (${{ matrix.os }})

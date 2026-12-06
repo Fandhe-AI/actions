@@ -19,10 +19,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: crates-release-test-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   scripts-test:
     name: scripts-test (${{ matrix.os }})
