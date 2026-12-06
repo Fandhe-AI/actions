@@ -29,7 +29,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 
 循環があるときは、そのエラーで失敗するので段数と種類数は見ない。
 
-検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`validate-manifests-test.yml` が `scripts/` の変更を含む PR で、`main-full-check.yml` が main への push で実行する。必須チェックではないので、検証器を変える PR では「検証器の更新」の手順で確かめる）。フィクスチャは一時ディレクトリに作る。
+検証器のテストは `bash scripts/tests/test.sh scripts/check-manifests.py <通るべき checkout>` で実行する（`ci.yml` が `scripts/` の変更を含む PR で `validate-manifests-test.yml` を呼び、`main-full-check.yml` が main への push で実行する。`ci-complete` を通じてマージの条件になったが、PR の版のテストで動くので、検証器を変える PR では「検証器の更新」の手順で確かめる）。フィクスチャは一時ディレクトリに作る。
 
 手元では `scripts/validate-repo.sh <検証する checkout>` で同じ検証を実行できる（`python3.12` が要る）。対象は作業ツリーの内容で、`.gitattributes` の変換は無効にしない。一時ディレクトリ（`TMPDIR`）が git のリポジトリの中にあると失敗する。
 
@@ -68,6 +68,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 本リポジトリの ruleset `main-protection` の `required_status_checks` で次を設定する（設定済み。変えるのは組織のオーナー）。
 
 - `validate manifests`（GitHub Actions）を必須にする。job 名を変える PR は、先に必須の名前を変えないと全 PR が止まるので、job 名は変えない。
+- `validate manifests` 以外の必須チェック（4 件）は `docs/required-checks-migration.md` と CLAUDE.md「必須チェック」節を参照する。
 - `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
 
 `on.pull_request` に `branches` / `paths` の絞りを付けない。絞ると対象外の PR で必須の check が出ず、マージできなくなる。`GITHUB_TOKEN` が作った PR や push では workflow が動かないので、その PR はマージできない。
@@ -85,7 +86,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 旧版の検証器は検証を弱める変更を止められないので、レビューで次を確かめる。
 
 1. PR の差分で、`validate-manifests.yml`・`scripts/`・`scripts/requirements-validate.txt` の変更（hash の増減を含む）を確認する。
-2. PR で `validate-manifests-test` が通ることを確認する。必須チェックではないので、通ったことだけを根拠にしない。ケースを消したり弱めたりしても新しい版のテストでは気付けないので、旧版（base）の `scripts/tests/test.sh` を新しい検証器に対しても実行する。CI と同じ OS と Python（Ubuntu 24.04 / Python 3.12）の使い捨ての環境で行い、環境に GitHub のトークンや ssh の鍵などの資格情報を置かない（テストは checkout のコードを実行する。ネットワークが要る。`TMPDIR` は git のリポジトリの外に置く）。
+2. PR で `validate-manifests-test` が通ることを確認する。`ci-complete` を通じてマージの条件になったが、PR の版のテストなので、通ったことだけを根拠にしない。ケースを消したり弱めたりしても新しい版のテストでは気付けないので、旧版（base）の `scripts/tests/test.sh` を新しい検証器に対しても実行する。CI と同じ OS と Python（Ubuntu 24.04 / Python 3.12）の使い捨ての環境で行い、環境に GitHub のトークンや ssh の鍵などの資格情報を置かない（テストは checkout のコードを実行する。ネットワークが要る。`TMPDIR` は git のリポジトリの外に置く）。
 
    ```bash
    bash <PR の checkout>/scripts/tests/test.sh \
