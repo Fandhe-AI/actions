@@ -56,7 +56,8 @@ readonly JUDGE_FILE='.github/workflows/ci.yml'
 readonly SHA_RE='^([0-9a-f]{40}|[0-9a-f]{64})$'
 readonly OID='[0-9a-f]{40,64}'
 readonly PARENTS_RE="^(${OID}) (${OID}) (${OID})\$"
-readonly END_MARK='select-tests:end'
+# 終端マーカーは `/` で始める。git の相対パスの出力は `/` で始まらないので、実在するファイル名と衝突しない
+readonly END_MARK='/select-tests:end'
 
 # 重複を除いた job ID（MAP の出現順）
 ids=()
