@@ -267,11 +267,15 @@ try {
   process.exit(1);
 }
 
-// REDACT_ERRORS=1 では応答由来の文字列を英数字と _ の 32 文字までに絞る（応答に接続先などが入っても出さない）
+// REDACT_ERRORS=1 では finish_reason を既知の値だけ出し、それ以外は固定の文字列にする
+// （応答に接続先などが入っても出さない）
+const KNOWN_FINISH_REASONS = new Set(['stop', 'length', 'content_filter', 'tool_calls', 'function_call']);
 const shownFinishReason = v =>
   redactErrors
-    ? (v === null || v === undefined ? 'null' : String(v).replace(/[^A-Za-z0-9_]/g, '').slice(0, 32))
+    ? (v === null || v === undefined ? 'null' : KNOWN_FINISH_REASONS.has(v) ? v : 'unknown')
     : JSON.stringify(v ?? null);
+// usage の値は 0 以上の安全な整数だけを使う（それ以外はログに出さない）
+const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
 
 const choice = data?.choices?.[0];
 const message = choice?.message ?? {};
@@ -295,10 +299,9 @@ if (choice?.finish_reason === 'length') {
 writeFileSync(outPath, content);
 const usage = data?.usage ?? {};
 console.log(
-  `API 応答を受信しました（model=${JSON.stringify(redactErrors ? model : (data?.model ?? model))} prompt_tokens=${usage.prompt_tokens ?? '?'} completion_tokens=${usage.completion_tokens ?? '?'}）`,
+  `API 応答を受信しました（model=${JSON.stringify(redactErrors ? model : (data?.model ?? model))} prompt_tokens=${count(usage.prompt_tokens) ?? '?'} completion_tokens=${count(usage.completion_tokens) ?? '?'}）`,
 );
 // トークンの内訳を agentic provider と同じ形の 1 行で出す（数値だけ。usage-summary.mjs と同じ形式）
-const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
 const usageParts = [
   ['input', count(usage.prompt_tokens)],
   ['cached_input', count(usage.prompt_tokens_details?.cached_tokens)],

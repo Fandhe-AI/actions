@@ -279,23 +279,67 @@ test('REDACT_ERRORS=1: 成功時の行は要求した model を出し、応答�
   }
 });
 
-test('REDACT_ERRORS=1: 本文が無いときの finish_reason は英数字と _ の 32 文字までに絞る', async () => {
+test('REDACT_ERRORS=1: 本文が無いときの finish_reason は既知の値だけ出し、それ以外は unknown にする', async () => {
   const finish = `stop<!-- http://127.0.0.1:1/ -->${'a'.repeat(60)}`;
+  let reason = finish;
   const srv = await serve((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: '' } }] }));
+    res.end(JSON.stringify({ choices: [{ finish_reason: reason, message: { content: '' } }] }));
   });
   try {
     const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
     assert.equal(r.status, 1);
-    const shown = 'stophttp1270011' + 'a'.repeat(17);
-    assert.equal(shown.length, 32);
-    assert.match(r.stderr, new RegExp(`finish_reason=${shown}）`));
-    assert.doesNotMatch(r.stderr, /127\.0\.0\.1|<!--/);
+    assert.match(r.stderr, /finish_reason=unknown）/);
+    assert.doesNotMatch(r.stderr, /127\.0\.0\.1|<!--|aaaa/);
+    // 英数字だけの値（内部のホスト名など）も既知の値でなければ出さない
+    reason = 'llmhost01';
+    const host = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.match(host.stderr, /finish_reason=unknown）/);
+    assert.doesNotMatch(host.stderr, /llmhost01/);
+    // 既知の値はそのまま出す
+    reason = 'content_filter';
+    const known = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.match(known.stderr, /finish_reason=content_filter）/);
+    // 文字列でない値も unknown にする
+    for (const v of [{ host: 'llmhost01' }, 123]) {
+      reason = v;
+      const odd = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+      assert.match(odd.stderr, /finish_reason=unknown）/);
+      assert.doesNotMatch(odd.stderr, /llmhost01|123/);
+    }
+    reason = finish;
     // 既定（未設定）は今までどおり JSON の文字列で出す
     const plain = await run(srv.url);
     assert.equal(plain.status, 1);
     assert.ok(plain.stderr.includes(`finish_reason=${JSON.stringify(finish)}`), plain.stderr);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('usage のトークン数は 0 以上の整数だけを出し、それ以外は ? にする', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ...JSON.parse(reply),
+        usage: {
+          prompt_tokens: 'llmhost01.internal',
+          completion_tokens: { host: 'llmhost01' },
+          prompt_tokens_details: { cached_tokens: 'llmhost01' },
+          completion_tokens_details: { reasoning_tokens: Number.MAX_SAFE_INTEGER + 1 },
+        },
+      }),
+    );
+  });
+  try {
+    for (const extra of [{ AI_REVIEW_REDACT_ERRORS: '1' }, {}]) {
+      const r = await run(srv.url, extra);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /prompt_tokens=\? completion_tokens=\?）/);
+      assert.doesNotMatch(r.stdout + r.stderr, /llmhost01/);
+      assert.doesNotMatch(r.stdout, /cached_input=|reasoning=|input=|output=/);
+    }
   } finally {
     await srv.close();
   }
