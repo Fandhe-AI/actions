@@ -79,7 +79,7 @@ summary() {
 }
 
 cmd_publish() {
-  local token="${CARGO_REGISTRY_TOKEN-}" n sha now started limit crates rc=0 out i actual
+  local token="${CARGO_REGISTRY_TOKEN-}" prc n sha now started limit crates rc=0 out i actual
   unset CARGO_REGISTRY_TOKEN
   case "${CR_AUTH-}" in
     oidc | token) ;;
@@ -112,7 +112,7 @@ cmd_publish() {
   # このクレートだけを単独で作り直して照合する（公開の直前）
   { [ ! -e "${CARGO_TARGET_DIR}/package" ] && [ ! -L "${CARGO_TARGET_DIR}/package" ]; } \
     || fail "the package output directory already exists"
-  timeout --kill-after=10s 300s cargo package --registry crates-io --no-verify --locked -p "${n}" \
+  timeout --kill-after=10s 300s cargo package --no-verify --locked -p "${n}" \
     || fail "failed to rebuild the package before publishing"
   crates=("${CARGO_TARGET_DIR}/package/"*.crate)
   { [ "${#crates[@]}" -eq 1 ] && [ -f "${crates[0]}" ] && [ ! -L "${crates[0]}" ] \
@@ -149,7 +149,10 @@ cmd_publish() {
 
   # 事後照合（20 秒間隔で最大 15 回）
   for ((i = 1; i <= poll_attempts; i++)); do
-    if index_has_version "${n}" "${PLAN_VERSION}"; then
+    prc=0
+    # 一時的な取得失敗（戻り値 2）は、この回の確認を飛ばして次の回へ進む（上限は poll_attempts）
+    INDEX_SOFT=1 index_has_version "${n}" "${PLAN_VERSION}" || prc=$?
+    if [ "${prc}" -eq 0 ]; then
       if [ "${INDEX_CKSUM}" != "${sha}" ]; then
         fail "the published digest does not match; it cannot be undone, the owner must decide whether to yank"
       fi

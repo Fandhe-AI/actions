@@ -96,6 +96,7 @@ index_path() {
 }
 
 # index に <name> の <version> があるか。0 = 公開済み（yanked 含む）、1 = 未公開。INDEX_CKSUM に cksum を入れる。
+# INDEX_SOFT=1 のとき、取得の失敗・非 2xx・空の本文（一時的な不調）は 2 を返す（呼び出し側が上限付きで再試行する）。
 # 404 以外の失敗・解析不能・形式不正は失敗にする（「未公開」とみなさない）。サブシェルで呼ばないこと
 index_has_version() {
   local name="$1" version="$2" path tmp code
@@ -108,6 +109,7 @@ index_has_version() {
   code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 \
     -o "${tmp}" -w '%{http_code}' "https://index.crates.io/${path}" 2> /dev/null)" || {
     rm -f -- "${tmp}"
+    [ "${INDEX_SOFT-}" = "1" ] && return 2
     fail "failed to query the crates.io index"
   }
   if [ "${code}" = "404" ]; then
@@ -116,6 +118,7 @@ index_has_version() {
   fi
   if ! [[ "${code}" =~ ^2[0-9][0-9]$ ]] || [ ! -s "${tmp}" ]; then
     rm -f -- "${tmp}"
+    [ "${INDEX_SOFT-}" = "1" ] && return 2
     fail "unexpected response from the crates.io index"
   fi
   INDEX_CKSUM="$(jq -s -r --arg v "${version}" '

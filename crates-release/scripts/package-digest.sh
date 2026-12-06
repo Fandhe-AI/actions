@@ -25,7 +25,7 @@ package_crates() {
   for n in "${PLAN_NAMES[@]}"; do
     args+=(-p "${n}")
   done
-  cargo package --registry crates-io --no-verify --locked "${args[@]}"
+  cargo package --no-verify --locked "${args[@]}"
   for c in "${CARGO_TARGET_DIR}/package/"*.crate; do
     if [ -e "${c}" ] || [ -L "${c}" ]; then
       count=$((count + 1))

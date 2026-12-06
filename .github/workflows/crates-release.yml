@@ -549,6 +549,7 @@ jobs:
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
       - name: Checkout
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -564,12 +565,14 @@ jobs:
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/config-guard.sh"
 
       - name: Set up Rust
+        timeout-minutes: 5
         shell: bash
         env:
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/rustup-setup.sh"
 
       - name: Resolve targets
+        timeout-minutes: 2
         shell: bash
         env:
           CR_CRATES: ${{ inputs.crates }}
@@ -579,6 +582,7 @@ jobs:
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/resolve.sh"
 
       - name: Check digest and published
+        timeout-minutes: 10
         shell: bash
         env:
           CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
