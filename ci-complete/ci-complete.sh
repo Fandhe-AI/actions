@@ -50,15 +50,22 @@ if [[ "$rc" -ne 0 ]]; then
   fail
 fi
 
-last="${out##*$'\n'}"
-if [[ "$out" == *$'\n'* ]]; then
-  printf '%s\n' "${out%$'\n'*}"
-fi
-if [[ "$last" == "VERDICT:pass" ]]; then
+# 判定トークンは出力全体で数える。VERDICT:fail が 1 件でもあれば不合格、
+# VERDICT:pass がちょうど 1 件で fail が 0 件のときだけ合格（JSON が複数連結されても失敗を落とさない）
+n_pass=0
+n_fail=0
+while IFS= read -r line; do
+  case "$line" in
+    "VERDICT:pass") n_pass=$((n_pass + 1)) ;;
+    "VERDICT:fail") n_fail=$((n_fail + 1)) ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done <<<"$out"
+if [[ "$n_fail" -eq 0 && "$n_pass" -eq 1 ]]; then
   echo "集約判定: 合格"
   exit 0
 fi
-if [[ "$last" != "VERDICT:fail" ]]; then
-  echo "判定トークンが無い"
+if [[ "$n_fail" -eq 0 ]]; then
+  echo "判定トークンが 1 件でない"
 fi
 fail
