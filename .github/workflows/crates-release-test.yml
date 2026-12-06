@@ -65,5 +65,5 @@ jobs:
       expected_sha: ${{ github.sha }}
       workspace-dir: crates-release/tests/fixture
       cargo-config-sha256: absent
-      rust-toolchain-sha256: 57da15ac9b199a5169602f55715ebac933e4c0d59aa3560e6096f5494ee62f0c
+      rust-toolchain-sha256: ebc5360fd3b6b35d0578ec1607d2a671e74fa5c3527a7fee576e15e57eed175d
       build-runners: '["ubuntu-latest","macos-latest"]'

@@ -37,7 +37,7 @@ crates-release/
 │   └── release.yml           # 呼び出し側の雛形（#406）
 └── tests/
     ├── test.sh               # スクリプトのテスト（cargo・curl・sleep・timeout・rustup はスタブ。cases-*.inc に分割。#405）
-    └── fixture/              # 2 クレートの小さな workspace（Cargo.lock・rust-toolchain.toml 1.91.0 を含む。公開しない名前。#405）
+    └── fixture/              # 2 クレートの小さな workspace（Cargo.lock・rust-toolchain.toml〔channel = "stable"〕を含む。公開しない名前。#405）
 ```
 
 スクリプトは呼ばれる側の `job.workflow_repository` / `job.workflow_sha` から取得する（secret-scan と同じ方式。§4.1）。呼び出し側の checkout には置かず、`${RUNNER_TEMP}/crates-release/tools` に置く。
