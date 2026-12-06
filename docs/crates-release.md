@@ -254,7 +254,7 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 | 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのものは、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
 | 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
 | 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する |
-| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。#403 の時点では対象 1 件のみ（2 件以上は固定文で失敗。複数クレートは #404） |
+| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。複数件は公開順に 1 件ずつ、公開済み（cksum 一致）は飛ばし、1 件ごとに package/ を消して作り直す。429 は `rate-limit-*` で有界に再試行する |
 
 公開のステップの `env` で、oidc 用は `CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}`、token 用は `CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}` を渡す。1 ステップの三項式（`inputs.auth == 'oidc' && steps.auth.outputs.token || secrets.…`）にしないのは、oidc でトークンが空のときに secret へフォールバックしないようにするため（oidc のステップには secret を渡さない）。トークンを持つのはこのどちらかのステップだけ。スクリプトは開始直後にトークンをシェル変数へ移して `unset CARGO_REGISTRY_TOKEN` し、`cargo publish` の起動のときだけ `CARGO_REGISTRY_TOKEN="${token}" timeout … cargo publish …` で渡す（curl・jq・`cargo package` には渡さない）。`cargo publish` の出力は一時ファイルに受け、非表示文字と `::` を無害化してから表示する。
 
@@ -275,7 +275,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
 | `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
-| `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6。#403 の時点では 1 件のみで、429 の再試行は #404） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
+| `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
 
 テスト（#405）は `crates-release/tests/test.sh` で、cargo・curl をスタブにして各サブコマンドの成功と失敗を確かめる。index の応答はディレクトリで差し替えられるようにする（fandhe-browser の `RELEASE_INDEX_DIR` と同じ考え方。本番の経路では使えないよう、テスト用の変数は `CRATES_RELEASE_TEST_` 接頭辞にし、`GITHUB_ACTIONS=true` のときは無視する）。
 
@@ -312,7 +312,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 理由:
 
-- 再開と 429 の再試行は #404 の受け入れ条件で、A では満たせない（cargo#13397 が未実装）。
+- 再開と 429 の再試行は受け入れ条件で、A では満たせない（cargo#13397 が未実装）。B は #404 で実装済み: 公開済み（cksum 一致）は precheck と各周回の再確認で飛ばし、不一致は公開前に失敗する。`cargo publish` も `package/` を作るため、各周回の作り直しの前に必ず消す。429 は整形前の出力で判定し、index に版が無いときだけ、待つ前に予算を確かめて再試行する。
 - 1 件ごとの事後照合で、不一致や未確認の公開の後に次のクレートを重ねない。公開は取り消せないので、止める位置を細かくする。
 - dry-run とパッケージ化は、未公開の依存を含む検証ができる A しか選択肢が無い。
 
@@ -453,7 +453,8 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 の test.sh に local-registry で同じ確認を入れる |
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
-| 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時） |
+| 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時に原典を確認できず、未確認のまま。Phase 2 の初回の複数件の公開で実測する） |
+| 公開直後に依存先を registry から解決して、単独で作り直せる（index の反映後にキャッシュの影響がない） | 未確認。#404 の実装は 1 件ごとに照合し、不一致ならそのクレートの公開前に止まる | Phase 2 の最初の複数件の公開 |
 | 同じコミット・同じツールチェーンなら新しい run の package ジョブでも同じダイジェストになる（§6.4） | 抽出元の運用（初回公開の手順でログの値を照合している）と §6.3 の mtime の確認 | #405 のテストで、同じ fixture を 2 回 checkout して比べる |
 | `rustup show` が `rust-toolchain.toml` のツールチェーンを導入する | 抽出元が `ubuntu-latest` で動いている。rustup の版による挙動の差は未調査 | #405 の fixture に `rust-toolchain.toml` を置き、ログで導入されたツールチェーンを見る |
 
@@ -465,7 +466,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | #400 package と build | §4.4、§4.5、§4.3、§6.3 |
 | #401 verify | §4.6 |
 | #403 単一クレートの publish | §4.7、§6.2（1 件のとき）、§6.5、§7 |
-| #404 複数クレート | §6 |
+| #404 複数クレート（実装済み） | §6 |
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
 | #407 以降（Phase 2） | §9 |
