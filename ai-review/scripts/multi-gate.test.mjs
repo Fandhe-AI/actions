@@ -149,3 +149,38 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
   fails(gate({ EVENT_NAME: 'pull_request_target' }));
   fails(gate({ HEAD_REPO: '' }));
 });
+
+// ---- local-llm（gate の外。観察中。#368） ----
+
+test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
+  const b = jobBlock('local-llm');
+  assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
+  for (const l of [
+    'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
+    'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
+  ]) {
+    assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
+  }
+  // 指摘で失敗させない入力は fail-closed の弱体化になるため渡さない（#464 の P0）
+  assert.ok(!b.some((l) => /fail-on-findings/.test(l)), 'local-llm: fail-on-findings を渡している');
+  assert.ok(b.some((l) => /^ {6}model: \S+$/.test(l)), 'local-llm: model が無い');
+  // ほかの provider と同じく multi の input を素通しする
+  for (const k of ['post-feedback-runner', 'skip-branch-prefixes', 'collaborators-only', 'allowed-bot-actors',
+    'block-priorities', 'prompt-path', 'schema-path', 'diff-context-lines', 'timeout-minutes']) {
+    assert.ok(b.includes(`      ${k}: \${{ inputs.${k} }}`), `local-llm: ${k} を素通ししていない`);
+  }
+  // 接続先・キーは GitHub 側から渡さない
+  assert.ok(!b.some((l) => /api-base-url|^ {4}secrets:|API_KEY/.test(l)), 'local-llm: 接続先・secret を渡している');
+  const at = b.indexOf('    permissions:');
+  const perms = [];
+  for (let i = at + 1; i < b.length && /^ {6}\S/.test(b[i]); i += 1) perms.push(b[i].trim());
+  assert.deepEqual(perms.sort(), ['contents: read', 'pull-requests: write']);
+});
+
+test('local-llm は gate の needs・PROVIDERS・env に無い（gate は local-llm を待たない）', () => {
+  const gateJob = jobBlock('ai-review-gate').join('\n');
+  assert.doesNotMatch(gateJob, /local-llm|LOCAL_LLM/);
+  const needs = gateJob.match(/^\s+needs: \[([^\]]*)\]$/m)[1].split(',').map((s) => s.trim());
+  assert.ok(!needs.includes('local-llm'));
+  assert.ok(!PROVIDERS.includes('local-llm'));
+});

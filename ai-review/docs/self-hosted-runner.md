@@ -40,6 +40,7 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 | `codex` | `codex` | `/opt/codex` | ログイン済みの `CODEX_HOME`（`auth.json` 等） |
 | `gemini` | `gemini` | `/opt/gemini` | ログイン済みの `GEMINI_CLI_HOME`（配下に `.gemini/`） |
 | `antigravity` | `antigravity` | `/opt/antigravity` | `agy` の `HOME` として使うログイン済みディレクトリ（`.gemini/antigravity-cli/antigravity-oauth-token` 等）。**読み取り専用**で mount する |
+| `openai-compatible`（multi の local-llm） | `llm` | `/opt/llm` | 接続先とキーの設定ファイル `llm.json`。**読み取り専用**で mount する（下の「local LLM（設定ファイル方式。multi 用）」） |
 
 - ホスト側のログイン済みディレクトリを、コンテナ内の上記のパスへ mount する。codex・gemini は **rw**、
   antigravity は **ro**（権限・ログイン手順は下の provider 別の節と同じ。ディレクトリ `700`、認証ファイル
@@ -47,6 +48,8 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 - **1 ランナー 1 provider**: 1 つのランナー（コンテナ）には 1 つの provider の資格情報だけを mount し、
   ラベルもその provider 名にする（資格情報が漏れたときの範囲をその provider に限るため）
 - antigravity は Actions variable を持たず、`fixed-home-dir: true` のときだけ決まったパスで動く
+- openai-compatible は `fixed-home-dir: true` のとき設定ファイル方式になり、Actions variable・secret を使わない
+  （与えられていると `preflight` が失敗する）
 - `fixed-home-dir: true` で呼ぶとき、Actions variable（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が設定されて
   いれば variable のパスが優先される（multi が呼ぶ codex も同じ。multi は gemini を呼ばない）。決まったパスで運用する場合は、variable の値も決まったパスと同じにするか、
   未設定にする
@@ -203,6 +206,39 @@ Actions variable `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` を設定する（テ�
 
 **注意**: vLLM 直下が無認証の場合、到達できる LAN 内の誰でも使える状態になる。必要に応じて
 vLLM 側またはネットワーク側で制限すること。
+
+## local LLM（設定ファイル方式。multi 用）
+
+`ai-review-multi.yml` の local-llm ジョブ（`provider: openai-compatible`・`fixed-home-dir: true`・`runner: llm`）は、
+接続先とキーを GitHub 側ではなく、ランナーのコンテナ内の `/opt/llm/llm.json` から読む（仕様は
+[`../README.md`](../README.md)「openai-compatible の設定ファイル方式」）。
+
+- **ホスト側**: 設定ファイルを置くディレクトリ（例 `/opt/llm-home`、`700`、所有者はジョブユーザーの uid）に
+  `llm.json` を置く（`400`、所有者はジョブユーザーの uid。group / other の権限があると失敗する）。
+  キーはパスワードと同じ扱いにする
+
+  ```json
+  {"base_url": "http://<gateway>:<port>/v1", "api_key": "<キー>"}
+  ```
+
+  `base_url` は `http(s)://host[:port][/path]`（userinfo・クエリ・フラグメント不可）、`api_key` は英数字と
+  `. _ ~ + / = -` の 8〜512 文字
+- **mount**: コンテナの `/opt/llm` へ**読み取り専用（`:ro`）**で mount する（workflow が `findmnt` で `ro` を
+  確かめ、書けるときは失敗する）
+- **ラベル**: `llm`（1 ランナー 1 provider。codex・antigravity の資格情報と同じコンテナに置かない）
+- **コマンド**: コンテナに `jq` と `findmnt` が要る（無ければ `review` が失敗する）
+- **外向きの通信**: `base_url` のゲートウェイへ到達できること。ゲートウェイ側でキーごとに利用者を分け、
+  送信元を制限する
+- 要求は再実行せず 1 回だけ、上限は 840 秒。ゲートウェイ側の上限はそれより長くしておく
+
+確認（ランナーのコンテナ内。キーは表示しない）:
+
+```bash
+test -r /opt/llm/llm.json && echo ok
+test -w /opt/llm || echo read-only            # 読み取り専用で mount されていること
+findmnt -n -o OPTIONS --target /opt/llm        # ro を含むこと
+jq -e '(.base_url | type) == "string" and (.api_key | type) == "string"' /opt/llm/llm.json >/dev/null && echo format-ok
+```
 
 ## 動作確認コマンド
 
