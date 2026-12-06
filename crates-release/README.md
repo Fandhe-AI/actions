@@ -4,9 +4,9 @@ crates.io への公開を共通化する reusable workflow。設計の正本は
 [`docs/crates-release.md`](../docs/crates-release.md)。
 
 > **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`・
-> `publish` ジョブを実行する。`publish` は `mode: publish` のときだけ動き、**1 クレートのみ**公開できる
-> （2 件以上は失敗する）。outputs、複数クレートの公開、429 の再試行（`rate-limit-*`）は後続の issue
-> で追加するため、`rate-limit-*` は受け取って検証するだけでまだ使われない。
+> `publish` ジョブを実行する。`publish` は `mode: publish` のときだけ動き、複数クレートを依存順に
+> 1 件ずつ公開する（公開済みで cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行する）。
+> outputs、テスト（#405）、雛形（#406）は後続の issue で追加する。
 
 ## 前提条件
 
@@ -75,8 +75,8 @@ jobs:
 | `build-timeout-minutes` | いいえ | `30` | build ジョブの上限（分。10〜360。現状は検証のみ） |
 | `verify-timeout-minutes` | いいえ | `30` | verify ジョブの上限（分。10〜360。現状は検証のみ） |
 | `publish-timeout-minutes` | いいえ | `55` | publish ジョブの上限（分。55〜360） |
-| `rate-limit-retries` | いいえ | `12` | 429 のときの 1 クレートあたりの再試行回数の上限（0〜20。現状は検証のみ） |
-| `rate-limit-wait-seconds` | いいえ | `300` | 429 の後の待ち時間（秒。30〜900。現状は検証のみ） |
+| `rate-limit-retries` | いいえ | `12` | 429 のときの 1 クレートあたりの再試行回数の上限（0〜20） |
+| `rate-limit-wait-seconds` | いいえ | `300` | 429 の後の待ち時間（秒。30〜900） |
 
 Secrets: `CARGO_REGISTRY_TOKEN`（`auth: token` のときだけ）。
 
@@ -100,4 +100,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
+- 複数件を公開するときの `publish-timeout-minutes` は、1 件あたり数分〜最悪 約 23 分 + 作り直し 約 5 分を見込み、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
+- `auth: oidc` のトークンは 30 分有効。予算が足りなければ止まるので、Re-run failed jobs で再開する。
+- 新規クレートの初回公開の 429 は、token 認証で起きやすい。
 - 段階実装のため、仕様は後続の issue で拡張される。

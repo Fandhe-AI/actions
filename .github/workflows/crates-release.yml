@@ -5,7 +5,7 @@ name: crates-release (reusable)
 # concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 #
 # 実装は #399〜#406 で順次入れる。現状は package（ダイジェストまで）・build・verify・publish
-# （1 クレート）。outputs と複数クレートの公開は後続の issue で足す。
+# （複数クレート対応）。outputs は後続の issue で足す。
 # スクリプトは job.workflow_repository / job.workflow_sha から取得する（secret-scan と同じ方式）。
 
 on:
@@ -616,6 +616,8 @@ jobs:
           CR_AUTH: ${{ inputs.auth }}
           CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
           CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_RATE_LIMIT_RETRIES: ${{ inputs.rate-limit-retries }}
+          CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-publish-target
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" publish
@@ -628,6 +630,8 @@ jobs:
           CR_AUTH: ${{ inputs.auth }}
           CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
           CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_RATE_LIMIT_RETRIES: ${{ inputs.rate-limit-retries }}
+          CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-publish-target
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" publish
