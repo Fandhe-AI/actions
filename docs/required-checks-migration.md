@@ -116,10 +116,10 @@ echo "$work"
    PUT で bypass_actors を消さないため。表（1 節）と GET の内容が食い違うときも中止する。
 
 2. **本文を作る**。PUT が受け付けるフィールドだけを取り出し、`required_status_checks` の配列だけを 4 件にする。
-   `strict` は明示する（6 節で決める。判断前は現在の値 `true`）。
+   `strict` は明示する（6 節の決定どおり `true`）。
 
    ```bash
-   strict=true   # 6 節の判断で true か false
+   strict=true   # 6 節の決定どおり true
    jq --argjson strict "$strict" '
      {name, target, enforcement, conditions, bypass_actors,
       rules: [ .rules[] | del(.id) ]}
