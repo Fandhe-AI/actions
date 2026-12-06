@@ -254,9 +254,9 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 | 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのものは、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
 | 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
 | 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する |
-| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で 1 件ずつ公開し、index の cksum で事後照合する |
+| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。#403 の時点では対象 1 件のみ（2 件以上は固定文で失敗。複数クレートは #404） |
 
-公開のステップの `env` で `CARGO_REGISTRY_TOKEN: ${{ inputs.auth == 'oidc' && steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}` を渡す。トークンを持つのはこのステップだけ。スクリプトは開始直後にトークンをシェル変数へ移して `unset CARGO_REGISTRY_TOKEN` し、`cargo publish` の起動のときだけ `CARGO_REGISTRY_TOKEN="${token}" timeout … cargo publish …` で渡す（curl・jq・`cargo package` には渡さない）。
+公開のステップの `env` で、oidc 用は `CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}`、token 用は `CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}` を渡す。1 ステップの三項式（`inputs.auth == 'oidc' && steps.auth.outputs.token || secrets.…`）にしないのは、oidc でトークンが空のときに secret へフォールバックしないようにするため（oidc のステップには secret を渡さない）。トークンを持つのはこのどちらかのステップだけ。スクリプトは開始直後にトークンをシェル変数へ移して `unset CARGO_REGISTRY_TOKEN` し、`cargo publish` の起動のときだけ `CARGO_REGISTRY_TOKEN="${token}" timeout … cargo publish …` で渡す（curl・jq・`cargo package` には渡さない）。`cargo publish` の出力は一時ファイルに受け、非表示文字と `::` を無害化してから表示する。
 
 publish ジョブでは呼び出し側のスクリプトを動かさず、ビルドコードも動かさない（`--no-verify`）。
 
@@ -271,11 +271,11 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
 | `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
-| `package-digest.sh` | `emit` / `extract`（`check` は publish の実装で足す） | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
+| `package-digest.sh` | `emit` / `extract` / `check`（`check` は `extract` と同じ照合だけで展開しない） | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
 | `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
 | `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
-| `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
+| `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6。#403 の時点では 1 件のみで、429 の再試行は #404） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
 
 テスト（#405）は `crates-release/tests/test.sh` で、cargo・curl をスタブにして各サブコマンドの成功と失敗を確かめる。index の応答はディレクトリで差し替えられるようにする（fandhe-browser の `RELEASE_INDEX_DIR` と同じ考え方。本番の経路では使えないよう、テスト用の変数は `CRATES_RELEASE_TEST_` 接頭辞にし、`GITHUB_ACTIONS=true` のときは無視する）。
 

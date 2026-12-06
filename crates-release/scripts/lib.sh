@@ -72,6 +72,17 @@ plan_load() {
   PLAN_VERSION="$(jq -r '.packages[0].version' "${f}")"
 }
 
+# package ジョブの crates_json（$1）が形式どおりで、plan.json の対象と一致するか（成功 0 / 失敗 1）。plan_load の後に呼ぶ
+crates_json_valid() {
+  printf '%s' "$1" | jq -e --slurpfile plan "${RUNNER_TEMP}/crates-release/plan.json" '
+    type == "array" and length == ($plan[0].packages | length)
+    and all(.[]; type == "object" and (keys | sort) == ["name", "sha256", "version"]
+      and (.name | type == "string" and test("\\A[A-Za-z][A-Za-z0-9_-]{0,63}\\z"))
+      and (.version | type == "string")
+      and (.sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
+    and ([.[] | {name, version}] == $plan[0].packages)' > /dev/null 2>&1
+}
+
 # crates.io の sparse index でのパス（名前は小文字にして計算する。純関数）。不正な名前は失敗する
 index_path() {
   local n
@@ -85,6 +96,7 @@ index_path() {
 }
 
 # index に <name> の <version> があるか。0 = 公開済み（yanked 含む）、1 = 未公開。INDEX_CKSUM に cksum を入れる。
+# INDEX_SOFT=1 のとき、取得の失敗・非 2xx・空の本文（一時的な不調）は 2 を返す（呼び出し側が上限付きで再試行する）。
 # 404 以外の失敗・解析不能・形式不正は失敗にする（「未公開」とみなさない）。サブシェルで呼ばないこと
 index_has_version() {
   local name="$1" version="$2" path tmp code
@@ -94,9 +106,10 @@ index_has_version() {
   INDEX_CKSUM=""
   mkdir -p -- "${RUNNER_TEMP}/crates-release" || fail "failed to create the work directory"
   tmp="$(mktemp "${RUNNER_TEMP}/crates-release/index.XXXXXX")" || fail "failed to create a temporary file"
-  code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --retry 3 \
+  code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 \
     -o "${tmp}" -w '%{http_code}' "https://index.crates.io/${path}" 2> /dev/null)" || {
     rm -f -- "${tmp}"
+    [ "${INDEX_SOFT-}" = "1" ] && return 2
     fail "failed to query the crates.io index"
   }
   if [ "${code}" = "404" ]; then
@@ -105,6 +118,7 @@ index_has_version() {
   fi
   if ! [[ "${code}" =~ ^2[0-9][0-9]$ ]] || [ ! -s "${tmp}" ]; then
     rm -f -- "${tmp}"
+    [ "${INDEX_SOFT-}" = "1" ] && return 2
     fail "unexpected response from the crates.io index"
   fi
   INDEX_CKSUM="$(jq -s -r --arg v "${version}" '

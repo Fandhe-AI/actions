@@ -3,10 +3,10 @@
 crates.io への公開を共通化する reusable workflow。設計の正本は
 [`docs/crates-release.md`](../docs/crates-release.md)。
 
-> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`
-> ジョブまでを実行する（verify は版の一致・公開状況・同梱ファイル・`cargo publish --dry-run`）。
-> publish・outputs は後続の issue で追加するため、**現時点では実際の公開は行われない**。
-> `publish-*`・`rate-limit-*` などの入力は受け取って検証するだけで、まだ使われない。
+> **段階実装中**: 現状の `.github/workflows/crates-release.yml` は `package`・`build`・`verify`・
+> `publish` ジョブを実行する。`publish` は `mode: publish` のときだけ動き、**1 クレートのみ**公開できる
+> （2 件以上は失敗する）。outputs、複数クレートの公開、429 の再試行（`rate-limit-*`）は後続の issue
+> で追加するため、`rate-limit-*` は受け取って検証するだけでまだ使われない。
 
 ## 前提条件
 
@@ -15,6 +15,14 @@ crates.io への公開を共通化する reusable workflow。設計の正本は
 - `concurrency` は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 - `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
 - `auth: token` のときは `CARGO_REGISTRY_TOKEN` secret を渡す。`auth: oidc` はトークン不要。
+  secret は `secrets:` で名指しして渡し、`secrets: inherit` は使わない。
+- publish ジョブは `id-token: write` を要求するため、`auth: token` のときも呼び出し側の job に
+  `permissions: id-token: write` が要る（reusable workflow は呼び出し側が持つ権限までしか使えない）。
+- publish ジョブは `environment`（既定 `crates-io-release`）で動く。呼び出し側のリポジトリに同名の
+  environment を作り、required reviewers と deployment branch policy（`main` のみ）を設定する。
+- 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。
+- 公開は取り消せない。認証の前にダイジェストを再照合し、公開の直前に作り直して照合し、公開後に index の
+  `cksum` を照合する。失敗したら「Re-run failed jobs」で再開する（公開済みで一致するものは飛ばす）。
 
 ## セットアップ
 
@@ -37,6 +45,7 @@ jobs:
   release:
     permissions:
       contents: read
+      id-token: write
     uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
     with:
       crates: my-crate
@@ -56,7 +65,7 @@ jobs:
 | `mode` | はい | - | `dry-run-only` または `publish` |
 | `expected_sha` | いいえ | `''` | 承認したコミットの 40 桁の SHA（小文字）。`mode: publish` では必須 |
 | `auth` | はい | - | `oidc` または `token` |
-| `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名（現状は未使用） |
+| `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名 |
 | `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス） |
 | `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
 | `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味は `cargo-config-sha256` と同じ） |
@@ -65,7 +74,7 @@ jobs:
 | `build-runners` | いいえ | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列（1〜4 件。現状は検証のみ） |
 | `build-timeout-minutes` | いいえ | `30` | build ジョブの上限（分。10〜360。現状は検証のみ） |
 | `verify-timeout-minutes` | いいえ | `30` | verify ジョブの上限（分。10〜360。現状は検証のみ） |
-| `publish-timeout-minutes` | いいえ | `55` | publish ジョブの上限（分。55〜360。現状は検証のみ） |
+| `publish-timeout-minutes` | いいえ | `55` | publish ジョブの上限（分。55〜360） |
 | `rate-limit-retries` | いいえ | `12` | 429 のときの 1 クレートあたりの再試行回数の上限（0〜20。現状は検証のみ） |
 | `rate-limit-wait-seconds` | いいえ | `300` | 429 の後の待ち時間（秒。30〜900。現状は検証のみ） |
 
