@@ -4,9 +4,8 @@ name: crates-release (reusable)
 # コミット SHA で固定し（`@latest` ではない。理由は同 §7.2）、workflow_dispatch だけで起動する。
 # concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 #
-# 実装は #399〜#406 で順次入れる。現状は package ジョブの先頭（tools の取得・入力の検証・
-# checkout・設定の検査・rustup・対象の解決）まで。package の後半・build・verify・publish・outputs は
-# 後続の issue で足す（Clean up の前にステップを足す）。
+# 実装は #399〜#406 で順次入れる。現状は package（ダイジェストまで）と build。verify・publish・
+# outputs は後続の issue で足す（Clean up の前にステップを足す）。
 # スクリプトは job.workflow_repository / job.workflow_sha から取得する（secret-scan と同じ方式）。
 
 on:
@@ -113,6 +112,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      crates_json: ${{ steps.digest.outputs.crates_json }}
     steps:
       - name: Fetch tools (the commit of this workflow)
         shell: bash
@@ -194,6 +195,14 @@ jobs:
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/resolve.sh"
 
+      - name: Package digest
+        id: digest
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-digest-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/package-digest.sh" emit
+
       - name: Clean up
         if: always()
         shell: bash
@@ -201,4 +210,138 @@ jobs:
           set -euo pipefail
           # RUNNER_TEMP が空のときに別の場所を消さないよう、未定義・空なら失敗にする
           : "${RUNNER_TEMP:?}"
+          rm -rf -- "${RUNNER_TEMP}/crates-release"
+
+  build:
+    name: build (${{ matrix.runner }})
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.build-timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        runner: ${{ fromJSON(inputs.build-runners) }}
+    steps:
+      - name: Fetch tools (the commit of this workflow)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          TOOLS_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLS_SHA: ${{ job.workflow_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::crates-release: failed to fetch the tools"; exit 2; }
+          [[ "${TOOLS_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail
+          [[ "${TOOLS_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          base="${RUNNER_TEMP}/crates-release"
+          rm -rf -- "${base}" || fail
+          mkdir -p -- "${base}" || fail
+          dir="${base}/tools"
+          git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -c transfer.fsckObjects=true -C "${dir}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${TOOLS_REPOSITORY}.git" "${TOOLS_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${dir}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          [ "$(git -C "${dir}" rev-parse HEAD 2> /dev/null)" = "${TOOLS_SHA}" ] || fail
+          echo "tools: ${TOOLS_REPOSITORY}@${TOOLS_SHA}"
+
+      - name: Validate inputs
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_MODE: ${{ inputs.mode }}
+          CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_ENVIRONMENT: ${{ inputs.environment }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+          CR_BUILD_SETUP_SCRIPT: ${{ inputs.build-setup-script }}
+          CR_BUILD_CHECK_SCRIPT: ${{ inputs.build-check-script }}
+          CR_BUILD_RUNNERS: ${{ inputs.build-runners }}
+          CR_BUILD_TIMEOUT_MINUTES: ${{ inputs.build-timeout-minutes }}
+          CR_VERIFY_TIMEOUT_MINUTES: ${{ inputs.verify-timeout-minutes }}
+          CR_PUBLISH_TIMEOUT_MINUTES: ${{ inputs.publish-timeout-minutes }}
+          CR_RATE_LIMIT_RETRIES: ${{ inputs.rate-limit-retries }}
+          CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
+          CR_EVENT_SHA: ${{ github.sha }}
+          CR_EVENT_NAME: ${{ github.event_name }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check config
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
+          CR_RUST_TOOLCHAIN_SHA256: ${{ inputs.rust-toolchain-sha256 }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/config-guard.sh"
+
+      - name: Set up Rust
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/rustup-setup.sh"
+
+      - name: Resolve targets
+        shell: bash
+        env:
+          CR_CRATES: ${{ inputs.crates }}
+          CR_WORKSPACE: ${{ inputs.workspace }}
+          CR_VERSION: ${{ inputs.version }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/resolve.sh"
+
+      - name: Verify digest and extract
+        shell: bash
+        env:
+          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-digest-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/package-digest.sh" extract
+
+      - name: Prepare build
+        shell: bash
+        env:
+          CR_BUILD_SETUP_SCRIPT: ${{ inputs.build-setup-script }}
+          CR_PHASE: build
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/run-caller-script.sh" setup
+
+      - name: Build
+        shell: bash
+        env:
+          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-build-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/build.sh"
+
+      - name: Check build
+        shell: bash
+        env:
+          CR_BUILD_CHECK_SCRIPT: ${{ inputs.build-check-script }}
+          CR_PHASE: build
+          CRATES_RELEASE_TARGET_DIR: ${{ runner.temp }}/crates-release-build-target
+        run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/run-caller-script.sh" check
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          # 展開先は読み取り専用（a-w）なので、書き込みを戻してから消す
+          if [ -e "${RUNNER_TEMP}/crates-release" ]; then
+            chmod -R u+w "${RUNNER_TEMP}/crates-release"
+          fi
           rm -rf -- "${RUNNER_TEMP}/crates-release"

@@ -210,7 +210,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | 順 | ステップ | 内容 |
 |---|---|---|
 | 1〜6 | 先頭 | §4.1 |
-| 7 | パッケージのダイジェスト | `package-digest.sh emit`。`cargo package --no-verify --locked -p <対象…>` を 1 回で実行し（2 件以上でも 1 回。cargo が依存順にパッケージ化する）、各パッケージの .crate がちょうど 1 件であることを確かめて sha256 を求め、公開順の JSON をジョブ出力 `crates_json` に書く。ログに `crates-release-sha256 <name> <version> <sha256>` を 1 件ずつ出す |
+| 7 | パッケージのダイジェスト | `package-digest.sh emit`。`cargo package --no-verify --locked -p <対象…>` を 1 回で実行し（2 件以上でも 1 回。cargo が依存順にパッケージ化する）、`${CARGO_TARGET_DIR}/package/` が事前に無いこと・.crate の件数が対象数と等しいこと・各 `<name>-<version>.crate` が通常ファイル（symlink でない）であることを、ファイル名の完全一致で確かめて sha256 を求め（glob で名前を探さない。`foo` と `foo-bar` が衝突するため）、公開順の JSON をジョブ出力 `crates_json` に書く。`CARGO_TARGET_DIR` は digest 用（`crates-release-digest-target`）。ログに `crates-release-sha256 <name> <version> <sha256>` を 1 件ずつ出す |
 
 ### 4.5 build
 
@@ -219,12 +219,12 @@ package ジョブのダイジェストと照合した .crate を検証ビルド�
 | 順 | ステップ | 内容 |
 |---|---|---|
 | 1〜6 | 先頭 | §4.1 |
-| 7 | ダイジェスト照合と展開 | `package-digest.sh extract`。`crates_json` を厳密に検証し（要素の形式・件数・`plan.json` との一致）、§4.4 と同じコマンドで .crate を作り直して全件の sha256 を照合する。1 件のときは、一致したファイルを `${RUNNER_TEMP}/crates-release/extract` に展開し、展開先を読み取り専用にする（展開先が既にあれば止める）。2 件以上のときは展開しない（§6.3） |
+| 7 | ダイジェスト照合と展開 | `package-digest.sh extract`。`crates_json` を厳密に検証し（要素の形式・件数・`plan.json` との一致）、§4.4 と同じコマンドで .crate を作り直して全件の sha256 を照合する。1 件のときは、一致したファイルを `${RUNNER_TEMP}/crates-release/extract` に展開し、展開先を読み取り専用にする（展開先が既にあれば止める）。2 件以上のときは展開しない（§6.3）。`CARGO_TARGET_DIR` は package と同じ digest 用 |
 | 8 | 準備 | `build-setup-script`（指定時） |
-| 9 | 検証ビルド | `build.sh`。1 件: 展開したパッケージを `cargo build --locked --manifest-path <展開先>/Cargo.toml` でビルドする（作業ディレクトリは `workspace-dir`）。2 件以上: `cargo package --locked -p <対象…>`（検証あり）を実行する（理由は §6.3） |
+| 9 | 検証ビルド | `build.sh`。1 件: 展開したパッケージを `cargo build --locked --manifest-path <展開先>/Cargo.toml` でビルドする（作業ディレクトリは `workspace-dir`）。2 件以上: `cargo package --locked -p <対象…>`（検証あり）を実行する（理由は §6.3）。`CARGO_TARGET_DIR` は 7 とは別の build 用（`crates-release-build-target`。7 の `package/` と検証ありの `cargo package` が衝突しないため） |
 | 10 | 確認 | `build-check-script`（指定時） |
 
-sha256 は Linux では `sha256sum`、macOS では `shasum -a 256` で求める（`lib.sh` で吸収）。
+sha256 は Linux では `sha256sum`、macOS では `shasum -a 256` で求める（`lib.sh` で吸収）。ジョブの最後の Clean up は、展開先が読み取り専用なので `chmod -R u+w` してから `rm -rf` する。
 
 ### 4.6 verify
 
@@ -265,12 +265,12 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
-| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み書き） | 各スクリプトの重複部分 |
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`fetch_index`・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `config-guard.sh` | - | 全部 | Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
 | `rustup-setup.sh` | - | 全部 | rustup の確認と `rustup show` | `release-rustup-setup.sh` |
 | `resolve.sh` | - | 全部 | 対象の解決・公開可否・版の一致・公開順・2 件以上のときの cargo の版（§4.1） | 新規（fandhe-db の `cargo metadata` による解決・fandhe-browser の公開順） |
-| `package-digest.sh` | `emit` / `extract` / `check` | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
+| `package-digest.sh` | `emit` / `extract`（`check` は publish の実装で足す） | package / build / publish | パッケージ化とダイジェスト（§4.4・§4.5・§4.7） | `release-package-digest.sh` |
 | `build.sh` | - | build | 検証ビルド（§4.5） | `release-package-build.sh` |
 | `run-caller-script.sh` | `setup` / `check` | build / verify | 呼び出し側のスクリプトの検証と起動（§4.3） | 新規 |
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
