@@ -203,11 +203,16 @@ function postJson(url, reqHeaders, payload, signal) {
         chunks.push(c);
       });
       res.on('end', () => {
+        // end は本文を最後まで受けたときだけ成功にする（途中で切れた chunked 応答でも end が来うるため）
+        if (!res.complete) {
+          reject(new Error('response ended before completion'));
+          return;
+        }
         const text = Buffer.concat(chunks).toString('utf8');
         resolve({ status: res.statusCode ?? 0, statusText: res.statusMessage ?? '', text: text.replace(/^\uFEFF/, '') });
       });
       res.on('error', reject);
-      // 本文の途中で接続が切れた（end が来ない）ときも失敗にする
+      // 本文の途中で接続が切れて end が来ないときも失敗にする
       res.on('close', () => {
         if (!res.complete) reject(new Error('response closed before completion'));
       });

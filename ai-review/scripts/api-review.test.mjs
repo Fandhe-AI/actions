@@ -159,6 +159,22 @@ test('本文の途中で接続が切れたら error sending request で失敗す
   }
 });
 
+test('chunked の本文が終端なしで切れたら error sending request で失敗する', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write(reply.slice(0, 20));
+    setTimeout(() => res.socket.destroy(), 100);
+  });
+  try {
+    const r = await run(srv.url);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /error sending request: /);
+    assert.equal(r.out, null);
+  } finally {
+    await srv.close();
+  }
+});
+
 test('http / https 以外の送信先は送らずに失敗する', async () => {
   const r = await run('ftp://127.0.0.1/v1');
   assert.equal(r.status, 1);
