@@ -15,6 +15,39 @@ cd -- "${CR_WORKSPACE_DIR:?}"
 
 meta="$(cargo metadata --format-version 1 --locked --no-deps)" || fail "cargo metadata failed"
 
+# メンバー側の設定の検査（docs §4.2）。cargo と rustup は実行ディレクトリとその祖先からしか設定を読まず、
+# ここまでの cargo / rustup は workspace-dir で動くため、読むのは config-guard.sh が検査済みの範囲だけ。
+# 全メンバー（公開対象に限らない）について、メンバーのディレクトリとその配下（workspace-dir 直下の target・.git と、
+# Cargo.toml を持つ入れ子のディレクトリ〔別パッケージで .crate に入らない〕を除く）、
+# およびメンバーと workspace-dir の間のディレクトリ（直下の項目だけ）に .cargo・rust-toolchain(.toml) があれば失敗する。
+# workspace-dir 自身の直下は config-guard.sh の検査と pin の対象なので、ここでは拒否しない。パスはログへ出さない
+ws_abs="$(pwd -P)"
+mps="$(jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i)) | .manifest_path
+  | if type == "string" and startswith("/") and endswith("/Cargo.toml") and (contains("\n") | not) then .
+    else error("bad") end' <<< "${meta}")" || fail "cargo metadata has an unexpected manifest_path"
+[ -n "${mps}" ] || fail "no workspace member found"
+while IFS= read -r mp; do
+  md="$(cd -- "${mp%/Cargo.toml}" 2> /dev/null && pwd -P)" || fail "cannot resolve a workspace member directory"
+  case "${md}" in
+    "${ws_abs}" | "${ws_abs}"/*) ;;
+    *) fail "a workspace member is outside workspace-dir" ;;
+  esac
+  hit="$(find "${md}" \( -path "${ws_abs}/target" -o -path "${ws_abs}/.git" \
+    -o \( -type d ! -path "${md}" -exec test -f '{}/Cargo.toml' ';' \) \) -prune -o \
+    \( -name .cargo -o -name rust-toolchain -o -name rust-toolchain.toml \) \
+    ! -path "${ws_abs}/.cargo" ! -path "${ws_abs}/rust-toolchain" ! -path "${ws_abs}/rust-toolchain.toml" \
+    -print)" || fail "failed to scan a workspace member directory"
+  [ -z "${hit}" ] || fail "rust-toolchain / .cargo found in a workspace member (member-level config is not allowed)"
+  cur="${md}"
+  while [ "${cur}" != "${ws_abs}" ]; do
+    for e in .cargo rust-toolchain rust-toolchain.toml; do
+      { [ ! -e "${cur}/${e}" ] && [ ! -L "${cur}/${e}" ]; } \
+        || fail "rust-toolchain / .cargo found between a workspace member and workspace-dir (member-level config is not allowed)"
+    done
+    cur="${cur%/*}"
+  done
+done <<< "${mps}"
+
 # workspace のメンバーのうち crates.io へ公開できるもの（publish = false は []）
 cands="$(jq -r '.workspace_members as $m
   | .packages[] | select(.id as $i | $m | index($i))
