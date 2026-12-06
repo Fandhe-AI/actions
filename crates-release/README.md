@@ -45,6 +45,7 @@ jobs:
   release:
     permissions:
       contents: read
+      id-token: write
     uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
     with:
       crates: my-crate
