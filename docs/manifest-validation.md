@@ -68,7 +68,7 @@ GitHub の上限に合わせる（[Reusing workflow configurations](https://docs
 本リポジトリの ruleset `main-protection` の `required_status_checks` で次を設定する（設定済み。変えるのは組織のオーナー）。
 
 - `validate manifests`（GitHub Actions）を必須にする。job 名を変える PR は、先に必須の名前を変えないと全 PR が止まるので、job 名は変えない。
-- `validate manifests` 以外の必須チェック（4 件）は `docs/required-checks-migration.md` と CLAUDE.md「必須チェック」節を参照する。
+- `validate manifests` 以外の必須チェック（3 件。合わせて 4 件）は `docs/required-checks-migration.md` と CLAUDE.md「必須チェック」節を参照する。
 - `strict_required_status_checks_policy` を `true` にする。古い `main` に対する成功結果でマージすると、action を消す PR と参照を足す PR がそれぞれ通り、両方のマージ後に `@latest` の参照が壊れるため。この設定を外さない。
 
 `on.pull_request` に `branches` / `paths` の絞りを付けない。絞ると対象外の PR で必須の check が出ず、マージできなくなる。`GITHUB_TOKEN` が作った PR や push では workflow が動かないので、その PR はマージできない。
