@@ -68,7 +68,8 @@ oidc_fetch_token() {
 
   oidc_tmp
   body="${OIDC_TMP}"
-  jq -n --arg jwt "${jwt}" '{jwt: $jwt}' > "${body}"
+  # 検証済み（base64url と '.' のみ）なので JSON のエスケープは不要。printf は組み込みで argv に載らない
+  printf '{"jwt": "%s"}\n' "${jwt}" > "${body}"
   oidc_http POST "${oidc_endpoint}" "" "${body}"
   rm -f -- "${body}"
   if [ "${OIDC_CODE}" != "200" ] && [ "${OIDC_CODE}" != "201" ]; then
