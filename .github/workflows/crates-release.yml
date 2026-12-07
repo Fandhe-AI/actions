@@ -38,6 +38,11 @@ on:
         description: oidc または token
         type: string
         required: true
+      crates-io-owners:
+        description: 期待する crates.io の owner（空白・改行区切り。user は GitHub login、team は github:<org>:<team>）。publish の前に、対象クレートの全 owner がこの集合に含まれることを照合する。mode publish かつ auth oidc では必須
+        type: string
+        required: false
+        default: ''
       environment:
         description: publish ジョブの environment 名
         type: string
@@ -152,6 +157,7 @@ jobs:
           CR_MODE: ${{ inputs.mode }}
           CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
           CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_IO_OWNERS: ${{ inputs.crates-io-owners }}
           CR_ENVIRONMENT: ${{ inputs.environment }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
@@ -261,6 +267,7 @@ jobs:
           CR_MODE: ${{ inputs.mode }}
           CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
           CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_IO_OWNERS: ${{ inputs.crates-io-owners }}
           CR_ENVIRONMENT: ${{ inputs.environment }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
@@ -390,6 +397,7 @@ jobs:
           CR_MODE: ${{ inputs.mode }}
           CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
           CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_IO_OWNERS: ${{ inputs.crates-io-owners }}
           CR_ENVIRONMENT: ${{ inputs.environment }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
@@ -534,6 +542,7 @@ jobs:
           CR_MODE: ${{ inputs.mode }}
           CR_EXPECTED_SHA: ${{ inputs.expected_sha }}
           CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_IO_OWNERS: ${{ inputs.crates-io-owners }}
           CR_ENVIRONMENT: ${{ inputs.environment }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
           CR_CARGO_CONFIG_SHA256: ${{ inputs.cargo-config-sha256 }}
@@ -597,6 +606,8 @@ jobs:
         env:
           CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}
           CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}
+          CR_AUTH: ${{ inputs.auth }}
+          CR_CRATES_IO_OWNERS: ${{ inputs.crates-io-owners }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-precheck-target
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/publish.sh" precheck
 

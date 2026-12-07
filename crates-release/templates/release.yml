@@ -49,6 +49,9 @@ jobs:
       mode: ${{ inputs.mode }}
       expected_sha: ${{ inputs.expected_sha }}
       auth: oidc
+      # crates.io の owner を列挙する（空白・改行区切り。team は github:<org>:<team>）。auth: oidc の publish では必須。
+      # 実際の owner を全員書く（1 人でも外れると止まる。owner を変えたらここも更新する。設計 §7.7）
+      crates-io-owners: <crates.io の owner の login>
       # 任意の設定（必要なものだけ外す）
       # cargo-config-sha256: absent         # pin を推奨。absent か 64 桁の 16 進（sha256sum / shasum -a 256）
       # rust-toolchain-sha256: <64 桁の 16 進>

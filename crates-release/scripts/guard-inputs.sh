@@ -59,6 +59,14 @@ if [ "${mode}" = "publish" ]; then
   [ "${event_name}" = "workflow_dispatch" ] || fail "mode publish is allowed only for workflow_dispatch"
 fi
 
+# crates-io-owners（§3.4）。publish かつ oidc では必須、それ以外は値があるときだけ形式を検査する
+owners="${CR_CRATES_IO_OWNERS-}"
+if [ -n "${owners//[[:space:]]/}" ]; then
+  owners_parse "${owners}"
+elif [ "${mode}" = "publish" ] && [ "${auth}" = "oidc" ]; then
+  fail "crates-io-owners is required when mode is publish and auth is oidc"
+fi
+
 # パス（symlink・種別の検査は checkout 後に config-guard.sh 等で行う）
 check_rel_path "${CR_WORKSPACE_DIR-}" || fail "invalid workspace-dir"
 for v in "${CR_BUILD_SETUP_SCRIPT-}" "${CR_BUILD_CHECK_SCRIPT-}"; do

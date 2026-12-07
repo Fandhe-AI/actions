@@ -39,7 +39,7 @@ gi_bad() {
 gi_ok "crates 1 件" CR_CRATES=alpha
 gi_ok "workspace: true" CR_WORKSPACE=true CR_CRATES=""
 gi_ok "dry-run-only の pull_request"
-gi_ok "publish の workflow_dispatch と一致する expected_sha" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_ok "publish の workflow_dispatch と一致する expected_sha" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}" CR_CRATES_IO_OWNERS=relowner
 gi_ok "改行区切りの crates" CR_CRATES=$'alpha\nbeta'
 gi_ok "sha256 の pin と absent" CR_CARGO_CONFIG_SHA256=absent CR_RUST_TOOLCHAIN_SHA256="$(printf 'b%.0s' $(seq 64))"
 gi_ok "build-runners 4 件" CR_BUILD_RUNNERS='["a","b","c","d"]'
@@ -245,3 +245,14 @@ lib_call() { # <fn> <arg> -> RC, OUT
     if [ "${RC}" -ne 0 ]; then t_ok "lib: check_rel_path 拒否 '${p}'"; else t_ng "lib: check_rel_path 拒否 '${p}'"; fi
   done
 )
+
+# crates-io-owners
+gi_ok "owners: 改行区切りと team" CR_CRATES_IO_OWNERS=$'alice\ngithub:Org:Team_1'
+gi_ok "owners: dry-run-only で空" CR_CRATES_IO_OWNERS=""
+gi_ok "owners: token の publish で空" CR_MODE=publish CR_AUTH=token CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "owners: oidc の publish で空" "crates-io-owners is required" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}" CR_CRATES_IO_OWNERS=""
+gi_bad "owners: 不正な形式" "invalid crates-io-owners entry" "CR_CRATES_IO_OWNERS=bad;owner"
+gi_bad "owners: team の形式不正" "invalid crates-io-owners entry" "CR_CRATES_IO_OWNERS=github:org"
+gi_bad "owners: 40 文字の login" "invalid crates-io-owners entry" "CR_CRATES_IO_OWNERS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+gi_bad "owners: 11 件" "too many crates-io-owners" "CR_CRATES_IO_OWNERS=a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11"
+gi_bad "owners: 重複（大文字小文字違い）" "duplicate crates-io-owners entry" "CR_CRATES_IO_OWNERS=Alice alice"

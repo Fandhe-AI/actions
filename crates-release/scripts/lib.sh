@@ -138,3 +138,92 @@ index_has_version() {
   INDEX_CKSUM="${found}"
   [ -n "${INDEX_CKSUM}" ]
 }
+
+# crates-io-owners（空白・改行区切り）を検証し、OWNERS_EXPECTED に小文字化した "kind<TAB>login" を改行区切りで入れる。
+# user は GitHub login、team は github:<org>:<team>。1〜10 件・重複なし。不正な値そのものは出さない。サブシェルで呼ばないこと
+owners_parse() {
+  local raw="$1" o kind key seen=$'\n'
+  local -a items
+  OWNERS_EXPECTED=""
+  set -f
+  # shellcheck disable=SC2206 # 既定の IFS で分割する
+  items=(${raw})
+  set +f
+  [ "${#items[@]}" -ge 1 ] || fail "crates-io-owners is empty"
+  [ "${#items[@]}" -le 10 ] || fail "too many crates-io-owners (max 10)"
+  for o in "${items[@]}"; do
+    if [[ "${o}" =~ ^github:[A-Za-z0-9-]{1,39}:[A-Za-z0-9_-]{1,100}$ ]]; then
+      kind=team
+    elif [[ "${o}" =~ ^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$ ]]; then
+      kind=user
+    else
+      fail "invalid crates-io-owners entry"
+    fi
+    key="$(printf '%s' "${o}" | tr 'A-Z' 'a-z')"
+    case "${seen}" in
+      *$'\n'"${kind}"$'\t'"${key}"$'\n'*) fail "duplicate crates-io-owners entry" ;;
+    esac
+    seen="${seen}${kind}"$'\t'"${key}"$'\n'
+    OWNERS_EXPECTED="${OWNERS_EXPECTED}${kind}"$'\t'"${key}"$'\n'
+  done
+}
+
+# crates.io の owners API で <name> の owner を OWNERS_EXPECTED（owners_parse 済み）と照合する。認証なし・リダイレクトは追わない。
+# 0 = owner が 1 件以上あり、全員が期待の集合に含まれる、1 = クレートが無い（404）。
+# 不一致・取得失敗（有界に再試行）・形式不正は失敗にする。応答の値はログに出さない。サブシェルで呼ばないこと
+crates_io_owners_check() {
+  local name="$1" tmp code attempt=0 lines line extra=0
+  : "${RUNNER_TEMP:?}"
+  [[ "${name}" =~ ^[A-Za-z][A-Za-z0-9_-]{0,63}$ ]] || fail "invalid crate name for the owners query"
+  mkdir -p -- "${RUNNER_TEMP}/crates-release" || fail "failed to create the work directory"
+  tmp="$(mktemp "${RUNNER_TEMP}/crates-release/owners.XXXXXX")" || fail "failed to create a temporary file"
+  while :; do
+    attempt=$((attempt + 1))
+    code="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 \
+      -H 'Accept: application/json' -A 'crates-release-owner-check' \
+      -o "${tmp}" -w '%{http_code}' "https://crates.io/api/v1/crates/${name}/owners" 2> /dev/null)" || code="000"
+    if [ "${code}" = "000" ] || [ "${code}" = "429" ] || [[ "${code}" =~ ^5[0-9][0-9]$ ]]; then
+      if [ "${attempt}" -ge 3 ]; then
+        rm -f -- "${tmp}"
+        fail "failed to query the crates.io owners"
+      fi
+      sleep 2
+      continue
+    fi
+    break
+  done
+  if [ "${code}" = "404" ]; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
+  if [ "${code}" != "200" ] || [ ! -s "${tmp}" ]; then
+    rm -f -- "${tmp}"
+    fail "unexpected response from the crates.io owners API"
+  fi
+  lines="$(jq -r '
+    if type == "object" and (.users | type == "array" and length >= 1)
+      and all(.users[]; type == "object"
+        and (.kind == "user" or .kind == "team")
+        and (.login | type == "string")
+        and (if .kind == "team" then (.login | test("\\Agithub:[A-Za-z0-9-]{1,39}:[A-Za-z0-9_-]{1,100}\\z"))
+             else (.login | test("\\A[A-Za-z0-9](-?[A-Za-z0-9]){0,38}\\z")) end))
+    then .users[] | .kind + "\t" + (.login | ascii_downcase)
+    else error("malformed") end' "${tmp}" 2> /dev/null)" || {
+    rm -f -- "${tmp}"
+    fail "the crates.io owners response is malformed"
+  }
+  rm -f -- "${tmp}"
+  while IFS= read -r line; do
+    case $'\n'"${OWNERS_EXPECTED}" in
+      *$'\n'"${line}"$'\n'*) ;;
+      *) extra=$((extra + 1)) ;;
+    esac
+  done <<< "${lines}"
+  if [ "${extra}" -gt 0 ]; then
+    echo "::error::crates-release: a target crate has an owner that is not in crates-io-owners"
+    echo "crate: ${name}"
+    echo "unexpected owners: ${extra}"
+    exit 1
+  fi
+  return 0
+}

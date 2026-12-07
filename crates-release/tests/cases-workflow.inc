@@ -23,6 +23,24 @@ if [ -n "${WORKFLOW}" ]; then
     fi
     if [ "${tools_n}" -ge "${guard_n}" ]; then t_ok "workflow: tools は job.workflow_sha で取得する"; else t_ng "workflow: job.workflow_sha の数" "${tools_n}"; fi
 
+    # crates-io-owners（設計 §7.7）。全ジョブの Validate inputs と、認証より前の precheck に渡す
+    if grep -q -E '^      crates-io-owners:' "${WORKFLOW}"; then t_ok "workflow: crates-io-owners の input がある"; else t_ng "workflow: crates-io-owners の input が無い"; fi
+    owners_env_n="$(grep -c -E '^[[:space:]]+CR_CRATES_IO_OWNERS: \$\{\{ inputs\.crates-io-owners \}\}$' "${WORKFLOW}" || true)"
+    if [ "${owners_env_n}" -eq $((validate_n + 1)) ]; then
+      t_ok "workflow: CR_CRATES_IO_OWNERS は Validate inputs の数 + precheck"
+    else
+      t_ng "workflow: CR_CRATES_IO_OWNERS の数" "env=${owners_env_n} validate=${validate_n}"
+    fi
+    pre_line="$(grep -n -F 'name: Check digest and published' "${WORKFLOW}" | head -1 | cut -d: -f1)"
+    auth_line="$(grep -n -F 'name: Authenticate' "${WORKFLOW}" | head -1 | cut -d: -f1)"
+    pre_env="$(sed -n "${pre_line:-1},$((${pre_line:-1} + 10))p" "${WORKFLOW}")"
+    if [ -n "${pre_line}" ] && [ -n "${auth_line}" ] && [ "${pre_line}" -lt "${auth_line}" ] \
+      && printf '%s\n' "${pre_env}" | grep -q 'CR_CRATES_IO_OWNERS:' && printf '%s\n' "${pre_env}" | grep -q 'CR_AUTH:'; then
+      t_ok "workflow: precheck は Authenticate より前で owners と auth を受け取る"
+    else
+      t_ng "workflow: precheck の owners / auth / 順序"
+    fi
+
     # 権限（docs/crates-release.md §7.5）。トップレベルに permissions を置かない（置くと宣言を持たない
     # publish がそれを引き継ぐ）。publish は宣言を持たず呼び出し側の権限を使い、他のジョブは contents: read だけ
     if grep -q -E '^permissions[[:space:]]*:' "${WORKFLOW}"; then

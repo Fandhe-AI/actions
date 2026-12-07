@@ -459,3 +459,182 @@ done
   expect_fail "publish: 事後照合で当該版の行が 0 件なら未確認" "could not confirm that the crate was published"
   if [ "$(wc -l < "${c}/sleep.log" | tr -d ' ')" -eq 14 ]; then t_ok "publish: 当該版の行が 0 件なら 15 回まで再試行（待ちは 14 回）"; else t_ng "publish: 0 件の待ちの回数"; fi
 )
+
+# ---- publish.sh precheck: crates.io の owner の照合（設計 §7.7）----
+# ow_case <desc> <成否 ok|ng> <固定文> [VAR=value...]: pub_setup の後に VAR を設定して precheck を走らせる
+ow_case() {
+  local d="$1" want="$2" msg="$3" kv
+  shift 3
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+  rm -f "${work}/to-publish"
+    rm -f "${work}/to-publish"
+    for kv in "$@"; do export "${kv}"; done
+    run_sut publish.sh precheck
+    if [ "${want}" = ok ]; then
+      expect_ok "owner: ${d}"
+    else
+      expect_fail "owner: ${d}" "${msg}"
+      expect_absent "owner: ${d}（to-publish を残さない）" "${work}/to-publish"
+    fi
+    expect_no_leak "owner: ${d}（token を出さない）" "${TOKEN}"
+    expect_no_out "owner: ${d}（応答の name を出さない）" "Leaky Name"
+  )
+}
+ow_case "一致（user）" ok ""
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  run_sut publish.sh precheck
+  expect_ok "owner: precheck 成功"
+  if grep -q -i -E 'authorization|(^| )-L( |$)|--location' "${c}/curl.args"; then t_ng "owner: Authorization / -L が無い"; else t_ok "owner: Authorization / -L が無い"; fi
+  expect_file_has "owner: owners API を引く" "${c}/owners.log" "core"
+  expect_file_has "owner: 2 件目も引く" "${c}/owners.log" "apps"
+  expect_file_has "owner: クレートの間に sleep 1" "${c}/sleep.log" "1"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  owners_set core RelOwner team:github:Org:Core
+  export CR_CRATES_IO_OWNERS=$'relowner\ngithub:org:core'
+  run_sut publish.sh precheck
+  expect_ok "owner: team を含み大文字小文字を吸収する"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_CRATES_IO_OWNERS="relowner otherone"
+  run_sut publish.sh precheck
+  expect_ok "owner: 期待の一部だけが owner でも成功（部分集合）"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  owners_set core intruder
+  run_sut publish.sh precheck
+  expect_fail "owner: 期待外の owner だけ" "has an owner that is not in crates-io-owners"
+  expect_out "owner: 件数だけを出す" "unexpected owners: 1"
+  expect_no_out "owner: 期待外の login を出さない" "intruder"
+  expect_absent "owner: to-publish を残さない" "${work}/to-publish"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  owners_set apps relowner intruder
+  run_sut publish.sh precheck
+  expect_fail "owner: 共同 owner の追加を検出" "has an owner that is not in crates-io-owners"
+  expect_no_out "owner: 共同 owner の login を出さない" "intruder"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  owners_set core team:github:relowner:core
+  run_sut publish.sh precheck
+  expect_fail "owner: kind の食い違い" "has an owner that is not in crates-io-owners"
+)
+for body in '{"users":[]}' '{"x":1}' '[]' '{"users":[{"kind":"user","login":"bad;login"}]}' '{"users":[{"kind":"bot","login":"relowner"}]}' '{"users":["relowner"]}'; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+  rm -f "${work}/to-publish"
+    printf '%s' "${body}" > "${STUB_OWNERS_DIR}/core"
+    run_sut publish.sh precheck
+    expect_fail "owner: 形式不正 ${body}" "the crates.io owners response is malformed"
+  )
+done
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export STUB_OWNERS_MODE=html
+  run_sut publish.sh precheck
+  expect_fail "owner: HTML の応答" "the crates.io owners response is malformed"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export STUB_OWNERS_MODE=empty
+  run_sut publish.sh precheck
+  expect_fail "owner: 本文が空" "unexpected response from the crates.io owners API"
+)
+for m in 302 403; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+  rm -f "${work}/to-publish"
+    export STUB_OWNERS_MODE="${m}"
+    run_sut publish.sh precheck
+    expect_fail "owner: HTTP ${m} は失敗" "unexpected response from the crates.io owners API"
+    if [ "$(cat "${c}/owners.count")" = 1 ]; then t_ok "owner: HTTP ${m} は再試行しない"; else t_ng "owner: HTTP ${m} は再試行しない"; fi
+  )
+done
+for m in fail 500 429; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+  rm -f "${work}/to-publish"
+    export STUB_OWNERS_MODE="${m}"
+    run_sut publish.sh precheck
+    expect_fail "owner: ${m} が続くと失敗" "failed to query the crates.io owners"
+    if [ "$(cat "${c}/owners.count")" = 3 ]; then t_ok "owner: ${m} は 3 回で打ち切る"; else t_ng "owner: ${m} の試行回数"; fi
+    expect_file_has "owner: ${m} の再試行の間に sleep 2" "${c}/sleep.log" "2"
+    expect_absent "owner: ${m} で to-publish を残さない" "${work}/to-publish"
+  )
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+  rm -f "${work}/to-publish"
+    export STUB_OWNERS_MODE="${m}x1"
+    run_sut publish.sh precheck
+    expect_ok "owner: ${m} の後に成功すれば続行"
+  )
+done
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  run_sut publish.sh precheck
+  expect_fail "owner: oidc の 404 は失敗" "does not exist on crates.io; publish the first version with auth: token"
+  expect_out "owner: 404 のクレート名" "crate: apps"
+  expect_absent "owner: 404 で to-publish を残さない" "${work}/to-publish"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  export CR_AUTH=token
+  run_sut publish.sh precheck
+  expect_ok "owner: token の 404 は続行"
+  expect_out "owner: token の 404 の notice" "does not exist on crates.io yet"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_AUTH=token CR_CRATES_IO_OWNERS=""
+  run_sut publish.sh precheck
+  expect_ok "owner: token で空なら照合を飛ばす"
+  expect_out "owner: 飛ばす notice" "the owner check is skipped"
+  expect_file_lacks "owner: curl を呼ばない" "${c}/curl.log" "crates.io/api"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_CRATES_IO_OWNERS=""
+  run_sut publish.sh precheck
+  expect_fail "owner: oidc で空は失敗" "crates-io-owners is required when auth is oidc"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_AUTH=bogus
+  run_sut publish.sh precheck
+  expect_fail "owner: auth の不正値は失敗" "auth must be oidc or token"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  owners_set core intruder
+  run_sut publish.sh precheck
+  expect_fail "owner: 公開済みで飛ばすクレートも照合する" "has an owner that is not in crates-io-owners"
+)

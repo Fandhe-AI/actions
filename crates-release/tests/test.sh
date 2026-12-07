@@ -139,13 +139,39 @@ out="" url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
-    -w | --max-time | --proto) shift ;;
+    -w | --max-time | --proto | -H | -A) shift ;;
     -*) ;;
     *) url="$1" ;;
   esac
   shift
 done
 echo "curl ${url}" >> "${STUB_STATE}/curl.log"
+echo "curl-args $*" >> "${STUB_STATE}/curl.args"
+case "${url}" in
+  https://crates.io/api/v1/crates/*/owners)
+    n="${url#https://crates.io/api/v1/crates/}"
+    n="${n%/owners}"
+    echo "${n}" >> "${STUB_STATE}/owners.log"
+    cnt="$(cat "${STUB_STATE}/owners.count" 2> /dev/null || echo 0)"
+    echo $((cnt + 1)) > "${STUB_STATE}/owners.count"
+    mode="${STUB_OWNERS_MODE-}"
+    # fail1 / 500x1 / 429x1: 最初の 1 回だけ失敗する
+    case "${mode}" in
+      *x1) if [ "${cnt}" -eq 0 ]; then mode="${mode%x1}"; else mode=""; fi ;;
+    esac
+    case "${mode}" in
+      fail) exit 6 ;;
+      500) echo oops > "${out}"; printf '500'; exit 0 ;;
+      429) echo slow > "${out}"; printf '429'; exit 0 ;;
+      302) : > "${out}"; printf '302'; exit 0 ;;
+      403) echo no > "${out}"; printf '403'; exit 0 ;;
+      empty) : > "${out}"; printf '200'; exit 0 ;;
+      html) echo '<html>not json</html>' > "${out}"; printf '200'; exit 0 ;;
+    esac
+    if [ -f "${STUB_OWNERS_DIR}/${n}" ]; then cp "${STUB_OWNERS_DIR}/${n}" "${out}"; printf '200'; else : > "${out}"; printf '404'; fi
+    exit 0
+    ;;
+esac
 if [ -f "${STUB_STATE}/curl.fail" ] && [ "$(cat "${STUB_STATE}/curl.fail")" -gt 0 ]; then
   echo $(($(cat "${STUB_STATE}/curl.fail") - 1)) > "${STUB_STATE}/curl.fail"
   exit 6
@@ -189,11 +215,11 @@ t_ng() {
 
 new_case() {
   c="$(mktemp -d "${ROOT}/case.XXXXXX")"
-  export RUNNER_TEMP="${c}/rt" CARGO_TARGET_DIR="${c}/target" STUB_INDEX_DIR="${c}/index" STUB_META="${c}/meta.json"
+  export RUNNER_TEMP="${c}/rt" CARGO_TARGET_DIR="${c}/target" STUB_INDEX_DIR="${c}/index" STUB_OWNERS_DIR="${c}/owners" STUB_META="${c}/meta.json"
   export CARGO_LOG="${c}/cargo.log" STUB_STATE="${c}" GITHUB_OUTPUT="${c}/gh-output" GITHUB_STEP_SUMMARY="${c}/summary"
   export RUNNER_OS=Linux CR_WORKSPACE_DIR=.
   work="${RUNNER_TEMP}/crates-release"
-  mkdir -p "${work}" "${STUB_INDEX_DIR}" "${c}/co"
+  mkdir -p "${work}" "${STUB_INDEX_DIR}" "${STUB_OWNERS_DIR}" "${c}/co"
   : > "${CARGO_LOG}"
   : > "${GITHUB_OUTPUT}"
   : > "${GITHUB_STEP_SUMMARY}"
@@ -304,12 +330,27 @@ idx_add() { # <name> <version> <cksum>
   jq -n -c --arg n "$1" --arg v "$2" --arg c "$3" '{name: $n, vers: $v, cksum: $c}' >> "${f}"
 }
 
+# owners API の応答を作る: owners_set <crate> <kind:login>...（kind 省略は user）
+owners_set() {
+  local n="$1" o
+  shift
+  for o in "$@"; do
+    case "${o}" in
+      user:* | team:*) printf '%s\t%s\n' "${o%%:*}" "${o#*:}" ;;
+      *) printf 'user\t%s\n' "${o}" ;;
+    esac
+  done | jq -R -s -c '{users: (split("\n") | map(select(length > 0) | split("\t") | {id: 1, kind: .[0], login: .[1], name: "Leaky Name", avatar: "x", url: "x"}))}' > "${STUB_OWNERS_DIR}/${n}"
+}
+
 # 公開系のスクリプトの前提（plan・crates_json・開始時刻・環境）。名前は 4 文字以上（index のパスのため）
 pub_setup() {
   new_case
   plan_write "${V}" core apps
   CR_CRATES_JSON="$(crates_json "${V}" core apps)"
   export CR_CRATES_JSON CR_VERSION="${V}" CR_AUTH=oidc CR_PUBLISH_TIMEOUT_MINUTES=60 CR_RATE_LIMIT_RETRIES=2 CR_RATE_LIMIT_WAIT_SECONDS=30
+  owners_set core relowner
+  owners_set apps relowner
+  export CR_CRATES_IO_OWNERS=relowner
   printf 'core\napps\n' > "${work}/to-publish"
   date +%s > "${RUNNER_TEMP}/crates-release-started"
   date +%s > "${work}/auth-started"
