@@ -468,8 +468,6 @@ ow_case() {
   (
     pub_setup
     rm -f "${work}/to-publish"
-  rm -f "${work}/to-publish"
-    rm -f "${work}/to-publish"
     for kv in "$@"; do export "${kv}"; done
     run_sut publish.sh precheck
     if [ "${want}" = ok ]; then
@@ -537,7 +535,6 @@ for body in '{"users":[]}' '{"x":1}' '[]' '{"users":[{"kind":"user","login":"bad
   (
     pub_setup
     rm -f "${work}/to-publish"
-  rm -f "${work}/to-publish"
     printf '%s' "${body}" > "${STUB_OWNERS_DIR}/core"
     run_sut publish.sh precheck
     expect_fail "owner: 形式不正 ${body}" "the crates.io owners response is malformed"
@@ -561,7 +558,6 @@ for m in 302 403; do
   (
     pub_setup
     rm -f "${work}/to-publish"
-  rm -f "${work}/to-publish"
     export STUB_OWNERS_MODE="${m}"
     run_sut publish.sh precheck
     expect_fail "owner: HTTP ${m} は失敗" "unexpected response from the crates.io owners API"
@@ -572,7 +568,6 @@ for m in fail 500 429; do
   (
     pub_setup
     rm -f "${work}/to-publish"
-  rm -f "${work}/to-publish"
     export STUB_OWNERS_MODE="${m}"
     run_sut publish.sh precheck
     expect_fail "owner: ${m} が続くと失敗" "failed to query the crates.io owners"
@@ -583,7 +578,6 @@ for m in fail 500 429; do
   (
     pub_setup
     rm -f "${work}/to-publish"
-  rm -f "${work}/to-publish"
     export STUB_OWNERS_MODE="${m}x1"
     run_sut publish.sh precheck
     expect_ok "owner: ${m} の後に成功すれば続行"

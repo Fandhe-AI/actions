@@ -136,6 +136,7 @@ EOF
 cat > "${ROOT}/bin/curl" << 'EOF'
 #!/usr/bin/env bash
 out="" url=""
+echo "curl-args $*" >> "${STUB_STATE}/curl.args"
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
@@ -146,7 +147,6 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "curl ${url}" >> "${STUB_STATE}/curl.log"
-echo "curl-args $*" >> "${STUB_STATE}/curl.args"
 case "${url}" in
   https://crates.io/api/v1/crates/*/owners)
     n="${url#https://crates.io/api/v1/crates/}"
