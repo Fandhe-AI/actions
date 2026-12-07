@@ -112,4 +112,4 @@ jobs:
 
 **受容の範囲外**（従来どおり P0/P1）: 外部の fork の PR が承認なしに workflow を動かせる構成への変更（実行承認の設定を緩める前提の設計など）、`pull_request_target` など secrets が露出するトリガーの追加、検査の fail-closed 構造（取得の失敗・検査対象 0 件を失敗にする等）の fail-open 化、必須チェックの job 名を変えて check が出なくなる変更。
 
-**現状の注記（2026-12-07、#445 の置き換え後）**: 必須チェックは `ci-complete`・`validate manifests`・`ai-review / ai-review-gate` の 3 件（strict は true。`Cursor Bugbot` は 2026-12-07 に契約を終了し、必須チェックから外した）。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、秘密情報の混入検査の check は必須チェックに含まれない。上の設計の記述は 2026-12-02 の判断時のもの。`ci-complete`（`ci.yml`）も PR の版の workflow で動く check である。この注記は受容の範囲を広げない。`ci-complete` などをこの受容に含めるかはオーナーが判断する。
+**現状の注記（2026-12-07、#445 の置き換え後）**: 必須チェックは `ci-complete`・`validate manifests`・`ai-review / ai-review-gate` の 3 件（strict は true）。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、秘密情報の混入検査の check は必須チェックに含まれない。上の設計の記述は 2026-12-02 の判断時のもの。`ci-complete`（`ci.yml`）も PR の版の workflow で動く check である。この注記は受容の範囲を広げない。`ci-complete` などをこの受容に含めるかはオーナーが判断する。
