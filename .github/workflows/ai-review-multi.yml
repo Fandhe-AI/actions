@@ -17,7 +17,7 @@ name: AI PR review multi (reusable)
 #   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
 #   資格情報を読む。GitHub 側の Actions variable・secret で
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
-# - local-llm（openai-compatible。#368）は gate の外（観察中）。ai-review.yml の `fixed-home-dir: true` の
+# - local-llm（openai-compatible。#368）は gate の外（観察中。2026-12-07 から一時停止中〔入力 local-llm の既定 false〕）。ai-review.yml の `fixed-home-dir: true` の
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
 #   variable・secret は使わない）。ランナーはラベル `llm`。指摘はまとめのコメントだけに載せ
 #   （inline-comments: false。スレッドを作らず触らない〔どのスレッドも resolve・unresolve しない〕）、
@@ -106,6 +106,13 @@ on:
         type: number
         required: false
         default: 30
+      local-llm:
+        description: >-
+          gate の外の local-llm のレビューを走らせる。2026-12-07 から一時停止中のため既定は false
+          （接続先の同時処理数の見直しで再起動と負荷試験を繰り返す間。再開は既定を true に戻す）
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -152,7 +159,10 @@ jobs:
 
   # local LLM（ゲートウェイ経由。#368）。gate の外（観察中）: ai-review-gate の needs・PROVIDERS に入れない。
   # 接続先とキーはランナー内の設定ファイル（/opt/llm/llm.json）から読み、secret は渡さない
+  # 一時停止中（2026-12-07〜）: 入力 local-llm の既定を false にして走らせない（skipped になる。
+  # gate の外なので gate の判定は変わらない）。再開は入力の既定を true に戻す
   local-llm:
+    if: inputs.local-llm
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
     permissions:
       contents: read

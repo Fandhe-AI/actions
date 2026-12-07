@@ -512,6 +512,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   取り消し）、`ai-review-gate` もその間は結果が出ない
 - 各 provider のジョブ ID（`codex` / `antigravity` / `local-llm`）が check 名の 2 段目になる（例
   `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
+- local-llm は 2026-12-07 から一時停止中（入力 `local-llm`〔boolean〕の既定を `false` にして skipped。接続先の同時処理数の見直しの間。再開は既定を `true` に戻す）。
 - local-llm は `ai-review-gate` の `needs`・`PROVIDERS` に入れていない（観察中）。必須に入れるときは gate の
   3 か所に足し、`inline-comments: false` を外す。local-llm の check（`ai-review / local-llm / …`）は
   P0/P1 の指摘・要求の失敗・レビュー未完了のときは失敗（赤）になるので、利用側の必須チェックにはしない
