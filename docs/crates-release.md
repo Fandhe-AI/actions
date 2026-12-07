@@ -438,11 +438,11 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 対象 | 共通側に入れるか | 手段 | 要る権限 | 理由 |
 |---|---|---|---|---|
 | 実行 ref の制限 | 入れる | `guard-inputs.sh` で `github.ref` を default branch と完全一致で照合 | 追加なし（コンテキストの値だけで API を呼ばない） | 設定ミス（branch policy が外れた・広がった）と、他ブランチからの dispatch を共通側で止められる。入力にしないのは、呼び出し側が広げられる面を増やさないため（全リポジトリの policy は `main` だけで、他の ref から公開する要件が無い。入力は後から後方互換で足せる）。文字列 `refs/heads/main` の固定にしないのは、default branch の名前が違うリポジトリにも合わせるため |
-| environment の保護（required reviewers・branch policy）の確認 | 入れない（今回） | 呼び出し側の別 guard ジョブ（`crates-release/README.md` 参照） | `GET environments/{name}` に `actions: read`（文書の権限表と fandhe-browser の guard の実例による見込み） | 下の 4 点 |
+| environment の保護（required reviewers・branch policy）の確認 | 入れない（今回） | 呼び出し側の別 guard ジョブ（`crates-release/README.md` 参照） | `GET environments/{name}` と `GET environments/{name}/deployment-branch-policies` に `actions: read`（文書の権限表と fandhe-browser の guard の実例による見込み） | 下の 4 点 |
 
 - ref の制限の限界: 呼び出し側の `release.yml` を書き換えられる者は、共通側を呼ばずに公開できる（§7.3 の帰結は変わらない）。防げるのは設定ミスと、書き込み権限を持たない経路からの起動。
 - 確認を見送る理由: (1) `actions: read` を足すには呼び出し側の `uses:` のジョブの権限を増やす必要があり、§7.5 の最小権限と各リポジトリの契約テストとぶつかる（publish ジョブは呼び出し側の権限をそのまま使う）。(2) `contents: read` だけで読めるかは未確認（§10）。(3) 書き込み権限を持つ者は共通側の呼び出しを外せるので、共通側で確かめても防げるのは保護ルールを外す設定ミスの検出までで、呼び出し側の別ジョブでも同じ価値が得られる。(4) 匿名の API では読まない: 公開 repo の environment は匿名で 200 が返ることを 2026-12-07 に確認したが、IP ごとに 60 回/時の上限があり GitHub ホステッド runner は IP を共有する。fail-closed なら偽陽性の失敗、fail-open なら確認として意味がなく、private repo では読めない。
-- 代わりに、呼び出し側に `contents: read` と `actions: read` だけを持つ guard ジョブを置き、`uses:` のジョブを `needs: guard` にすることを推奨する（`actions: read` は guard にだけ付け、publish ジョブの権限は増やさない）。ひな形は fandhe-browser の `release.yml` の guard ジョブと `scripts/release.sh`。例は `crates-release/README.md`。
+- 代わりに、呼び出し側に `contents: read` と `actions: read` だけを持つ guard ジョブを置き、`uses:` のジョブを `needs: guard` にすることを推奨する（`actions: read` は guard にだけ付け、publish ジョブの権限は増やさない）。ひな形は fandhe-browser の `release.yml` の guard ジョブと `scripts/release.sh`。例は `crates-release/README.md` で、branch policy のルールが default branch の名前ちょうど 1 件であることまで確かめる（`*` などへ広げた設定や「Protected branches only」は失敗にする）。
 - 再検討の条件: `contents: read` だけの `GITHUB_TOKEN` で読めると §10 の手順で確かめられたら、別 issue で package ジョブへの組み込みを検討する。
 
 ### 7.5 権限

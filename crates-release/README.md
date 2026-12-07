@@ -37,7 +37,8 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 ### 1. environment を作る
 
 呼び出し側のリポジトリに `crates-io-release`（`environment` 入力と同じ名前）を作り、required reviewers と
-deployment branch policy（default branch と揃える）を設定する。
+deployment branch policy を設定する。branch policy は「Selected branches and tags」にし、default branch の名前と
+完全一致する branch のルールを 1 件だけ置く（「Protected branches only」は保護されたブランチ全部を許すので使わない）。
 
 ### 2. 認証を用意する（どちらか一方）
 
@@ -69,7 +70,7 @@ deployment branch policy（default branch と揃える）を設定する。
 共通側は environment の保護ルール（required reviewers・deployment branch policy）を確かめない。設定を外される
 ミスを検出するため、呼び出し側に guard ジョブを置き、`uses:` のジョブを `needs: guard` にする。
 `actions: read` は guard にだけ付け、`uses:` のジョブの権限は増やさない。fandhe-browser の `release.yml` の
-guard ジョブと `scripts/release.sh` がひな形（設計文書 §7.4）。
+guard ジョブと `scripts/release.sh` を元に、許可するブランチを default branch に限る確認を足した例（設計文書 §7.4）。
 
 ```yaml
   guard:
@@ -87,15 +88,28 @@ guard ジョブと `scripts/release.sh` がひな形（設計文書 §7.4）。
           ENV_NAME: crates-io-release
         run: |
           set -euo pipefail
-          gh api "repos/${REPO}/environments/${ENV_NAME}" > env.json
+          fail() { echo "::error::environment protection is not configured"; exit 1; }
+          default_branch=$(gh api "repos/${REPO}" --jq '.default_branch | strings') || fail
+          [[ "${default_branch}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || fail
+          gh api "repos/${REPO}/environments/${ENV_NAME}" > env.json || fail
           jq -e '
             ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length) >= 1
-            and (.deployment_branch_policy != null)
-            and ((.deployment_branch_policy.protected_branches == true) or (.deployment_branch_policy.custom_branch_policies == true))
-          ' env.json > /dev/null || { echo "::error::environment protection is not configured"; exit 1; }
+            and .deployment_branch_policy.protected_branches == false
+            and .deployment_branch_policy.custom_branch_policies == true
+          ' env.json > /dev/null || fail
+          gh api --paginate "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
+            --jq '.branch_policies[]' > policies.json || fail
+          jq -e -n --arg branch "${default_branch}" --slurpfile p policies.json '
+            ($p | length) == 1 and $p[0].type == "branch" and $p[0].name == $branch
+          ' > /dev/null || fail
 ```
 
-- 読めない（200 以外）ときも失敗する（fail-closed）。`mode: dry-run-only` では動かさない。
+- 確かめること: required reviewers が 1 人以上いる。branch policy が「Selected branches and tags」
+  （`custom_branch_policies == true` かつ `protected_branches == false`）で、そのルールがちょうど 1 件・
+  `type` が `branch`・`name` が default branch と完全一致する。`*` などのパターンへ広げた設定・tag のルール・
+  2 件以上のルール・「Protected branches only」（保護されたブランチ全部を許す）は失敗にする。
+- 読めない（200 以外）・形が崩れている（`branch_policies` が無い・`type` が無いなど）・default branch が
+  取れないときも失敗する（fail-closed）。`mode: dry-run-only` では動かさない。
 - `uses:` のジョブには `needs: guard` を付ける。guard が skipped のとき（dry-run-only）も進めるよう
   `if: ${{ !failure() && !cancelled() }}` を併せて付ける。
 
