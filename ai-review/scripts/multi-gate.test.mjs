@@ -155,7 +155,7 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
   assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
-  // 一時停止中（2026-12-07〜）: 入力 local-llm（既定 false）を ai-review.yml の enabled へ渡して走らせるかを決める
+  // 入力 local-llm（既定 true。2026-12-07 に一時停止、2026-12-08 に再開）を ai-review.yml の enabled へ渡して走らせるかを決める
   assert.ok(b.includes('      enabled: ${{ inputs.local-llm }}'), 'local-llm: enabled: ${{ inputs.local-llm }} が無い');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
@@ -250,13 +250,13 @@ test('enabled を渡すのは local-llm だけ（gate の対象の provider は�
   }
 });
 
-test('multi の入力 local-llm は boolean で既定 false（一時停止中）', () => {
+test('multi の入力 local-llm は boolean で既定 true（2026-12-08 に再開）', () => {
   const at = workflow.indexOf('      local-llm:');
   assert.ok(at >= 0, '入力 local-llm が無い');
   const body = [];
   for (let i = at + 1; i < workflow.length && /^ {8}/.test(workflow[i]); i += 1) body.push(workflow[i].trim());
   assert.ok(body.includes('type: boolean'), body.join('\n'));
-  assert.ok(body.includes('default: false'), body.join('\n'));
+  assert.ok(body.includes('default: true'), body.join('\n'));
 });
 
 test('multi が ai-review.yml へ渡す with: のキーは、すべて ai-review.yml の inputs にある', () => {
