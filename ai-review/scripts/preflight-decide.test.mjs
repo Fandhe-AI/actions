@@ -314,7 +314,7 @@ test('antigravity: fixed-home-dir: true で /opt/antigravity を使い、既定�
   const r = decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true' });
   reviews(r, 'home-dir', '/opt/antigravity');
   assert.equal(r.outputs.mode, 'agentic');
-  assert.equal(r.outputs.model, 'gemini-4-neon-low');
+  assert.equal(r.outputs.model, 'gemini-4-neon-medium');
   assert.equal(r.outputs['cli-version'], '1.5.25');
   assert.equal(r.outputs.effort, '');
   assert.equal(r.outputs['reviewer-id'], 'antigravity');
@@ -573,7 +573,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
       RUNNER_TEMP: runnerTemp,
       AI_REVIEW_PROVIDER: 'antigravity',
       AI_REVIEW_MODE: 'agentic',
-      AI_REVIEW_MODEL: 'gemini-4-neon-low',
+      AI_REVIEW_MODEL: 'gemini-4-neon-medium',
       AI_REVIEW_REASONING_EFFORT: '',
       AI_REVIEW_AUTH_MODE: 'home-dir',
       AI_REVIEW_HOME_DIR: home,
@@ -639,7 +639,7 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   assert.ok(argv.includes('--disable-slash-commands'));
   assert.match(argValue(argv, '--print-timeout'), /^1560s$/);
   assert.equal(argValue(argv, '--add-dir'), r.input);
-  assert.equal(argValue(argv, '--model'), 'gemini-4-neon-low');
+  assert.equal(argValue(argv, '--model'), 'gemini-4-neon-medium');
   assert.ok(!argv.includes('--dangerously-skip-permissions'));
   const settings = JSON.parse(argValue(argv, '--settings'));
   assert.equal(settings.agentMode, '');

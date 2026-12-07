@@ -17,7 +17,7 @@ provider は 2 方式に分かれる。
 | `codex` | agentic | CLI 0.170.0（0.131.0 以上） | `codex exec --sandbox read-only`（bubblewrap） | `--output-schema` | `codex`（用途ラベル） | `gpt-6.1-sol`（effort `low`） | home-dir（`CODEX_HOME`、変数 `CODEX_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/codex`）または API_KEY（OpenAI、`CODEX_API_KEY` として渡す） |
 | `claude` | agentic | CLI 2.1.280 | `claude -p --restricted --safe-mode --tools Read,Grep,Glob --permission-mode dontAsk` | `--json-schema` | `claude`（用途ラベル） | `claude-sonnet-5`（effort `low`） | home-dir（`CLAUDE_CONFIG_DIR`、変数 `CLAUDE_HOME_DIR`）または API_KEY（Anthropic API キー → `ANTHROPIC_API_KEY`、`claude setup-token` の OAuth トークン `sk-ant-oat…` → `CLAUDE_CODE_OAUTH_TOKEN`） |
 | `gemini` | agentic | CLI 0.60.0 | `gemini -p -o json --approval-mode plan --admin-policy`（読み取り系ツール以外を全拒否。Web 検索・取得も拒否） | 非対応。指示文 + `normalize-output.mjs` で検証 | `gemini`（用途ラベル） | CLI 既定（自動ルーティング） | home-dir（`GEMINI_CLI_HOME`、変数 `GEMINI_HOME_DIR`。`fixed-home-dir: true` で変数が無ければ `/opt/gemini`）または API_KEY（`GEMINI_API_KEY`） |
-| `antigravity` | agentic | Antigravity CLI（`agy`）1.5.25（版付きの tarball を workflow に固定した sha512 で照合） | `agy -p --settings`（この実行だけの拒否の規則: `write_file(*)`・`command(*)`・`read_url(*)`・`execute_url(*)`・`mcp(*)`・資格情報の置き場所の `read_file`。Web 検索 `search_web` は許可） | `--json-schema`（`status` が `SUCCESS` で `structured_output` があるときだけ成功） | `antigravity`（用途ラベル） | `gemini-4-neon-low`（effort は slug の末尾） | `fixed-home-dir: true` の `/opt/antigravity` だけ（`HOME` として使い、読み取り専用で mount。変数・API_KEY は使わない） |
+| `antigravity` | agentic | Antigravity CLI（`agy`）1.5.25（版付きの tarball を workflow に固定した sha512 で照合） | `agy -p --settings`（この実行だけの拒否の規則: `write_file(*)`・`command(*)`・`read_url(*)`・`execute_url(*)`・`mcp(*)`・資格情報の置き場所の `read_file`。Web 検索 `search_web` は許可） | `--json-schema`（`status` が `SUCCESS` で `structured_output` があるときだけ成功） | `antigravity`（用途ラベル） | `gemini-4-neon-medium`（effort は slug の末尾） | `fixed-home-dir: true` の `/opt/antigravity` だけ（`HOME` として使い、読み取り専用で mount。変数・API_KEY は使わない） |
 | `grok` | api | xAI API（OpenAI 互換 `https://api.x.ai/v1`） | ツール自体を渡さない | `response_format: json_schema`（strict） | private: `gha-pool` / public: `ubuntu-latest` | 必須（`model` 入力） | API_KEY 必須（xAI API キー） |
 | `openai-compatible` | api | vLLM / SGLang 等の local LLM、Gemini の OpenAI 互換 endpoint 等 | ツール自体を渡さない | `api-response-format`（json_schema/json_object/none） | private: `gha-pool` / public: `ubuntu-latest`（multi の local-llm は `llm`） | 必須（`model` 入力） | `api-base-url`（Actions variable `AI_REVIEW_API_BASE_URLS` の許可リストと完全一致）+ `model` 必須、API_KEY 任意。`fixed-home-dir: true` では設定ファイル方式（`/opt/llm/llm.json` から接続先とキーを読む。variable・secret は使わない） |
 
@@ -377,7 +377,8 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   操作の拒否・失敗でも 0 で終わるため）。`response`（応答の本文）へは倒さない。終了コード 3 は
   `--print-timeout` 切れとして失敗にする。ログには `status`・`finished_reason`・`error` の要約だけを
   出し、`response`・`conversation_id` は出さない
-- **model / effort**: 既定 `gemini-4-neon-low`（2026-12-05 オーナー判断）。`model` で上書きできる。
+- **model / effort**: 既定 `gemini-4-neon-medium`（2026-12-07 オーナー判断で全 repo の既定を medium に変更。
+  2026-12-05 のオーナー判断で `gemini-4-neon-low` から始めた）。`model` で上書きできる。
   effort は slug の末尾で選び、`reasoning-effort` は受け付けない（`--effort` と slug の組み合わせは
   確かめていないため）
 - **作業ツリー**: `.agents` に加えて `.agent`・`_agents`・`_agent` を消し（試験で、4 つとも hooks・MCP・
@@ -605,7 +606,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `reviewer-name` | - | （空。Codex/Claude/Gemini/Antigravity/Grok/LLM） | PR レビュー見出しの表示名 |
 | `runner` | - | （空 → 既定ロジック） | review ジョブの runner。単一ラベルまたは JSON 配列（既定は「runner の切り替え」節。API provider の private は `gha-pool`） |
 | `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `gha-pool` / public: `ubuntu-latest`。`gha-pool` の付いたランナーが無いと待ち続ける） |
-| `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-low`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
+| `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-medium`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex・claude は `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini・antigravity は非対応（antigravity は `model` の slug の末尾で選ぶ） |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。codex は 0.131.0 以上（`--ephemeral` のため）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
 | `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key`（antigravity は `api-key` 非対応。openai-compatible の設定ファイル方式では `auto` のまま） |

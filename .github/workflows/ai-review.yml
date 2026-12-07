@@ -124,7 +124,7 @@ on:
       model:
         description: >-
           モデル名。既定 codex: gpt-6.1-sol / claude: claude-sonnet-5 / gemini: CLI の既定
-          （自動ルーティング）/ antigravity: gemini-4-neon-low（agy models の slug。effort は
+          （自動ルーティング）/ antigravity: gemini-4-neon-medium（agy models の slug。effort は
           slug の末尾で選ぶ）。grok / openai-compatible では必須
         type: string
         required: false
@@ -460,10 +460,11 @@ jobs:
             # gpt-6.1-sol は codex CLI 0.159.1 以降で利用可（def_version と揃えて上げる）。gpt-6.2-sol はレビュー指摘の質が下がったため既定から外した
             codex) def_model=gpt-6.1-sol ;;
             claude) def_model=claude-sonnet-5 ;;
-            # Gemini 4 Neon・effort low（2026-12-05 オーナー判断。codex の low と同じく quota を見て始める）。
+            # Gemini 4 Neon・effort medium（2026-12-07 オーナー判断で全 repo の既定を medium に。2026-12-05 は
+            # codex の low と同じく quota を見て low で始めた）。
             # agy の headless の既定モデルは文書に無く変わりうるため、CLI の既定に頼らず明示する。
             # effort はモデルの slug の末尾（-low 等）で選ぶ（reasoning-effort input は受け付けない）
-            antigravity) def_model=gemini-4-neon-low ;;
+            antigravity) def_model=gemini-4-neon-medium ;;
             *) def_model="" ;;
           esac
           model="${MODEL:-${def_model}}"
@@ -493,7 +494,7 @@ jobs:
               codex) effort_re='^(low|medium|high|xhigh|max|ultra)$' ;;
               claude) effort_re='^(low|medium|high|xhigh|max)$' ;;
               gemini) fail "gemini provider は reasoning-effort に対応していません（空にしてください）" ;;
-              # agy の effort はモデルの slug の末尾で決まる（例 gemini-4-neon-low）。--effort と slug の
+              # agy の effort はモデルの slug の末尾で決まる（例 gemini-4-neon-medium）。--effort と slug の
               # 組み合わせの挙動は確かめていないため、別の指定で二重に決めさせない
               antigravity) fail "antigravity provider は reasoning-effort に対応していません（effort は model の slug の末尾で選んでください。例 gemini-4-neon-high）" ;;
               *) effort_re='^(minimal|low|medium|high|xhigh|max)$' ;;
