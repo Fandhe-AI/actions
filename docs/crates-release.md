@@ -496,11 +496,11 @@ Phase 3（#418）で、所有者が crates.io の画面で Trusted Publishing �
 
 | リポジトリ | Repository owner | Repository name | Workflow filename | Environment name | 呼び出し側の `release.yml`（default branch） | environment `crates-io-release` の現状 | #420 での扱い |
 |---|---|---|---|---|---|---|---|
-| fandhe-backend | `Fandhe-AI` | `fandhe-backend` | `release.yml` | `crates-io-release` | 1 ジョブ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main`（branch）と `v*`（tag） | 登録する |
-| fandhe-ai | `Fandhe-AI` | `fandhe-ai` | `release.yml` | `crates-io-release` | 1 ジョブ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する |
-| fandhe-browser | `Fandhe-AI` | `fandhe-browser` | `release.yml` | `crates-io-release` | 2 ジョブ（本体 `workspace-dir: .` と Servo ホスト `workspace-dir: servo-host`）。どちらも `environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する（servo-host のクレートも同じ値） |
-| fandhe-db | `Fandhe-AI` | `fandhe-db` | `release.yml` | `crates-io-release` | 1 ジョブ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy なし（全ブランチから使える） | 登録する |
-| fandhe-frontend | `Fandhe-AI` | `fandhe-frontend` | `release.yml` | `crates-io-release` | 1 ジョブ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers なし（`release.yml` のコメントで #3922 の判断とされる）。branch policy は `main` | 登録済みの確認だけ（§12.5） |
+| fandhe-backend | `Fandhe-AI` | `fandhe-backend` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main`（branch）と `v*`（tag） | 登録する |
+| fandhe-ai | `Fandhe-AI` | `fandhe-ai` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する |
+| fandhe-browser | `Fandhe-AI` | `fandhe-browser` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 2 つ（本体 `workspace-dir: .` と Servo ホスト `workspace-dir: servo-host`）。どちらも `environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する（servo-host のクレートも同じ値） |
+| fandhe-db | `Fandhe-AI` | `fandhe-db` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy なし（全ブランチ・タグから使える） | 登録する |
+| fandhe-frontend | `Fandhe-AI` | `fandhe-frontend` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers なし（`release.yml` のコメントで #3922 の判断とされる）。branch policy は `main` | 登録済みの確認だけ（§12.5） |
 
 fandhe-container・fandhe-edge-model は公開対象が 0 件（§12.2）なので対象なし。
 
@@ -513,9 +513,10 @@ fandhe-container・fandhe-edge-model は公開対象が 0 件（§12.2）なの�
 environment について:
 
 - crates.io は、登録に Environment name があるときだけ OIDC トークンの `environment` との一致を求める（§7.3）。画面では「Environment name (optional)」だが、空にしない。空だと environment の保護ルールを通らないジョブからの公開も照合を通る。
-- 呼び出し側に `crates-io-release` が無いリポジトリは、登録の前に所有者が required reviewers と `main` 限定の deployment branch policy 付きで作る（publish の run が無い environment を参照すると、保護ルールの無い environment が自動で作られる）。2026-12-07 の時点では対象の 4 リポジトリすべてにある。
+- 呼び出し側に `crates-io-release` が無いリポジトリは、登録の前に所有者が required reviewers と `main` 限定の deployment branch policy 付きで作る（存在しない environment をジョブが参照すると、GitHub が保護ルールの無い environment を自動で作る）。2026-12-07 の時点では対象の 4 リポジトリすべてにある。
 - fandhe-db の environment には branch policy が無い。§7.4 の「main からだけ公開」は branch policy で行う設計なので、所有者が #421 の前に `main` 限定の policy を足すかを判断する。
 - fandhe-backend の branch policy の `v*`（tag）は、タグの push での起動をやめる前（§1）の許可。外すかは所有者が判断する。
+- 4 リポジトリの required reviewers はどれも `prevent_self_review: false`（起動した本人が承認できる）。§7.3 のとおり防御は environment の保護ルールなので、自己承認を許すかも所有者が判断する。
 
 ### 12.2 対象クレート
 
@@ -541,12 +542,12 @@ git -C "${repo}" rev-parse HEAD
 | fandhe-browser | `2c30f0372f4ed664f746ee00311a39321e7186cd` | `.` | 8 | `fandhe-browser-ai`、`fandhe-browser-cdp`、`fandhe-browser-cli`、`fandhe-browser-core`、`fandhe-browser-js`、`fandhe-browser-mcp`、`fandhe-browser-profile`、`fandhe-browser-render` |
 | fandhe-browser | `2c30f0372f4ed664f746ee00311a39321e7186cd` | `servo-host` | 1 | `fandhe-browser-servo-host` |
 | fandhe-db | `573857ab4082da7ea63395cb31a8a4da31f9b493` | `.` | 2 | `fandhe-db-engine`、`fandhe-db-wire-server` |
-| fandhe-frontend | `359e60ef2f30a07d497206c6ccc564326d919e53` | `.` | 14 | `fandhe-animation`、`fandhe-frontend-animation`、`fandhe-frontend-app`、`fandhe-frontend-cli`、`fandhe-frontend-core`、`fandhe-frontend-dist-server`、`fandhe-frontend-headless-ui`、`fandhe-frontend-interactive`、`fandhe-frontend-pre-styled-ui`、`fandhe-frontend-server`、`fandhe-frontend-wasm-client`、`fandhe-frontend-wasm-full`、`fandhe-frontend-wasm-thin`、`fandhe-frontend-wireframe-ui` |
+| fandhe-frontend | `365614de09b4e897e5ffdf01de02b4e9b5e54743` | `.` | 14 | `fandhe-animation`、`fandhe-frontend-animation`、`fandhe-frontend-app`、`fandhe-frontend-cli`、`fandhe-frontend-core`、`fandhe-frontend-dist-server`、`fandhe-frontend-headless-ui`、`fandhe-frontend-interactive`、`fandhe-frontend-pre-styled-ui`、`fandhe-frontend-server`、`fandhe-frontend-wasm-client`、`fandhe-frontend-wasm-full`、`fandhe-frontend-wasm-thin`、`fandhe-frontend-wireframe-ui` |
 
 - fandhe-container（`ea99f2005f05386b3b3967210fdca2150762af54`）・fandhe-edge-model（`b1e399c7c3e4d701d3805a2aa1ccc0235f1d2497`）は、同じコマンドで 0 件（全パッケージが `publish = false`）のため対象なし。
-- 各一覧は、その `release.yml` の `crate` の `options:`（`all` を除く）と一致する。fandhe-backend は `options: [all]`（`workspace: true`）だけで、workspace の公開できるメンバー全部が対象になる。
+- 各一覧は、その `release.yml` の `crate` の `options:`（`all` を除く）と一致する（fandhe-browser は 1 本の `options:` が 2 つの workspace の和 8 + 1 件と一致）。fandhe-backend は `options: [all]`（`workspace: true`）だけで、workspace の公開できるメンバー全部が対象になる。
 - 全クレートが crates.io に既にある（sparse index の `https://index.crates.io/<2 文字>/<2 文字>/<名前>` が 200）ので、すべて登録できる。
-- default branch が進んだら、上のコマンドで作り直す。新しく足したクレートは §12.3 の注意のとおり初回を token で公開してから登録する。
+- default branch が進んだら、上のコマンドで作り直す。新しく足したクレートは §12.3 の前提のとおり初回を token で公開してから登録する。
 
 ### 12.3 crates.io の画面での登録手順
 
@@ -563,7 +564,7 @@ git -C "${repo}" rev-parse HEAD
    - Publisher: `GitHub`
    - Repository owner: `Fandhe-AI`
    - Repository name: §12.1 のリポジトリ名（`actions` ではない）
-   - Workflow filename: `release.yml`。入れると画面が `https://raw.githubusercontent.com/Fandhe-AI/<repo>/HEAD/.github/workflows/release.yml` の有無を確かめ、あれば「Workflow file found at …」と出る
+   - Workflow filename: `release.yml`。入れると画面が `https://raw.githubusercontent.com/Fandhe-AI/<repo>/HEAD/.github/workflows/release.yml` の有無を確かめ、あれば「Workflow file found at …」と出る（見つからなくても警告だけで、登録は止まらない）
    - Environment name (optional): `crates-io-release`（空にしない。§12.1）
 4. 「Add」を押す。Settings の画面に戻り、Trusted Publishing の表に行が増える。
 5. 「Require trusted publishing for all new versions」は、#421 でそのリポジトリの OIDC の公開が通るまで付けない。付けると API トークンでの公開が拒否される（設定は crates.io のクレートごと）。トークンと Trusted Publishing は移行中は両方使える（crates.io の文書）。
@@ -572,14 +573,16 @@ git -C "${repo}" rev-parse HEAD
 
 登録値の確認（公開しない）:
 
-- Settings の Trusted Publishing の表の行に、`Repository: Fandhe-AI/<repo>`、`Owner ID: 153402380`（`gh api orgs/Fandhe-AI --jq .id` の値）、`Workflow: release.yml`、`Environment: crates-io-release` が出ていること。Environment の行が無ければ、Environment name を入れずに登録している。
-- 登録すると、crates.io はそのクレートの全 owner の確認済みメールアドレスへ通知を送る（`trustpub/github_configs/create.rs`）。
+- Settings の Trusted Publishing の表の行に、`Repository: Fandhe-AI/<repo>`、`Owner ID: 153402380`（`gh api orgs/Fandhe-AI --jq .id` の値）、`Workflow: release.yml`、`Environment: crates-io-release` が出ていること。Environment の表示が無ければ、Environment name を入れずに登録している。
+- 同じクレートに、§12.1 の値と違う登録（Environment の無いもの・別の Workflow filename・別のリポジトリ）が残っていないこと。crates.io は登録のどれか 1 つと合えば通すので、余計な登録は environment の保護を迂回する経路になる（1 クレートの登録は 5 件まで）。
+- 登録すると、crates.io はそのクレートのユーザーとしての owner のうち、確認済みのメールアドレスを持つ者へ通知を送る（`trustpub/github_configs/create.rs`）。
 - API でも見られる: `GET https://crates.io/api/v1/trusted_publishing/github_configs?crate=<クレート名>`。owner としての認証（ブラウザのセッションか、endpoint scope `trusted-publishing` を持つ API トークン。旧形式のトークンは拒否される）が要る。応答の `github_configs[]` の `repository_owner`・`repository_owner_id`・`repository_name`・`workflow_filename`・`environment` を見る。この API は crates.io の実装（`trustpub/github_configs/list.rs`）で読んだだけで、本書の作成では呼んでいない。
 
 照合が通ることの確認:
 
 - 上の確認は登録の値を見るだけで、OIDC トークンの照合が通るかは分からない。今の構成で crates.io とのトークンの交換が起きるのは、`mode: publish` の publish ジョブの認証のステップだけで、公開しないで照合だけを試す手順は無い（交換だけを試すには `release.yml` を変えたブランチから environment を通す必要があり、`main` 限定の branch policy があるリポジトリでは通らない。本書ではこの手順を採らない）。
 - そのため #421 の最初の `mode: publish` で確かめる。照合が通らなければ認証のステップ（`crates-io-auth-action`）で止まり、アップロードは起きない（§10）。照合が通ればそのままアップロードまで進むので、最初の `mode: publish` は実際に出す版で行う。
+- fandhe-frontend の次の `mode: publish` が #421 より先に来れば、それが reusable workflow 経由での照合の最初の実機確認になる（§10 の (2)、§12.5）。
 
 公開した後の確認:
 
@@ -588,12 +591,12 @@ git -C "${repo}" rev-parse HEAD
 
 ### 12.5 fandhe-frontend（登録済みの確認）
 
-fandhe-frontend は既に `auth: oidc` で運用している。#420 では §12.4 の画面（または API）で、§12.2 の 14 件すべてに §12.1 の値の行があることを確かめるだけにする。
+fandhe-frontend は既に `auth: oidc` で運用している。#420 では §12.4 の画面（または API）で、§12.2 の 14 件すべてに §12.1 の値の登録があり、余計な登録が無いことを確かめるだけにする。
 
 公開データで分かること（2026-12-07、上の公開 API）:
 
 - 14 件すべてで `crate.trustpub_only` が `true`。トークンでは公開できず、登録が無いクレートは公開できない状態。
-- 13 件は最新版の `trustpub_data.repository` が `Fandhe-AI/fandhe-frontend`。fandhe-animation だけは最新版（0.2.0、2026-09-15）の `trustpub_data` が `null` で、公開データからは登録を確かめられない。画面で確かめる。
+- 13 件は最新版の `trustpub_data.repository` が `Fandhe-AI/fandhe-frontend`。fandhe-animation だけは公開済みの版（0.1.0・0.2.0）の `trustpub_data` がどちらも `null` で、公開データからは登録を確かめられない。画面で確かめる（`trustpub_only` が `true` で登録が無ければ、Settings に「Trusted publishing is required but no publishers are configured」と出る）。
 - これらの公開は、fandhe-frontend が共通ワークフローの呼び出しに移る前（#4152、2026-12-06）の `release.yml` で行われた。reusable workflow 経由での照合（§10）の確認にはならない。
 
 ## 出典
