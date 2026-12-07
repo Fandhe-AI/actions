@@ -17,7 +17,8 @@ name: AI PR review multi (reusable)
 #   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
 #   資格情報を読む。GitHub 側の Actions variable・secret で
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
-# - local-llm（openai-compatible。#368）は gate の外（観察中。2026-12-07 から一時停止中〔入力 local-llm の既定 false〕）。ai-review.yml の `fixed-home-dir: true` の
+# - local-llm（openai-compatible。#368）は gate の外（観察中。2026-12-07 から一時停止中〔入力 local-llm の既定 false。
+#   ai-review.yml の enabled: false で全ジョブを skipped にし、check は ai-review / local-llm / <子ジョブ名> で出す〕）。ai-review.yml の `fixed-home-dir: true` の
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
 #   variable・secret は使わない）。ランナーはラベル `llm`。指摘はまとめのコメントだけに載せ
 #   （inline-comments: false。スレッドを作らず触らない〔どのスレッドも resolve・unresolve しない〕）、
@@ -109,7 +110,9 @@ on:
       local-llm:
         description: >-
           gate の外の local-llm のレビューを走らせる。2026-12-07 から一時停止中のため既定は false
-          （接続先の同時処理数の見直しで再起動と負荷試験を繰り返す間。再開は既定を true に戻す）
+          （接続先の同時処理数の見直しで再起動と負荷試験を繰り返す間。再開は既定を true に戻す）。
+          false でも local-llm の呼び出しは行い、ai-review.yml の enabled: false で preflight・review・
+          post_feedback を skipped にする（llm のランナーは要求しない。check は子ジョブ名で出る）
         type: boolean
         required: false
         default: false
@@ -159,15 +162,19 @@ jobs:
 
   # local LLM（ゲートウェイ経由。#368）。gate の外（観察中）: ai-review-gate の needs・PROVIDERS に入れない。
   # 接続先とキーはランナー内の設定ファイル（/opt/llm/llm.json）から読み、secret は渡さない
-  # 一時停止中（2026-12-07〜）: 入力 local-llm の既定を false にして走らせない（skipped になる。
-  # gate の外なので gate の判定は変わらない）。再開は入力の既定を true に戻す
+  # 一時停止中（2026-12-07〜）: 入力 local-llm の既定を false にして走らせない（gate の外なので gate の
+  # 判定は変わらない）。再開は入力の既定を true に戻す。
+  # 止めるのは呼び出し側の if: ではなく ai-review.yml の enabled（呼び出し先の各ジョブの if）で行う。
+  # 呼び出し側の if: で止めると子ジョブに展開されず、check が子ジョブ名の無い「ai-review / local-llm」
+  # 1 件になって、利用側の「ai-review / local-llm / *」の宣言と一致しなくなるため。enabled: false では
+  # preflight・review・post_feedback がそれぞれ skipped で出る（ランナーは要求しない）
   local-llm:
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
-    if: inputs.local-llm
     permissions:
       contents: read
       pull-requests: write
     with:
+      enabled: ${{ inputs.local-llm }}
       provider: openai-compatible
       fixed-home-dir: true
       runner: llm

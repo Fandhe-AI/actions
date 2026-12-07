@@ -48,6 +48,8 @@ name: AI PR review (reusable)
 #   いれば失敗にする（混在させない）。接続先は設定ファイルを置けるランナーの管理者が決める
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
 # `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
+# `enabled: false` では全ジョブ（preflight・review・post_feedback）を実行しない（呼び出し側の `if:` で
+# 止めると check が子ジョブ名で出ないため、止めるときはこちらを使う。ai-review-multi.yml の local-llm 用）。
 # fork からの PR では全ジョブを実行しない。また既定では、イベント
 # 発生者（github.actor）が write 以上の権限を持たない場合（許可 bot を除く）は preflight を
 # 失敗させ、レビューを実行しない（collaborators-only。fail-closed）。
@@ -255,6 +257,19 @@ on:
         type: string
         required: false
         default: "dependabot[bot]"
+      enabled:
+        description: >-
+          false のとき全ジョブ（preflight・review・post_feedback）を実行しない（各ジョブの if で skipped に
+          なり、ランナーを要求しない）。呼び出し側のジョブに if: を付けて止めると、呼び出しが子ジョブに
+          展開されず check が子ジョブ名（<ジョブ ID> / preflight 等）で出ないため、check 名を保ったまま
+          止めるときはこちらを使う（ai-review-multi.yml の local-llm の一時停止用）。outputs は fork の PR と
+          同じく reviewed が "false"・skip-reason が空になる。skipped は必須チェックを満たすので、必須
+          チェックや集約の判定の対象の provider には渡さない（集約の gate は reviewed が false なら失敗に
+          する。wrapper を書き換えられる主体に対する境界ではない点は skip-branch-prefixes と同じ）。
+          既定 true（従来どおり実行する）
+        type: boolean
+        required: false
+        default: true
     secrets:
       API_KEY:
         description: >-
@@ -277,15 +292,15 @@ on:
         value: ${{ jobs.preflight.outputs.reviewer-id }}
       reviewed:
         description: >-
-          レビューが実行され結果が出たか（"true" / "false"）。資格情報未設定・skip 接頭辞一致で
-          skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
+          レビューが実行され結果が出たか（"true" / "false"）。資格情報未設定・skip 接頭辞一致・
+          enabled: false で skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
           こちらで「実際にレビューしたか」を判定する）
         value: ${{ jobs.review.outputs.result_artifact != '' }}
       skip-reason:
         description: >-
           skip の理由（not-configured: 資格情報・base URL 未設定 / branch-prefix: skip 接頭辞に一致 /
-          空: skip していない、または fork PR で preflight 自体が起動していない、または actor 判定で
-          preflight が失敗した）
+          空: skip していない、または fork PR・enabled: false で preflight 自体が起動していない、
+          または actor 判定で preflight が失敗した）
         value: ${{ jobs.preflight.outputs.skip-reason }}
 
 permissions:
@@ -294,7 +309,7 @@ permissions:
 jobs:
   # 入力の検証・既定値の解決・skip 判定・有効化（資格情報の有無）判定を行う。
   # 資格情報そのものには触れない（secret は「空かどうか」だけを見る）ため、
-  # post_feedback と同じ runner を使う。fork PR では起動しない（後続も全て skip）。
+  # post_feedback と同じ runner を使う。fork PR・enabled: false では起動しない（後続も全て skip）。
   # collaborators-only（既定有効）では、イベント発生者が write 未満（許可 bot を除く）の場合に
   # 本ジョブを失敗させる（後続は skip。マージを止めるには本ジョブを required check にする）。
   # ここが失敗すると後続は実行されないが、本ジョブの失敗として check に現れる
@@ -302,7 +317,7 @@ jobs:
   preflight:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 5
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: inputs.enabled && github.event.pull_request.head.repo.full_name == github.repository
     permissions: {}
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -744,7 +759,7 @@ jobs:
 
   review:
     needs: preflight
-    if: needs.preflight.outputs.run == 'true'
+    if: inputs.enabled && needs.preflight.outputs.run == 'true'
     runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini' || inputs.provider == 'antigravity') && inputs.provider || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # pull-requests: read は未解決レビュースレッド一覧を読むためだけの読み取り権限。
@@ -1987,7 +2002,7 @@ jobs:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 10
     needs: [preflight, review]
-    if: ${{ always() && needs.review.outputs.result_artifact != '' }}
+    if: ${{ always() && inputs.enabled && needs.review.outputs.result_artifact != '' }}
     permissions:
       pull-requests: write
     steps:

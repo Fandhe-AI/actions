@@ -155,8 +155,8 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
   assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
-  // 一時停止中（2026-12-07〜）: 入力 local-llm（既定 false）で走らせるかを決める
-  assert.ok(b.includes('    if: inputs.local-llm'), 'local-llm: if: inputs.local-llm が無い');
+  // 一時停止中（2026-12-07〜）: 入力 local-llm（既定 false）を ai-review.yml の enabled へ渡して走らせるかを決める
+  assert.ok(b.includes('      enabled: ${{ inputs.local-llm }}'), 'local-llm: enabled: ${{ inputs.local-llm }} が無い');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
     'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
@@ -185,4 +185,110 @@ test('local-llm は gate の needs・PROVIDERS・env に無い（gate は local-
   const needs = gateJob.match(/^\s+needs: \[([^\]]*)\]$/m)[1].split(',').map((s) => s.trim());
   assert.ok(!needs.includes('local-llm'));
   assert.ok(!PROVIDERS.includes('local-llm'));
+});
+
+// ---- 停止しても check を子ジョブ名で出す（呼び出し側の if: ではなく ai-review.yml の enabled で止める） ----
+// 呼び出し側のジョブの if: で止めた reusable workflow の呼び出しは子ジョブに展開されず、check が子ジョブ名の無い
+// 「<ジョブ ID> / local-llm」1 件になる。利用側の「ai-review / local-llm / *」の宣言と一致させるため、止める条件は
+// 呼び出し先（ai-review.yml）の各ジョブの if に置く。
+
+const reviewWorkflow = readFileSync(join(dirname(workflowPath), 'ai-review.yml'), 'utf8').split('\n');
+
+// ai-review.yml の on.workflow_call.inputs の名前 → 本文の行（6 字下げのキーから次のキーの手前まで）
+function reviewInputs() {
+  const at = reviewWorkflow.indexOf('    inputs:');
+  assert.ok(at >= 0, 'ai-review.yml の inputs が無い');
+  const inputs = new Map();
+  let cur = null;
+  for (let i = at + 1; i < reviewWorkflow.length; i += 1) {
+    const l = reviewWorkflow[i];
+    if (/^ {0,4}\S/.test(l)) break;
+    const m = l.match(/^ {6}([a-z0-9-]+):$/);
+    if (m) {
+      cur = [];
+      inputs.set(m[1], cur);
+    } else if (cur && l.trim() !== '') {
+      cur.push(l.trim());
+    }
+  }
+  return inputs;
+}
+
+// ai-review.yml の jobs の名前 → そのジョブの if: の値
+function reviewJobIfs() {
+  const at = reviewWorkflow.indexOf('jobs:');
+  assert.ok(at >= 0, 'ai-review.yml の jobs が無い');
+  const jobs = new Map();
+  let cur = null;
+  for (let i = at + 1; i < reviewWorkflow.length; i += 1) {
+    const l = reviewWorkflow[i];
+    if (/^\S/.test(l)) break;
+    const m = l.match(/^ {2}([a-z0-9_-]+):$/);
+    if (m) {
+      cur = m[1];
+      jobs.set(cur, null);
+    } else if (cur) {
+      const f = l.match(/^ {4}if: (.+)$/);
+      if (f) jobs.set(cur, f[1]);
+    }
+  }
+  return jobs;
+}
+
+// multi の provider のジョブ（ai-review.yml を呼ぶもの）
+const callerJobs = [...PROVIDERS, 'local-llm'];
+
+test('multi の provider のジョブは呼び出し側に if: を持たない（止めても check が子ジョブ名で出る）', () => {
+  for (const p of callerJobs) {
+    assert.ok(!jobBlock(p).some((l) => /^ {4}if:/.test(l)), `${p}: 呼び出し側に if: がある`);
+  }
+});
+
+test('enabled を渡すのは local-llm だけ（gate の対象の provider は止められない）', () => {
+  for (const p of PROVIDERS) {
+    assert.ok(!jobBlock(p).some((l) => /^ {6}enabled:/.test(l)), `${p}: enabled を渡している`);
+  }
+});
+
+test('multi の入力 local-llm は boolean で既定 false（一時停止中）', () => {
+  const at = workflow.indexOf('      local-llm:');
+  assert.ok(at >= 0, '入力 local-llm が無い');
+  const body = [];
+  for (let i = at + 1; i < workflow.length && /^ {8}/.test(workflow[i]); i += 1) body.push(workflow[i].trim());
+  assert.ok(body.includes('type: boolean'), body.join('\n'));
+  assert.ok(body.includes('default: false'), body.join('\n'));
+});
+
+test('multi が ai-review.yml へ渡す with: のキーは、すべて ai-review.yml の inputs にある', () => {
+  // 未定義の入力を渡すと multi の run 全体（gate を含む）が起動時に失敗する。actionlint は @latest の
+  // 呼び出し先の inputs を照合しないので、ここで照合する
+  const inputs = reviewInputs();
+  for (const p of callerJobs) {
+    const b = jobBlock(p);
+    const at = b.indexOf('    with:');
+    assert.ok(at >= 0, `${p}: with: が無い`);
+    for (let i = at + 1; i < b.length && /^ {6}\S/.test(b[i]); i += 1) {
+      const key = b[i].trim().split(':')[0];
+      assert.ok(inputs.has(key), `${p}: ai-review.yml に無い入力 ${key} を渡している`);
+    }
+  }
+});
+
+test('ai-review.yml の enabled は boolean で既定 true（multi 以外の呼び出しは従来どおり実行する）', () => {
+  const body = reviewInputs().get('enabled');
+  assert.ok(body, 'ai-review.yml に入力 enabled が無い');
+  assert.ok(body.includes('type: boolean'), body.join('\n'));
+  assert.ok(body.includes('default: true'), body.join('\n'));
+});
+
+test('ai-review.yml の全ジョブの if: が inputs.enabled を条件に含む（止めたらどのジョブもランナーを要求しない）', () => {
+  const jobs = reviewJobIfs();
+  assert.deepEqual([...jobs.keys()].sort(), ['post_feedback', 'preflight', 'review']);
+  for (const [name, cond] of jobs) {
+    assert.ok(cond, `${name}: if: が無い`);
+    const expr = cond.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+    // inputs.enabled を && の 1 項として持つ（|| で他の条件と並べると止まらない）
+    assert.doesNotMatch(expr, /\|\|/, `${name}: if: に || がある`);
+    assert.ok(expr.split('&&').map((t) => t.trim()).includes('inputs.enabled'), `${name}: if: に inputs.enabled が無い: ${cond}`);
+  }
 });
