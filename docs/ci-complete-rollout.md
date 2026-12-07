@@ -160,7 +160,8 @@ public の表の行数が public の件数と、private の分類別の合計が
 2. **public の E のうち必須チェックが少ない repo（表の件数が 11 件以下）**
    - 対象: `template-dev`・`template-articles`・`template-skills`・`template-ideas`・`template-frontend-react_router`・
      `agent-specialist-skills`・`agent-util-skills`・`fandhe-silicon`
-   - 理由: ai-review の gate（`ai-review / ai-review-gate` など）を ci-complete と別系統で残す 4 件構成を、小さい repo で確かめる。
+   - 理由: ai-review の gate（`ai-review / ai-review-gate` など）を ci-complete と別系統で残す構成（本 repo の置き換え後と同じ形。`ci-complete`・`ai-review / ai-review-gate`・
+     `Cursor Bugbot` に、repo が別に必須にしている検査〔本 repo は `validate manifests`〕を足す）を、小さい repo で確かめる。
      `template-dev` は既に `ci-complete` の context を持つ（必須チェックは `ci-complete` と gate の 2 件）ので、衝突と判定規則の差を最初に洗い出せる。
      `template-ideas` は rust-base-ci を使うので Rust の確認にも使える
 3. **public の E のうち残り（必須チェックが 12 件以上の 12 repo。うち 20 件以上が 6 repo）**
