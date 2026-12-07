@@ -46,6 +46,7 @@ const BASE_ENV = {
   AUTH: 'auto',
   FIXED_HOME_DIR: 'false',
   INLINE_COMMENTS: 'true',
+  ENABLED: 'true',
   API_BASE_URL: '',
   API_RESPONSE_FORMAT: 'json_schema',
   SKIP_PREFIXES: '',
@@ -204,6 +205,21 @@ test('inline-comments: false は設定ファイル方式でだけ通し、true /
   // 設定ミスは skip 対象のブランチでも失敗にする
   fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', INLINE_COMMENTS: 'false', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /inline-comments: false/);
   fails(decide({ ...fixedFile, INLINE_COMMENTS: 'no' }), /inline-comments input/);
+});
+
+test('enabled: false で preflight に来たら失敗（止められるのは local-llm の構成だけで、その構成では preflight 自体が起動しない）', () => {
+  const fixedFile = { PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false' };
+  fails(decide({ ENABLED: 'false', VAR_CODEX_HOME_DIR: '/srv/codex' }), /enabled: false/);
+  fails(decide({ ENABLED: 'false', FIXED_HOME_DIR: 'true' }), /enabled: false/);
+  fails(decide({ ENABLED: 'false', PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true' }), /enabled: false/);
+  fails(decide({ ENABLED: 'false', PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1' }), /enabled: false/);
+  fails(decide({ ENABLED: 'false', PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true' }), /enabled: false/);
+  // skip 対象のブランチ・資格情報が無い（not-configured になる）構成でも skip にせず失敗にする
+  fails(decide({ ENABLED: 'false', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /enabled: false/);
+  fails(decide({ ENABLED: 'false' }), /enabled: false/);
+  // 値の検証
+  fails(decide({ ...fixedFile, ENABLED: 'no' }), /enabled input/);
+  reviews(decide({ ...fixedFile, ENABLED: 'true' }), 'fixed-file', '/opt/llm');
 });
 
 test('指摘で review を失敗させない入力（fail-on-findings）は持たない（fail-closed の弱体化を防ぐ。#464）', () => {
