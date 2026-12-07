@@ -64,8 +64,10 @@ deployment branch policy を設定する。branch policy は「Selected branches
 ### 3. ワークフローを置く
 
 雛形 [`templates/release.yml`](templates/release.yml) を呼び出し側の `.github/workflows/release.yml` に
-コピーし、プレースホルダ（クレート名・SHA・日付）を置き換える。ファイル名を変えると Trusted Publishing の
-照合に失敗する。任意の設定（`cargo-config-sha256` の pin など）は雛形のコメントを参照。
+コピーし、プレースホルダ（`<…>` のクレート名・SHA・`crates-io-owners` の owner と、`uses:` の行のコメントの日付
+`YYYY-MM-DD`）をすべて置き換える。`crates-io-owners` は `auth: oidc` の `mode: publish` で必須で、対象クレートの
+crates.io の owner を全員書く。ファイル名を変えると Trusted Publishing の照合に失敗する。任意の設定
+（`cargo-config-sha256` の pin など）は雛形のコメントを参照。
 
 #### （推奨）environment の保護を呼び出し側で確かめる
 
@@ -119,7 +121,9 @@ guard ジョブと `scripts/release.sh` を元に、許可するブランチを 
 
 1 回の呼び出しで扱う workspace は 1 つ。workspace が複数ある場合（例: 本体と別 workspace のホスト）は、
 雛形 [`templates/release.multi-workspace.yml`](templates/release.multi-workspace.yml) を
-`.github/workflows/release.yml` として置き、workspace ごとに `uses:` のジョブを並べる。ファイルは 1 本のままなので、
+`.github/workflows/release.yml` として置き、workspace ごとに `uses:` のジョブを並べる。プレースホルダ
+（`<…>` の各 workspace のクレート名・2 つ目の workspace のディレクトリ・SHA・`crates-io-owners` の owner と、
+コメントの日付 `YYYY-MM-DD`）はすべて置き換える。ファイルは 1 本のままなので、
 Trusted Publishing の登録（リポジトリ・`release.yml`・environment）の単位は変わらない。1 回にまとめない理由は
 設計文書 §9.1。
 
