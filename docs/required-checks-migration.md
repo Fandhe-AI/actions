@@ -5,7 +5,7 @@
 
 - ruleset を変更するのは組織のオーナー（人）。自動化やエージェントは、この文書の書き込み系コマンド（PUT）を実行しない
 - 状態: 2026-12-07 に置き換え済み（#445）。strict は true のまま。以降の節は手順の記録と、戻し・他の作業の参照用
-- 同じ 2026-12-07 に Cursor Bugbot の契約を終了し、必須チェックから外した（現在の必須は 3 件）。以降の節の「4 件」と `Cursor Bugbot` を含む配列は当時の記録で、手順を再利用するときは `Cursor Bugbot` を除く
+- 当時の 4 件は外部 App の context 1 件を含んでいた。その 1 件は同じ 2026-12-07 に必須チェックから外し、現在の必須は 3 件。以降の節の「4 件」は当時の記録で、その 1 件は下の表と配列から除いてある
 - 置き換えの実施と結果の記録は #445。他 repo への一般化は `ci-complete-rollout.md` 6 節
 - 関連: `ci-complete/README.md`「必須チェックの置き換えの順序」、`docs/manifest-validation.md`「必須化の設定」、
   `ai-review/README.md`（`ai-review-multi.yml` の節）
@@ -16,7 +16,6 @@
 
 | context | integration_id | 発行元 | 置き換え後 |
 |---|---|---|---|
-| `Cursor Bugbot` | 1210556 | Cursor（App） | 残す |
 | `validate manifests` | 15368 | `validate-manifests.yml` | 残す |
 | `ai-review / ai-review-gate` | 15368 | `ai-review-self.yml`（呼び先は `ai-review-multi.yml`） | 残す |
 | `ai-review / antigravity / preflight` | 15368 | `ai-review-self.yml` | 外す |
@@ -27,7 +26,7 @@
 | `ai-review / codex / post_feedback` | 15368 | `ai-review-self.yml` | 外す |
 | `ci-complete` | 15368 | `ci.yml` | 足す |
 
-- 置き換え後は 4 件（`ci-complete`・`validate manifests`・`ai-review / ai-review-gate`・`Cursor Bugbot`）
+- 置き換え後は 4 件（`ci-complete`・`validate manifests`・`ai-review / ai-review-gate` と、外部 App の check 1 件）
 - integration_id は GitHub Actions（15368）に固定する。Any source にしない（同名の check での偽装を防ぐ）
 - 外す 6 件は `ai-review / ai-review-gate` が `if: always()` で判定に含めているので、外しても判定は弱くならない
 - 置き換えの前も後も、ruleset に秘密情報の混入検査の check は含まれない。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、`secret-scan-test.yml` は部品のテストで `ci-complete` 経由で判定に入る。README.md・AGENTS.md には #446 で注記した
@@ -131,8 +130,7 @@ echo "$work"
            | .parameters.required_status_checks = [
                {context:"ci-complete", integration_id:15368},
                {context:"validate manifests", integration_id:15368},
-               {context:"ai-review / ai-review-gate", integration_id:15368},
-               {context:"Cursor Bugbot", integration_id:1210556}
+               {context:"ai-review / ai-review-gate", integration_id:15368}
              ]
          else . end)
    ' "$work/before.json" > "$work/after-body.json"

@@ -264,8 +264,8 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 | 6 | 対象の解決 | 2 分 | §4.1 の 6 |
 | 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのもの（当該版の行がちょうど 1 件）は、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。当該版の行が 2 件以上なら、cksum によらず失敗する。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
 | 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
-| 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する |
-| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。複数件は公開順に 1 件ずつ、公開済み（cksum 一致）は飛ばし、1 件ごとに package/ を消して作り直す。429 は `rate-limit-*` で有界に再試行する |
+| 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する。30 分を超える公開では、公開のステップの中で `oidc-token.sh` が取り直す（§6.6） |
+| 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。複数件は公開順に 1 件ずつ、公開済み（cksum 一致）は飛ばし、1 件ごとに package/ を消して作り直す。429 は `rate-limit-*` で有界に再試行する。`auth: oidc` で期限が近ければ `cargo publish` の直前にトークンを取り直す（§6.6） |
 
 公開のステップの `env` で、oidc 用は `CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}`、token 用は `CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}` を渡す。1 ステップの三項式（`inputs.auth == 'oidc' && steps.auth.outputs.token || secrets.…`）にしないのは、oidc でトークンが空のときに secret へフォールバックしないようにするため（oidc のステップには secret を渡さない）。トークンを持つのはこのどちらかのステップだけ。スクリプトは開始直後にトークンをシェル変数へ移して `unset CARGO_REGISTRY_TOKEN` し、`cargo publish` の起動のときだけ `CARGO_REGISTRY_TOKEN="${token}" timeout … cargo publish …` で渡す（curl・jq・`cargo package` には渡さない）。`cargo publish` の出力は一時ファイルに受け、非表示文字と `::` を無害化してから表示する。
 
@@ -303,7 +303,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | 再開 | 選んだ中に公開済みの版があると止まる。飛ばす機能は cargo#13397（open、2026-12-06 時点）で未実装 | index を見て公開済みを飛ばせる |
 | 429（レート制限） | cargo が失敗して終わる | 待って有界に再試行できる（fandhe-browser の先例） |
 | 事後照合 | 全件の公開後にまとめて見るしかない | 1 件ごとに index の cksum を照合し、不一致なら次を公開しない |
-| OIDC の 30 分 | 長い待ちを挟めない | 残り時間を見て、間に合わない公開を始めない（§6.5） |
+| OIDC の 30 分 | 長い待ちを挟めない | 残り時間を見て、足りなければトークンを取り直す。取り直せなければ公開を始めない（§6.5・§6.6） |
 | Cargo の版 | 1.90 以上 | 公開は版を問わない（dry-run とパッケージ化で 2 件以上なら 1.91 以上。§4.1 の 6） |
 
 ### 6.2 決定
@@ -346,7 +346,7 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 
 ### 6.4 再開
 
-- 同じ run の「Re-run failed jobs」で publish ジョブだけを再実行すると、package ジョブの出力（ダイジェスト）がそのまま使われ、公開済みの分は飛ばされる。OIDC のトークンも取り直す。これを再開の標準の手順にする。
+- 同じ run の「Re-run failed jobs」で publish ジョブだけを再実行すると、package ジョブの出力（ダイジェスト）がそのまま使われ、公開済みの分は飛ばされる。OIDC のトークンも取り直す。これを再開の標準の手順にする。再実行のたびに environment の承認（required reviewers がある場合）が求められる見込みで、承認の回数は「最初の run 1 回 + 止まって再実行した回数」になる（未確認、§10）。止まるのは、取り直せない・ジョブの上限に達した・429 の上限などのときだけ（期限切れだけでは止まらない。§6.6）。
 - 新しい run で再開してもよい。package ジョブが作り直したダイジェストと index の cksum が一致する公開済みのクレートは飛ばす（同じコミット・同じツールチェーンなら一致する。.crate は `.cargo_vcs_info.json` にコミットの SHA を含むので、一致すれば同じコミットから作ったものでもある。fandhe-browser の `.cargo_vcs_info.json` の照合を包む）。
 - 公開済みで cksum が一致しないものがあれば失敗する（別のコミット・別のツールチェーンで作られたもの）。所有者が判断する。
 - 1 件の公開で、その版が既に公開済みなら verify が失敗する（抽出元と同じ）。
@@ -357,8 +357,36 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 
 - **ジョブの上限**: 作り直しの後、`cargo publish` の直前（§6.2 の 3.3）と 429 の待ちの前に、`現在 + W + 240 ≤ 開始時刻 + publish-timeout-minutes × 60` を確かめる（429 の待ちの前は `現在 + 待ち時間 + 310 + W + 240`）。作り直しの途中でジョブの上限に達しても、アップロードは始まっていないので公開は起きない。満たさなければ公開を始めずに止める（失敗。済み・未着手を Step Summary に出し、再開の手順を案内する）。
 - **公開より前のステップ**: checkout 3 分・Rust の準備 5 分・解決 2 分・照合 10 分・認証 2 分の上限で合計 1320 秒。1 件なら 1320 + 310（作り直し）+ 1360 + 240 = 3230 秒（53 分 50 秒）。抽出元の 45 分（照合 5 分・解決なし・作り直しなし）より大きいので、`publish-timeout-minutes` の既定と下限を 55 分にする。複数件は呼び出し側が件数に応じて上げる（上限 360 分）。
-- **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、作り直しの後、`cargo publish` の直前に `現在 + 630 + 60 ≤ 期限` を確かめ、満たすときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、作り直しと事後照合は使わない）。満たさなければ止め、「Re-run failed jobs で再開する」と案内する。
-- **429**: 待ちの前にも上の 2 つを確かめる。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）は初回公開で起き、初回公開はトークンで行う（Trusted Publishing は既存のクレートにしか登録できない）。OIDC で 429 に当たるのは既存クレートの新しい版の制限で、その値は未確認（§10）。
+- **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、作り直しの後、`cargo publish` の直前に `現在 + 630 + 60 ≤ 期限` を確かめ、満たすときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、作り直しと事後照合は使わない）。満たさなければ**取り直す**（§6.6）。取り直し 1 回の上限は、ID トークンの要求 30 秒 + 交換 30 秒 + 旧トークンの失効 30 秒 = 90 秒（curl の `--max-time`）。取り直した後にもう一度確かめ、満たさなければ止める。取り直せないとき（§6.6）は、公開を始めずに止め、「Re-run failed jobs で再開する」と案内する。取り直しの回数の上限は、公開する件数 ×（429 の再試行の上限 + 1）。
+- **判定の順序**: `cargo publish` の直前は、OIDC（取り直しを含む）→ ジョブの上限の順に確かめる。取り直しにかかった時間をジョブの上限の判定に入れるため。
+- **件数の上限**: OIDC の 30 分では決まらず、ジョブの上限（55〜360 分）だけで決まる。`publish-timeout-minutes` の目安は、最悪値で `1320 + 件数 × (310 + 1360 + 90) + 240` 秒。通常は 1 件ずつ数分で済むので、ずっと短い。
+- **429**: 待ちの前にも上の確認をする。ただし OIDC は、取り直せないときだけ待ちの前に止める（`現在 + 待ち + 310 + 690 ≤ 期限` を満たさないとき）。取り直せるときは止めず、待ちの後の `cargo publish` の直前で取り直す。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）は初回公開で起き、初回公開はトークンで行う（Trusted Publishing は既存のクレートにしか登録できない）。OIDC で 429 に当たるのは既存クレートの新しい版の制限で、その値は未確認（§10）。
+
+### 6.6 OIDC の期限をまたぐ公開
+
+1 回の認証で公開できるのは 30 分に収まる件数までで、fandhe-backend（15 件）・fandhe-ai（9 件）・fandhe-browser（8 件）の一括公開では、止まって再実行する回数が増える。目的は止まる回数を減らすことで、安全性の修正ではない。次の 2 つの性質は保つ: 公開済みで cksum が一致するクレートは飛ばす。fail-closed であること。
+
+| 案 | 判断 | 理由 |
+|---|---|---|
+| (a) スクリプトの中でトークンを取り直す | **採る** | トークンを持つステップが増えず（§7.6）、workflow を変えない。最初のトークンは今までどおり実績のある SHA 固定の action が取る |
+| (b-1) 認証と公開のステップの組を workflow に静的に複数並べる | 採らない | トークンを持つステップが増える（§7.6 に反する）。組の数が静的な上限になる。先の組のトークンはジョブの終わりの post まで有効なまま残る |
+| (b-2) publish を複数のジョブに分ける | 採らない | ジョブの数は静的にしか書けず、matrix の順序と打ち切りに頼ることになる。各ジョブで checkout・rustup・照合など約 1320 秒の前段を繰り返す。required reviewers のある environment は、ジョブが順に待ちに入るたびに承認が要る見込み（未確認、§10）。workflow の大きな変更が要る |
+| (c) 止めて再実行する運用のまま | 採らない（(a) が取り直せないときのフォールバックとして残す） | 実測してから決める案だが、OIDC での実公開はまだ無く、この issue の作業でも `mode: publish` は実行しないので実測できない。見込み件数では再実行と環境の再承認が複数回になる |
+| (a') 最初のトークンもスクリプトで取り、action をやめる | 採らない | 実績のある固定 action の経路（件数が少ない場合の大半）を変える。テスト・文書（§4.7・§7.3）の変更が大きい。必要になれば別 issue にする |
+
+**取り直しの手順**（`oidc-token.sh`。`publish.sh` から source する）。次の 1 件の `cargo publish` の直前に、残りが足りないと分かったときだけ行う。
+
+1. 旧い自前のトークンがあれば失効させる（同時に有効な自前のトークンは 1 つまで）。
+2. `auth-started` を現在時刻へ書き換える（要求の前に書く。保守側）。
+3. runner の `ACTIONS_ID_TOKEN_REQUEST_URL` に `&audience=crates.io` を付け、`Authorization: bearer <ACTIONS_ID_TOKEN_REQUEST_TOKEN>` で GET し、応答の `.value`（JWT）を取る。
+4. `POST https://crates.io/api/v1/trusted_publishing/tokens`、本文 `{"jwt": …}` で crates.io のトークンに交換する。応答の `.token` を、英数字・`-`・`_` の 16〜255 文字に限って受ける（`::` や改行を含む値は拒む）。
+5. 取れたらすぐ `::add-mask::` を出し、以後の `cargo publish` にそのトークンを渡す。終了時（成功・失敗とも）と次の取り直しの前に、`DELETE`（同じエンドポイント、`Authorization: Bearer`）で失効させる。失効に失敗しても警告して続ける（30 分で切れる）。ジョブが強制終了されて失効できなかった場合も同じ。
+
+action が取ったトークンは失効させない（post が `DELETE` し、失敗すると例外になりジョブが失敗しうるため）。
+
+**取り直せないとき**は今の fail-closed の動きに戻る: ID トークンを要求する変数が無い・形式が不正、要求や交換の失敗、取り直しの上限。いずれも公開を始めずに止まり、Re-run failed jobs を案内する。secret へのフォールバックはしない。`auth: token` では取り直さない。
+
+出典: 交換と失効のやり方は、固定している `rust-lang/crates-io-auth-action`（`3268eb413133e2960fa4ae0e963ca76380c54cd9`、v1.0.6）の `src/main.ts`・`src/post.ts`・`src/utils.ts`・`src/registry_url.ts` を読んで合わせた。ID トークンの要求方法は GitHub の OIDC の文書（Authorization の bearer と `audience` の付与）に、応答の `.value` は `@actions/core` の `getIDToken` の実装に基づく（実機は未確認、§10）。
 
 ## 7. 信頼モデル
 
@@ -431,6 +459,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 - `auth: token` のトークンは secret `CARGO_REGISTRY_TOKEN` で受ける。呼び出し側は明示的に 1 つだけ渡し、`secrets: inherit` は使わない（全 secret を渡さないため）。
 - environment secret（fandhe-db）を使う場合、呼び出し側のジョブは environment を持たないので secret を渡せない。publish ジョブの `environment` によって呼ばれる側で environment secret が読める見込みだが、`on.workflow_call.secrets` で宣言した同名の secret との関係（呼び出し側が渡さないときに environment secret が入るか）は未確認（§10）。
 - どちらの方式でも、トークンを持つのは公開のステップだけで、`cargo publish` の起動時だけに渡す（§4.7）。ログに出さない。
+- `auth: oidc` でスクリプトが取り直すトークン（§6.6）も、公開のステップの中だけで扱う。ID トークンを要求するための `ACTIONS_ID_TOKEN_REQUEST_*` は開始直後にシェル変数へ移して `unset` し、`cargo`・index の curl の環境に渡さない。トークン・JWT は argv に載せず、0600 の一時ファイル（`mktemp`）経由で curl に渡して直後に消す。取れた crates.io のトークンは直ちに `::add-mask::` で伏せ、応答の本文は表示せず（HTTP コードと固定文だけ）、終了時と次の取り直しの前に失効させる。action のトークンは post が失効させる。
 
 ## 8. エラー時の振る舞い
 
@@ -450,6 +479,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
 | index に当該版の行が 2 件以上ある（cksum が同じでも） | verify / publish の照合・事後照合 | 待たずに失敗（「公開済み」とも「未公開」ともみなさない）。事後照合では「未確認。所有者が crates.io と index を確かめる」として残りを公開しない |
+| OIDC のトークンを取り直せない（変数が無い・要求や交換の失敗・形式の不正・取り直しの上限。§6.6） | publish | 公開を始めずに失敗（`the OIDC token could not be renewed` など）。応答の本文は出さない。済み・未着手を Step Summary に出し、再開を案内する |
 | 予算が足りない（§6.5） | publish | 公開を始めずに失敗。済み・未着手を Step Summary に出し、再開を案内する |
 | 単独の作り直しのダイジェストが違う・時間切れ（§6.2 の 3.2） | publish | そのクレートを公開せずに失敗 |
 | 429 | publish | 待って再試行。上限か予算を超えたら失敗 |
@@ -483,6 +513,9 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
 | 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時に原典を確認できず、未確認のまま。Phase 2 の初回の複数件の公開で実測する） |
+| 同じジョブで 2 回目以降の ID トークンの要求と交換を crates.io が受け付ける（§6.6） | 固定 action の原典を読んだだけ。実機は未確認 | 最初の OIDC での複数件の公開（30 分を超える件数）。拒まれれば取り直せずに止まる（fail-closed） |
+| environment の承認がジョブごと・再実行ごとに要る（§6.4・§6.6） | Reviewing deployments の文書に明記が無い | 最初の OIDC での複数件の公開と Re-run failed jobs で、承認の回数を数える |
+| ID トークンの要求の応答の `.value` に JWT が入る | `@actions/core` の `getIDToken` の実装に基づく。実機は未確認 | 公開しない確認（上の (1)）で、取得に成功し 3 区間の JWT の形であることを確かめる |
 | 公開直後に依存先を registry から解決して、単独で作り直せる（index の反映後にキャッシュの影響がない） | 未確認。#404 の実装は 1 件ごとに照合し、不一致ならそのクレートの公開前に止まる | Phase 2 の最初の複数件の公開 |
 | 同じコミット・同じツールチェーンなら新しい run の package ジョブでも同じダイジェストになる（§6.4） | 抽出元の運用（初回公開の手順でログの値を照合している）と §6.3 の mtime の確認 | #405 のテストで、同じ fixture を 2 回 checkout して比べる |
 | `rustup show` が `rust-toolchain.toml` のツールチェーンを導入する | 抽出元が `ubuntu-latest` で動いている。rustup の版による挙動の差は未調査 | #405 の fixture に `rust-toolchain.toml` を置き、ログで導入されたツールチェーンを見る |
@@ -496,6 +529,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | #401 verify | §4.6 |
 | #403 単一クレートの publish | §4.7、§6.2（1 件のとき）、§6.5、§7 |
 | #404 複数クレート（実装済み） | §6 |
+| #481 OIDC の期限をまたぐ公開（取り直し） | §4.7、§6.5、§6.6、§7.6、§8、§10 |
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
 | #480 ref の制限・environment の保護の確認の検討 | §3.4、§7.4、§10 |

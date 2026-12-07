@@ -46,7 +46,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 ## 必須チェック（main-protection）
 
-本リポジトリの ruleset `main-protection` の必須チェックは次の 3 件（2026-12-07 に #445 で置き換え済み。GET で確認した値。`Cursor Bugbot` は 2026-12-07 に契約を終了し、必須チェックから外した）:
+本リポジトリの ruleset `main-protection` の必須チェックは次の 3 件（2026-12-07 に #445 で置き換え済み。GET で確認した値）:
 
 | context | integration_id | 発行元 |
 |---|---|---|
