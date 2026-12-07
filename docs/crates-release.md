@@ -8,11 +8,11 @@
 
 | 項目 | 決定 | 根拠 |
 |---|---|---|
-| 起動 | 呼び出し側は `workflow_dispatch` だけで起動する。タグの push による起動（fandhe-backend の現状）はやめる | ユーザー判断（2026-12-06） |
+| 起動 | 呼び出し側は `workflow_dispatch` だけで起動する。タグの push による起動（移行前の fandhe-backend）はやめた | ユーザー判断（2026-12-06） |
 | 承認 SHA | `expected_sha` は `mode: publish` で必須。`github.sha` と一致しなければ全ジョブを止める | ユーザー判断（2026-12-06） |
 | 公開を許す ref | `mode: publish` は呼び出し側の default branch からだけ（共通側の `guard-inputs.sh` で固定。入力にしない）。environment の保護の確認は共通側に入れず、呼び出し側の guard を推奨する（§7.4） | #480（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
 | 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
-| 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応し、段階的に OIDC へ移す（Phase 3、#418） | ユーザー判断（2026-12-06） |
+| 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応する。Phase 3（#418）で全呼び出し側を `auth: oidc` に移した（2026-12-07）。`auth: token` は移行用に残す（org secret の `CARGO_REGISTRY_TOKEN` は削除済み）。新規クレートの初回公開は共通ワークフローを通さない（§12.6） | ユーザー判断（2026-12-06） |
 | action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
 | 複数の workspace | 1 回の呼び出しで扱う workspace は 1 つ。workspace ごとに呼び出しを分け、順序・条件の推奨形を雛形 `release.multi-workspace.yml` と README で固める。workflow は変えない（§9.1） | #479（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
 | Cargo.lock の無いリポジトリ | 非対応。`workspace-dir` に `Cargo.lock` が無ければ全ジョブの設定の検査で固定文で失敗する（§4.2・§6.7） | #477（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
@@ -382,7 +382,7 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 - **OIDC のトークン**: crates.io のトークンは 30 分有効。`auth-started` から 1800 秒の時点を期限とし、作り直しの後、`cargo publish` の直前に `現在 + 630 + 60 ≤ 期限` を確かめ、満たすときだけ `cargo publish` を始める（トークンを使うのはアップロードの開始時だけで、作り直しと事後照合は使わない）。満たさなければ**取り直す**（§6.6）。取り直し 1 回の上限は、ID トークンの要求 30 秒 + 交換 30 秒 + 旧トークンの失効 30 秒 = 90 秒（curl の `--max-time`）。取り直した後にもう一度確かめ、満たさなければ止める。取り直せないとき（§6.6）は、公開を始めずに止め、「Re-run failed jobs で再開する」と案内する。取り直しの回数の上限は、公開する件数 ×（429 の再試行の上限 + 1）。
 - **判定の順序**: `cargo publish` の直前は、OIDC（取り直しを含む）→ ジョブの上限の順に確かめる。取り直しにかかった時間をジョブの上限の判定に入れるため。
 - **件数の上限**: OIDC の 30 分では決まらず、ジョブの上限（55〜360 分）だけで決まる。`publish-timeout-minutes` の目安は、最悪値で `1320 + 件数 × (310 + 1360 + 90) + 240` 秒。通常は 1 件ずつ数分で済むので、ずっと短い。
-- **429**: 待ちの前にも上の確認をする。ただし OIDC は、取り直せないときだけ待ちの前に止める（`現在 + 待ち + 310 + 690 ≤ 期限` を満たさないとき）。取り直せるときは止めず、待ちの後の `cargo publish` の直前で取り直す。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）は初回公開で起き、初回公開はトークンで行う（Trusted Publishing は既存のクレートにしか登録できない）。OIDC で 429 に当たるのは既存クレートの新しい版の制限で、その値は未確認（§10）。
+- **429**: 待ちの前にも上の確認をする。ただし OIDC は、取り直せないときだけ待ちの前に止める（`現在 + 待ち + 310 + 690 ≤ 期限` を満たさないとき）。取り直せるときは止めず、待ちの後の `cargo publish` の直前で取り直す。crates.io の新規クレートの制限（fandhe-browser のコメントでは burst 5 件・以後 10 分に 1 件）に当たるのは、共通ワークフローの外で所有者が手元から行う初回公開（§12.6。Trusted Publishing は既存のクレートにしか登録できない）。共通ワークフローの 429 の再試行が主に相手にするのは既存クレートの新しい版の制限で、その値は未確認（§10）。
 
 ### 6.6 OIDC の期限をまたぐ公開
 
@@ -494,7 +494,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 - 対象の全クレートについて `GET https://crates.io/api/v1/crates/<name>/owners` を認証なしで引く（`--proto '=https' --tlsv1.2`・リダイレクトを追わない・30 秒）。index で公開済みのクレートも照合する（`index_has_version` は「クレートが無い」と「当該版が無い」を区別せず、後者が通常のリリースなので、判定は index に頼らない）。
 - 応答の `users` が 1 件以上で、全員の `kind` と `login`（小文字）が `crates-io-owners` の集合に含まれるときだけ一致。期待の owner が 1 人いればよい、という判定にはしない（先取りしたクレートに共同 owner として足されるだけで通るため）。期待の一部が owner に居なくてもよい。
 - fail-closed: 取得の失敗・5xx・429 は 3 回まで（間に 2 秒）再試行して失敗。その他の 4xx・3xx・空の本文・形式不正・`users` が空は即失敗。クレート間は 1 秒空ける（最大 50 件で約 50 秒。ステップの上限 10 分に収まる）。
-- 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は `auth: token`。§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
+- 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は共通ワークフローを通さず所有者が手元から行う。§12.6、§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
 - `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
 - ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
 
@@ -557,7 +557,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
 | owner が `crates-io-owners` に含まれない | publish の照合 | 認証より前に失敗（件数だけ出す。§7.7） |
 | owners API の取得の失敗・形式不正・`users` が空 | publish の照合 | 認証より前に失敗（取得失敗は 3 回まで再試行） |
-| `auth: oidc` で対象が crates.io に無い（owners API が 404） | publish の照合 | 認証より前に失敗。初回公開は `auth: token` |
+| `auth: oidc` で対象が crates.io に無い（owners API が 404） | publish の照合 | 認証より前に失敗。初回公開は手元から（§12.6） |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
 | index に当該版の行が 2 件以上ある（cksum が同じでも） | verify / publish の照合・事後照合 | 待たずに失敗（「公開済み」とも「未公開」ともみなさない）。事後照合では「未確認。所有者が crates.io と index を確かめる」として残りを公開しない |
 | OIDC のトークンを取り直せない（変数が無い・要求や交換の失敗・形式の不正・取り直しの上限。§6.6） | publish | 公開を始めずに失敗（`the OIDC token could not be renewed` など）。応答の本文は出さない。済み・未着手を Step Summary に出し、再開を案内する |
@@ -570,7 +570,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 
 ## 9. 各リポジトリの差分の吸収
 
-Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `release.yml` を呼び出し側として書き直し、既存の release 系ファイルは消す。
+Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `release.yml` を呼び出し側として書き直し、既存の release 系ファイルは消す。この表は Phase 2 の移行時点の記録で、表中の `auth: token`（backend・db など）は Phase 3（#421）で `auth: oidc` に切り替わった（backend の行の「Phase 3 で OIDC」もその意味）。
 
 | リポジトリ | 現状 | 共通側での形 |
 |---|---|---|
@@ -654,11 +654,11 @@ workspace ごとの扱い:
 | #479 複数の workspace の扱い | §9.1、`templates/release.multi-workspace.yml` |
 | #477 Cargo.lock の無いリポジトリ | §1、§4.1、§4.2、§6.4、§6.7、§7.1、§8 |
 | #407 以降（Phase 2） | §9 |
-| #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3） | §12 |
+| #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3。完了） | §12 |
 
 ## 12. Trusted Publishing の登録
 
-Phase 3（#418）で、所有者が crates.io の画面で Trusted Publishing を登録し（#420）、token 認証の 4 リポジトリ（fandhe-backend・fandhe-ai・fandhe-browser・fandhe-db）を `auth: oidc` に切り替える（#421）。本節はその登録値・対象クレート・手順・確かめ方をまとめる。照合の仕組みは §7.3 で、reusable workflow 経由での照合は実機未確認のまま（§10）。
+Phase 3（#418）で、所有者が crates.io の画面で Trusted Publishing を登録し（#420）、token 認証だった 4 リポジトリ（fandhe-backend・fandhe-ai・fandhe-browser・fandhe-db）を `auth: oidc` に切り替えた（#421。2026-12-07 に完了）。本節はその登録値・対象クレート・手順・確かめ方をまとめる。照合の仕組みは §7.3 で、reusable workflow 経由での照合は実機未確認のまま（§10）。
 
 ### 12.1 登録値
 
@@ -666,16 +666,17 @@ Phase 3（#418）で、所有者が crates.io の画面で Trusted Publishing �
 
 | リポジトリ | Repository owner | Repository name | Workflow filename | Environment name | 呼び出し側の `release.yml`（default branch） | environment `crates-io-release` の現状 | #420 での扱い |
 |---|---|---|---|---|---|---|---|
-| fandhe-backend | `Fandhe-AI` | `fandhe-backend` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main`（branch）と `v*`（tag） | 登録する |
-| fandhe-ai | `Fandhe-AI` | `fandhe-ai` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する |
-| fandhe-browser | `Fandhe-AI` | `fandhe-browser` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 2 つ（本体 `workspace-dir: .` と Servo ホスト `workspace-dir: servo-host`）。どちらも `environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy は `main` | 登録する（servo-host のクレートも同じ値） |
-| fandhe-db | `Fandhe-AI` | `fandhe-db` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: token` | あり。required reviewers あり。branch policy なし（全ブランチ・タグから使える） | 登録する |
+| fandhe-backend | `Fandhe-AI` | `fandhe-backend` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers あり。branch policy は `main`（branch）だけ | 登録する |
+| fandhe-ai | `Fandhe-AI` | `fandhe-ai` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers あり。branch policy は `main` | 登録する |
+| fandhe-browser | `Fandhe-AI` | `fandhe-browser` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 2 つ（本体 `workspace-dir: .` と Servo ホスト `workspace-dir: servo-host`）。どちらも `environment: crates-io-release`・`auth: oidc` | あり。required reviewers あり。branch policy は `main` | 登録する（servo-host のクレートも同じ値） |
+| fandhe-db | `Fandhe-AI` | `fandhe-db` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers あり。branch policy は `main`（branch）だけ | 登録する |
 | fandhe-frontend | `Fandhe-AI` | `fandhe-frontend` | `release.yml` | `crates-io-release` | `crates-release.yml` を呼ぶジョブが 1 つ。`environment: crates-io-release`・`auth: oidc` | あり。required reviewers なし（`release.yml` のコメントで #3922 の判断とされる）。branch policy は `main` | 登録済みの確認だけ（§12.5） |
 
 fandhe-container・fandhe-edge-model は公開対象が 0 件（§12.2）なので対象なし。
 
 確かめたこと（2026-12-07）:
 
+- 5 リポジトリの `environments/crates-io-release/deployment-branch-policies` を GET し、どれも `main`（branch）の 1 件だけだったこと、`release.yml` が `auth: oidc` であること（fandhe-browser は 2 ジョブとも）を確かめた。§12.1 の初版（#419、移行前）では backend が `main` と `v*`（tag）、db が branch policy なしだった。
 - 各リポジトリの `.github/workflows/release.yml` が `Fandhe-AI/actions/.github/workflows/crates-release.yml@69747d9afa096e65ef66671f8a962e554e3c26f6` を呼び、`with.environment` に `crates-io-release` を明示している（commit は §12.2 の表）。Workflow filename に書くのはこの呼び出し側のファイル名で、共通側の `crates-release.yml` ではない（§7.3）。
 - 共通側（`69747d9` と本書の版の両方）の `environment` 入力の既定は `crates-io-release` で、publish ジョブは `environment: ${{ inputs.environment }}` で動く。
 - environment の現状は `gh api repos/Fandhe-AI/<repo>/environments` と `gh api repos/Fandhe-AI/<repo>/environments/crates-io-release/deployment-branch-policies` で見た。
@@ -684,8 +685,6 @@ environment について:
 
 - crates.io は、登録に Environment name があるときだけ OIDC トークンの `environment` との一致を求める（§7.3）。画面では「Environment name (optional)」だが、空にしない。空だと environment の保護ルールを通らないジョブからの公開も照合を通る。
 - 呼び出し側に `crates-io-release` が無いリポジトリは、登録の前に所有者が required reviewers と `main` 限定の deployment branch policy 付きで作る（存在しない environment をジョブが参照すると、GitHub が保護ルールの無い environment を自動で作る）。2026-12-07 の時点では対象の 4 リポジトリすべてにある。
-- fandhe-db の environment には branch policy が無い。§7.4 の「main からだけ公開」は branch policy で行う設計なので、所有者が #421 の前に `main` 限定の policy を足すかを判断する。
-- fandhe-backend の branch policy の `v*`（tag）は、タグの push での起動をやめる前（§1）の許可。外すかは所有者が判断する。
 - 4 リポジトリの required reviewers はどれも `prevent_self_review: false`（起動した本人が承認できる）。§7.3 のとおり防御は environment の保護ルールなので、自己承認を許すかも所有者が判断する。
 
 ### 12.2 対象クレート
@@ -717,13 +716,13 @@ git -C "${repo}" rev-parse HEAD
 - fandhe-container（`ea99f2005f05386b3b3967210fdca2150762af54`）・fandhe-edge-model（`b1e399c7c3e4d701d3805a2aa1ccc0235f1d2497`）は、同じコマンドで 0 件（全パッケージが `publish = false`）のため対象なし。
 - 各一覧は、その `release.yml` の `crate` の `options:`（`all` を除く）と一致する（fandhe-browser は 1 本の `options:` が 2 つの workspace の和 8 + 1 件と一致）。fandhe-backend は `options: [all]`（`workspace: true`）だけで、workspace の公開できるメンバー全部が対象になる。
 - 全クレートが crates.io に既にある（sparse index の `https://index.crates.io/<2 文字>/<2 文字>/<名前>` が 200）ので、すべて登録できる。
-- default branch が進んだら、上のコマンドで作り直す。新しく足したクレートは §12.3 の前提のとおり初回を token で公開してから登録する。
+- default branch が進んだら、上のコマンドで作り直す。新しく足したクレートは §12.6 の手順で初回公開と登録を行う。
 
 ### 12.3 crates.io の画面での登録手順
 
 前提（crates.io の文書と実装）:
 
-- 登録できるのは crates.io に既にあるクレートだけ。新規クレートの初回公開は API トークン（`auth: token`）で行い、その後に登録する（§6.5、`crates-release/README.md`）。
+- 登録できるのは crates.io に既にあるクレートだけ。新規クレートの初回公開は、所有者が手元から短期の API トークンで行い（共通ワークフローは通さない）、その後に登録する（§12.6）。
 - 登録する人は、そのクレートの owner（GitHub のチームではなくユーザーとしての owner）で、crates.io のアカウントのメールアドレスが確認済みであること。crates.io には GitHub でログインする（Repository owner の ID を GitHub から引くため）。
 
 - この前提（Trusted Publishing の登録は既存クレートにだけ）は、本変更の実装時に一次資料で再確認していない（未確認）。崩れていても §7.7 の防御は fail-closed のまま（oidc の 404 は失敗）。
@@ -740,7 +739,7 @@ git -C "${repo}" rev-parse HEAD
    - Workflow filename: `release.yml`。入れると画面が `https://raw.githubusercontent.com/Fandhe-AI/<repo>/HEAD/.github/workflows/release.yml` の有無を確かめ、あれば「Workflow file found at …」と出る（見つからなくても警告だけで、登録は止まらない）
    - Environment name (optional): `crates-io-release`（空にしない。§12.1）
 4. 「Add」を押す。Settings の画面に戻り、Trusted Publishing の表に行が増える。
-5. 「Require trusted publishing for all new versions」は、#421 でそのリポジトリの OIDC の公開が通るまで付けない。付けると API トークンでの公開が拒否される（設定は crates.io のクレートごと）。トークンと Trusted Publishing は移行中は両方使える（crates.io の文書）。
+5. 「Require trusted publishing for all new versions」は、そのクレートの OIDC での公開が通ったことを確かめるまで付けない（有効化は #489 で所有者が行う）。付けると API トークンでの公開が拒否される（設定は crates.io のクレートごと）。トークンと Trusted Publishing は移行中は両方使える（crates.io の文書）。
 
 ### 12.4 登録できたことの確かめ方
 
@@ -754,8 +753,8 @@ git -C "${repo}" rev-parse HEAD
 照合が通ることの確認:
 
 - 上の確認は登録の値を見るだけで、OIDC トークンの照合が通るかは分からない。今の構成で crates.io とのトークンの交換が起きるのは、`mode: publish` の publish ジョブの認証のステップだけで、公開しないで照合だけを試す手順は無い（交換だけを試すには `release.yml` を変えたブランチから environment を通す必要があり、`main` 限定の branch policy があるリポジトリでは通らない。本書ではこの手順を採らない）。
-- そのため #421 の最初の `mode: publish` で確かめる。照合が通らなければ認証のステップ（`crates-io-auth-action`）で止まり、アップロードは起きない（§10）。照合が通ればそのままアップロードまで進むので、最初の `mode: publish` は実際に出す版で行う。
-- fandhe-frontend の次の `mode: publish` が #421 より先に来れば、それが reusable workflow 経由での照合の最初の実機確認になる（§10 の (2)、§12.5）。
+- そのため、各リポジトリが `auth: oidc` に切り替わった後の最初の `mode: publish` で確かめる（新しいクレートも同じ）。照合が通らなければ認証のステップ（`crates-io-auth-action`）で止まり、アップロードは起きない（§10）。照合が通ればそのままアップロードまで進むので、最初の `mode: publish` は実際に出す版で行う。
+- 実機での確認の状況は §10 を参照（§12.5）。
 
 公開した後の確認:
 
@@ -771,6 +770,31 @@ fandhe-frontend は既に `auth: oidc` で運用している。#420 では §12.
 - 14 件すべてで `crate.trustpub_only` が `true`。トークンでは公開できず、登録が無いクレートは公開できない状態。
 - 13 件は最新版の `trustpub_data.repository` が `Fandhe-AI/fandhe-frontend`。fandhe-animation だけは公開済みの版（0.1.0・0.2.0）の `trustpub_data` がどちらも `null` で、公開データからは登録を確かめられない。画面で確かめる（`trustpub_only` が `true` で登録が無ければ、Settings に「Trusted publishing is required but no publishers are configured」と出る）。
 - これらの公開は、fandhe-frontend が共通ワークフローの呼び出しに移る前（#4152、2026-12-06）の `release.yml` で行われた。reusable workflow 経由での照合（§10）の確認にはならない。
+
+### 12.6 新しいクレートの初回公開
+
+新しいクレートの初回公開の手順はここだけに書く。README と他の節はここを指す。
+
+前提:
+
+- 共通ワークフローは、`auth: oidc` の publish で crates.io に無いクレートを owners API の 404 で止める（§7.7）。そのため初回公開は共通ワークフローを通さず、所有者が手元から行う。
+- `workspace: true` の呼び出し側（例: fandhe-backend）で公開できるメンバーを足すと、初回公開が済むまで次の `mode: publish` が precheck で止まる（fail-closed）。
+
+手順:
+
+1. 公開するコミット: default branch の承認済みコミットを、手元のクリーンな checkout（新しい clone か worktree）から公開する。コミット済みの `Cargo.lock` を使い（`--locked`）、先に `cargo publish --dry-run -p <名前> --locked` を通す。
+2. トークンの作成: 所有者が crates.io の Account Settings の API Tokens で新しいトークンを作る。endpoint scope は新規公開だけ、crate scope は新しいクレート名だけに限り、有効期限は最短（当日〜翌日）にする。scope の正確な名前と、未作成のクレート名を crate scope に指定できるかは、本書の作成時に一次資料で確かめられなかった（未確認）。作成画面の表示に従う。
+3. トークンの渡し方: `cargo login` でディスクに保存しない。`read -rs` などで変数に入れ（シェル履歴に値を残さない）、`cargo publish` を起動するコマンドだけに環境変数 `CARGO_REGISTRY_TOKEN` として渡す。ログ・画面共有・コミットに出さない。
+4. 公開: `cargo publish -p <名前> --locked`。依存順に 1 件ずつ公開する。新規クレートの制限（§6.5。burst 5 件・以後 10 分に 1 件）の 429 に当たったら、待ってから再実行する。
+5. 失効: 公開を確かめたら（sparse index か crates.io の画面）、期限を待たずに crates.io の画面ですぐ revoke する。失敗して中断したときも同じく revoke する。
+6. owner: 初回公開した本人が owner になる。追加の owner（GitHub team など）が要るときは、画面か owner の変更だけを許す短期トークンで足し、同じように失効させる（scope の名前は手順 2 と同じく未確認）。呼び出し側の `crates-io-owners` が新しいクレートの全 owner を含むことを確かめる（§7.7）。
+7. 登録: §12.3 の手順で Trusted Publishing を登録し、§12.4 で確かめる。
+8. 呼び出し側の PR: `release.yml` の `crate` の `options:`（使っている場合）と、必要なら `crates-io-owners` を更新する。以後の版は共通ワークフローの `auth: oidc` で公開する。
+
+補足:
+
+- 初回にトークンで公開した版は `trustpub_data` が `null` になる（§12.4）。
+- 「Require trusted publishing for all new versions」は、最初の OIDC の公開を確かめてから付ける（§12.3 の手順 5、#489）。
 
 ## 出典
 

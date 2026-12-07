@@ -29,7 +29,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
   environment を作り、required reviewers と deployment branch policy（default branch のみ）を設定する。
   共通側は environment の保護ルールを確かめない。呼び出し側の guard ジョブでの確認を推奨する（セットアップ 3 の後の節）。
 - `auth: oidc` の `mode: publish` では `crates-io-owners` が必須。Trusted Publishing は owner を確かめないため、publish の前（認証より前）に crates.io の owners API で対象の全 owner がこの集合に含まれることを照合する（含まれない・取得できない場合は失敗）。
-- 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。
+- 初回公開（crates.io にまだ無いクレート）は共通ワークフローを通さず、所有者が手元から短期の API トークンで行い、その後に Trusted Publishing を登録する（手順は `docs/crates-release.md` §12.6）。共通ワークフローの `auth: oidc` は crates.io に無いクレートを公開前に止める。
 - 公開は取り消せない。認証の前にダイジェストを再照合し、公開の直前に作り直して照合し、公開後に index の
   `cksum` を照合する。index の照合は当該版の行がちょうど 1 件のときだけ行い、2 件以上なら失敗する。
   失敗したら「Re-run failed jobs」で再開する（公開済みで一致するものは飛ばす）。
@@ -44,7 +44,7 @@ deployment branch policy を設定する。branch policy は「Selected branches
 
 ### 2. 認証を用意する（どちらか一方）
 
-- `auth: token`（初回公開・移行期間）: 呼び出し側の Settings > Secrets and variables > Actions に
+- `auth: token`（移行用。org secret の `CARGO_REGISTRY_TOKEN` は削除済み。通常は `auth: oidc`）: 呼び出し側の Settings > Secrets and variables > Actions に
   `CARGO_REGISTRY_TOKEN` を登録し、`secrets:` で名指しして渡す。
 - `auth: oidc`（Trusted Publishing）: crates.io のクレートの設定に次の値を登録する。
 
@@ -217,9 +217,9 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
 - 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
 - `auth: oidc` のトークンは 30 分有効。`cargo publish` の直前に残りが足りなければ、スクリプトが ID トークンを要求して crates.io のトークンを取り直す（`id-token: write` の範囲内。追加の権限・secret は不要）。取り直せないとき（ID トークンを要求できない・要求や交換の失敗・取り直しの上限）だけ、公開を始めずに止まり、Re-run failed jobs で再開する。`auth: token` では取り直さない。設計は `docs/crates-release.md` §6.6。
-- owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は `auth: token`）。設計は `docs/crates-release.md` §7.7。
+- owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は手元から。`docs/crates-release.md` §12.6）。設計は `docs/crates-release.md` §7.7。
 - この入力を足す前の SHA から更新する呼び出し側（`auth: oidc`）は、SHA を上げる PR で `crates-io-owners` を足す必要がある（足さないと `mode: publish` が先頭で失敗する）。
-- 新規クレートの初回公開の 429 は、token 認証で起きやすい。
+- 新規クレートの初回公開のレート制限（429）は、手元の初回公開（§12.6）で当たる。共通ワークフローの 429 の再試行は、既存クレートの新しい版の公開に効く。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。複数 workspace の雛形（`release.multi-workspace.yml`）も呼び出し側では `release.yml` として置く。
 
 ## publish ジョブの権限の受容済み残留リスク（2026-12-06 オーナー判断）
@@ -229,7 +229,7 @@ publish ジョブが `id-token: write` を静的に宣言していると、`auth
 `startup_failure` になる（[fandhe-db の run 47641183997](https://github.com/Fandhe-AI/fandhe-db/actions/runs/47641183997)、
 Fandhe-AI/fandhe-db#4107）。`permissions` は式を受け付けず、`auth` ごとに宣言を切り替えられない。
 このため、共通側で publish の権限の上限を宣言する代わりに、呼び出し側の job の権限をそのまま使う
-設計を採る。この節は受容判断の記載で、実装は本節を base に含む後続 PR（#407 配下）で入れる。
+設計を採る。この節は受容判断の記載で、現行の `.github/workflows/crates-release.yml` は本節のとおり実装済み。
 
 受容する設計は次のとおり:
 
