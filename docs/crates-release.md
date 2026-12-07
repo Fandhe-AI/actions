@@ -296,7 +296,21 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 | `verify.sh` | `cargo-version` / `published` / `list` / `dry-run` | verify | 公開前の検証（§4.6） | `release-verify.sh` |
 | `publish.sh` | `precheck` / `publish` | publish | 公開状況の照合と、依存順の公開・429 の再試行・事後照合（§4.7・§6） | `release-publish.sh`・fandhe-browser の `scripts/release.sh publish` |
 
-テスト（#405）は 2 層ある。(1) `crates-release/tests/test.sh`: cargo・curl・sleep・timeout・rustup を `$ROOT/bin` のスタブに差し替え、各サブコマンドの成功と失敗・ログに値が出ないこと・workflow の静的な不変条件（SHA 固定・トップレベルに `permissions` が無い・publish は `permissions` を宣言しない・他のジョブは `contents: read` だけ・`id-token` の宣言が無い等）を確かめる。index の応答はスタブの curl が `$STUB_INDEX_DIR` のファイルから返す（本番スクリプトにテスト用の変数は入れない）。(2) `.github/workflows/crates-release-test.yml`: `scripts-test`（ubuntu・macOS の `/bin/bash` 3.2）と、fixture に対して本体を `mode: dry-run-only`・`auth: token` で呼ぶ `dry-run`（publish は skipped で、OIDC・environment には触れない。呼び出し側の権限は `contents: read` だけで、`id-token: write` なしで run を開始できることも確かめる）。
+テスト（#405）は 2 層ある。(1) `crates-release/tests/test.sh`: cargo・curl・sleep・timeout・rustup を `$ROOT/bin` のスタブに差し替え、各サブコマンドの成功と失敗・ログに値が出ないこと・workflow の静的な不変条件（SHA 固定・トップレベルに `permissions` が無い・publish は `permissions` を宣言しない・他のジョブは `contents: read` だけ・`id-token` の宣言が無い等。publish ジョブの構造は次の段落）を確かめる。index の応答はスタブの curl が `$STUB_INDEX_DIR` のファイルから返す（本番スクリプトにテスト用の変数は入れない）。(2) `.github/workflows/crates-release-test.yml`: `scripts-test`（ubuntu・macOS の `/bin/bash` 3.2）と、fixture に対して本体を `mode: dry-run-only`・`auth: token` で呼ぶ `dry-run`（publish は skipped で、OIDC・environment には触れない。呼び出し側の権限は `contents: read` だけで、`id-token: write` なしで run を開始できることも確かめる）。
+
+publish ジョブの構造（#482）。`dry-run` の run では publish が skipped になり、次の約束事が壊れても CI は気づかない。そのため `crates-release/tests/cases-workflow.inc` の `check_publish_structure` が、workflow を行単位（コメント行を除く）で照合して固定する。`yq` などは足さず、現在と違う書き方は失敗に倒す（書き方を変えたら検査も直す）。各検査には、1 か所だけ壊した複製で失敗することを確かめる負のケースを付ける（改変が空振りしたときも失敗にする）。
+
+| 検査 | 固定する内容 |
+|---|---|
+| P1・P2・P3 | publish の `needs: [package, build, verify]`・`if: inputs.mode == 'publish'`・`environment: ${{ inputs.environment }}`（行全体の一致。付け足しや別の形式は失敗） |
+| S1・S2 | `Validate inputs` → `Check id-token permission` → `Checkout` → `Check digest and published`（precheck）→ `Authenticate` → `Publish` の順。ステップは名前でなく内容（`guard-inputs.sh`・`id-token-guard.sh`・`crates-io-auth-action`・`publish.sh` の呼び出し）で特定し、出現数を数える（認証の action と `id-token-guard.sh` はファイル全体で 1 回） |
+| S3 | `Validate inputs` と precheck は `if` と `continue-on-error` を持たない。`Check id-token permission` は `if: inputs.auth == 'oidc'` だけ |
+| C1 | `Authenticate`・`Publish (oidc)` は `if: inputs.auth == 'oidc'`、`Publish (token)` は `if: inputs.auth == 'token'` |
+| D1・D2・D3 | oidc のステップは `steps.auth.outputs.token` だけ、token のステップは `secrets.CARGO_REGISTRY_TOKEN` だけを持ち、互いを参照しない。`secrets` の参照と `CARGO_REGISTRY_TOKEN` の env は、この 2 つのステップの外に無い（§7.6） |
+| K1 | 全ジョブの checkout が `ref: ${{ github.sha }}` と `persist-credentials: false` を持つ（4 つ以上） |
+| O1・O2 | build は `needs: package`。package の `crates_json` の output と、build・precheck・両 Publish での `needs.package.outputs.crates_json` の受け取り |
+
+固定しないもの。`Record auth time` の `if`（期限の計算の補助で、公開の安全性に影響しない）、verify の `needs`（package と並列に動く設計で、publish の `needs` に 3 つ全部があれば足りる）、既存の検査（SHA 固定・`permissions`）への負のケース（本 issue の範囲外）。
 
 ## 6. 複数クレートの公開
 
