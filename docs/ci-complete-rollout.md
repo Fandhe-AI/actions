@@ -16,7 +16,7 @@ Fandhe-AI の archived でない repo を棚卸しし、集約ジョブ `ci-comp
 
 ### 2.1 集計の条件
 
-- 集計日: 2026-12-06（JST）
+- 集計日: 2026-12-07（JST）
 - 対象: `gh repo list Fandhe-AI --no-archived` の 147 件（public 32 件、private 115 件）。
   空 repo（default branch が無い）を 4 件含む
 - 取得した値は default branch について `.github/workflows` 配下の YAML（`on` の構造を解析する。コメントや
@@ -54,23 +54,23 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 
 | repo | PR の workflow 数 | paths 絞り | 必須チェック 件数 | classic | ai-review | rust-base-ci | runner | 分類 |
 |---|---|---|---|---|---|---|---|---|
-| actions | 12 | 10 本 | 9 | なし | あり | なし | 混在 | E |
-| agent-cli-skills | 2 | なし | 15 | なし | あり | なし | 混在 | E |
-| agent-reference-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
-| agent-specialist-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
-| agent-util-skills | 2 | なし | 11 | なし | あり | なし | 混在 | E |
-| fandhe-ai | 2 | なし | 16 | なし | あり | あり | 混在 | E |
-| fandhe-auth | 3 | なし | 15 | なし | あり | なし | 混在 | E |
-| fandhe-backend | 3 | 1 本 | 27 | なし | あり | なし | 判定不能 | E |
-| fandhe-browser | 2 | なし | 25 | なし | あり | なし | 混在 | E |
-| fandhe-container | 3 | 1 本 | 21 | なし | あり | あり | 混在 | E |
-| fandhe-db | 3 | なし | 41 | なし | あり | あり | 混在 | E |
-| fandhe-edge-model | 3 | なし | 29 | なし | あり | あり | 混在 | E |
-| fandhe-frontend | 5 | なし | 35 | なし | あり | なし | 混在 | E |
+| actions | 3 | なし | 4 | なし | あり | なし | 混在 | E |
+| agent-cli-skills | 2 | なし | 13 | なし | あり | なし | 混在 | E |
+| agent-reference-skills | 2 | なし | 18 | なし | あり | なし | 混在 | E |
+| agent-specialist-skills | 2 | なし | 9 | なし | あり | なし | 混在 | E |
+| agent-util-skills | 2 | なし | 9 | なし | あり | なし | 混在 | E |
+| fandhe-ai | 2 | なし | 14 | なし | あり | あり | 混在 | E |
+| fandhe-auth | 3 | なし | 13 | なし | あり | なし | 混在 | E |
+| fandhe-backend | 3 | 1 本 | 25 | なし | あり | なし | 混在 | E |
+| fandhe-browser | 2 | なし | 23 | なし | あり | なし | 混在 | E |
+| fandhe-container | 3 | 1 本 | 19 | なし | あり | あり | 混在 | E |
+| fandhe-db | 3 | なし | 39 | なし | あり | あり | 混在 | E |
+| fandhe-edge-model | 3 | なし | 27 | なし | あり | あり | 混在 | E |
+| fandhe-frontend | 5 | なし | 33 | なし | あり | なし | 混在 | E |
 | fandhe-multi-platform | 2 | なし | 16 | なし | あり | なし | 混在 | E |
 | fandhe-multi-platform-example | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
-| fandhe-silicon | 2 | なし | 13 | なし | あり | なし | 混在 | E |
-| fandhe-workshop | 2 | なし | 28 | なし | あり | なし | 混在 | E |
+| fandhe-silicon | 2 | なし | 11 | なし | あり | なし | 混在 | E |
+| fandhe-workshop | 2 | なし | 26 | なし | あり | なし | 混在 | E |
 | shared-config-biome | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-commitlint | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-knip | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
@@ -81,37 +81,35 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 | shared-config-typescript | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | shared-config-vitest | 0 | なし | 0 | なし | なし | なし | 判定不能 | A |
 | template-articles | 1 | なし | 4 | なし | あり | なし | 混在 | E |
-| template-dev | 2 | なし | 4 | なし | あり | なし | 混在 | E |
+| template-dev | 2 | なし | 2 | なし | あり | なし | 混在 | E |
 | template-frontend-react_router | 1 | なし | 11 | なし | なし | なし | 判定不能 | E |
-| template-ideas | 2 | なし | 9 | なし | あり | あり | 混在 | E |
-| template-skills | 2 | なし | 7 | なし | あり | なし | 混在 | E |
+| template-ideas | 2 | なし | 7 | なし | あり | あり | 混在 | E |
+| template-skills | 2 | なし | 5 | なし | あり | なし | 混在 | E |
 | testtodo-app-frontend | 2 | 1 本 | 0 | なし | なし | なし | GitHub ホステッド | D |
-
-棚卸し時点の値。`actions` は 2026-12-07 に `ci-complete`・`validate manifests`・`ai-review / ai-review-gate`・`Cursor Bugbot` の 4 件へ置き換え済み（#445・`required-checks-migration.md`）。
 
 #### 2.2.1 public repo の必須チェック context
 
-- `actions`（9 件。棚卸し時点。2026-12-07 に 4 件へ置き換え済み〔#445〕）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`ai-review / antigravity / post_feedback`、`ai-review / antigravity / preflight`、`ai-review / antigravity / review`、`ai-review / codex / post_feedback`、`ai-review / codex / preflight`、`ai-review / codex / review`、`validate manifests`
-- `agent-cli-skills`（15 件）: `Cursor Bugbot`、`JS unit tests`、`JS unit tests shard 1/3`、`JS unit tests shard 2/3`、`JS unit tests shard 3/3`、`Python unit tests`、`Skill structure check`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
-- `agent-reference-skills`（11 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
-- `agent-specialist-skills`（11 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
-- `agent-util-skills`（11 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
-- `fandhe-ai`（16 件）: `Cursor Bugbot`、`cargo build (linux / aarch64-apple-darwin)`、`cargo build / test (CUDA toolkit 非搭載検証)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`forbidden dependencies check`、`guardrail 2 層検証（REQ-4/REQ-5）`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`、`workflow runner policy check`、`検証ゲート（build/test/clippy）`
-- `fandhe-auth`（15 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`deps audit frame (tool install only; checks wired in TASK-680)`、`hook script tests (macOS bash 3.2)`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make build + make test`、`make check (editorconfig-checker + shellcheck)`、`make it-db-ci (DB integration frame)`、`make lint (rustfmt + clippy + crate-deps)`、`secret scan (tracked files)`
-- `fandhe-backend`（27 件）: `Cursor Bugbot`、`WebRTC rebind e2e（standalone crate、#507）`、`actionlint（ワークフロー静的検証）`、`cargo audit / cargo deny (all feature configs)`、`cargo clippy (macos-latest)`、`cargo clippy (ubuntu-latest)`、`cargo clippy (windows-latest)`、`cargo doc`、`cargo fmt --check (macos-latest)`、`cargo fmt --check (ubuntu-latest)`、`cargo fmt --check (windows-latest)`、`cargo llvm-cov（コア行カバレッジ 80% ゲート）`、`cargo test (macos-latest)`、`cargo test (ubuntu-latest)`、`cargo test (windows-latest)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`docs サイトのビルド検証（生成・リンク検査）`、`fuzz smoke（cargo-fuzz、nightly pinned）`、`macOS ジョブの要否判定`、`openapi 2 段階ビルド（gen-openapi --check → cargo build）`、`openapi-typescript 連携パイプライン（schema.d.ts 鮮度検証 → tsc --noEmit）`、`pay-for-what-you-use 検証（cargo tree/geiger・バイナリサイズ）`、`unsafe 追加の検知トリアージ`、`決定的マイクロベンチ（alloc カウンタ、#615）`
-- `fandhe-browser`（25 件）: `Cursor Bugbot`、`changes`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`cross-target-check`、`harness-macos`、`harness-ubuntu`、`harness-windows`、`lint-docs`、`rust-features-macos`、`rust-features-ubuntu`、`rust-features-ubuntu-boa`、`rust-features-ubuntu-engines`、`rust-features-windows-boa`、`rust-features-windows-default`、`rust-features-windows-engines`、`rust-lint`、`rust-test-macos`、`rust-test-ubuntu`、`rust-test-ubuntu-engines`、`rust-test-windows`、`servo-host-macos`、`servo-host-ubuntu`、`servo-host-windows`
-- `fandhe-container`（21 件）: `Cursor Bugbot`、`bench-regression`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`cross-target-check`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`platform-ci (ubuntu-latest)`、`platform-ci (ubuntu-latest, cargo-test)`、`platform-ci (ubuntu-latest, integration)`、`platform-ci (ubuntu-latest, real-machine)`、`rust-ci (ubuntu-latest) / cargo clippy`、`rust-ci (ubuntu-latest) / cargo deny check`、`rust-ci (ubuntu-latest) / cargo fmt --check`、`rust-ci (ubuntu-latest) / cargo test`、`rust-ci (ubuntu-latest) / rust-base-ci-complete`
-- `fandhe-db`（41 件）: `Cursor Bugbot`、`change-log-oracle`、`change-log-oracle (shard 1)`、`change-log-oracle (shard 2)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`core-api-check`、`crash-test`、`crash-test-cross-table`、`crash-test-gin-index`、`crash-test-interrupt`、`crash-test-partitioned-dml`、`crash-test-sequence`、`crash-test-temp-table`、`crash-test-unique-index`、`crash-test-view-write`、`cross-check`、`detect-apple`、`detect-changes`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`rejection-pin-check`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`、`scripts-test`、`simd-codegen-check`、`skip-guard`、`sort-determinism-check`、`test-bundles`、`test-bundles (clippy)`、`test-bundles (engine)`、`test-bundles (wire-server)`、`test-default-build`、`tmp-leak-check`
-- `fandhe-edge-model`（29 件）: `Cursor Bugbot`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`python-ci`、`rust-ci (macos-latest) / cargo clippy`、`rust-ci (macos-latest) / cargo deny check`、`rust-ci (macos-latest) / cargo fmt --check`、`rust-ci (macos-latest) / cargo test`、`rust-ci (macos-latest) / rust-base-ci-complete`、`rust-ci (ubuntu-latest) / cargo clippy`、`rust-ci (ubuntu-latest) / cargo deny check`、`rust-ci (ubuntu-latest) / cargo fmt --check`、`rust-ci (ubuntu-latest) / cargo test`、`rust-ci (ubuntu-latest) / rust-base-ci-complete`、`rust-ci (windows-latest) / cargo clippy`、`rust-ci (windows-latest) / cargo deny check`、`rust-ci (windows-latest) / cargo fmt --check`、`rust-ci (windows-latest) / cargo test`、`rust-ci (windows-latest) / rust-base-ci-complete`、`rust-ci-default-features (macos-latest)`、`rust-ci-default-features (ubuntu-latest)`、`rust-ci-default-features (windows-latest)`
-- `fandhe-frontend`（35 件）: `Browser tests (wasm-pack --headless --chrome)`、`Cursor Bugbot`、`Docker image size (REQ-9)`、`Forbid unsafe in core crates (+ wasm-full deny boundary)`、`NPM static asset gate (REQ-12)`、`Perf browser harness smoke (wasm-pack --headless --chrome)`、`REQ-1 raw_html() 検出（clippy disallowed_methods, issue #157）`、`REQ-10 rebuild latency (5s limit)`、`REQ-11 fandhe-frontend-wasm-full bundle gzip size (200KB limit)`、`REQ-3 dependency graph limits (60 packages / depth 6, core zero-dep)`、`REQ-8/REQ-11 glue JS effective LOC limit (10 lines, issues #62/#156)`、`Rust tests: fandhe-frontend-docs-site (issue #2299)`、`Rust workspace tests`、`TASK-4.4 templates/default 型不正コード機械的検出の受け入れ基準検証`、`WASM XSS escape regression (wasm-pack --headless --chrome)`、`check-dep-versions: workspace 内 path+version 併記依存の version 追随検知（issue #657）`、`check-version-bump: published crate source changes require a version bump (issue #638)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`fandhe-frontend-dist-server embedded mode (force-embed)`、`fw gate --project . self-apply: lint_wasm32 (issue #400/#2306)`、`fw gate --project . self-apply: test (issue #400/#2306)`、`fw gate --project . self-apply: type/escape/url/lint/policy (issue #400/#2306)`、`fw new --template app: wasm ビルド込み CSR 完全実体の e2e 検証（issue #411）`、`nodejs target smoke test (fandhe-frontend-wasm-thin, issue #297)`、`rustfmt check (cargo fmt --check, issue #1227)`、`wasm-full feature matrix: baseline (no-default / default / all-features, issue #2328)`、`wasm-full feature matrix: readonly RadioGroup guard without keynav (issue #2328)`、`wasm-full feature matrix: scope features (issue #2328)`、`wasm-full feature matrix: wiring features (issue #2328)`、`wasm32 target clippy (-D warnings, issue #1160)`、`windows target compile check (cfg(not(unix)) branches, PR #1301)`、`x86_64 musl startup smoke (REQ-9)`
+- `actions`（4 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`ci-complete`、`validate manifests`
+- `agent-cli-skills`（13 件）: `Cursor Bugbot`、`JS unit tests`、`JS unit tests shard 1/3`、`JS unit tests shard 2/3`、`JS unit tests shard 3/3`、`Python unit tests`、`Skill structure check`、`ai-review / ai-review-gate`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
+- `agent-reference-skills`（18 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`ai-review / ai-review-gate`、`ai-review / antigravity / post_feedback`、`ai-review / antigravity / preflight`、`ai-review / antigravity / review`、`ai-review / codex / post_feedback`、`ai-review / codex / preflight`、`ai-review / codex / review`、`ai-review / local-llm / post_feedback`、`ai-review / local-llm / preflight`、`ai-review / local-llm / review`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
+- `agent-specialist-skills`（9 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`ai-review / ai-review-gate`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
+- `agent-util-skills`（9 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests`、`ai-review / ai-review-gate`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`
+- `fandhe-ai`（14 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`cargo build (linux / aarch64-apple-darwin)`、`cargo build / test (CUDA toolkit 非搭載検証)`、`ci-complete`、`forbidden dependencies check`、`guardrail 2 層検証（REQ-4/REQ-5）`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`、`workflow runner policy check`、`検証ゲート（build/test/clippy）`
+- `fandhe-auth`（13 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`ai-review / ai-review-gate`、`ci-complete`、`deps audit frame (tool install only; checks wired in TASK-680)`、`hook script tests (macOS bash 3.2)`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make build + make test`、`make check (editorconfig-checker + shellcheck)`、`make it-db-ci (DB integration frame)`、`make lint (rustfmt + clippy + crate-deps)`、`secret scan (tracked files)`
+- `fandhe-backend`（25 件）: `Cursor Bugbot`、`WebRTC rebind e2e（standalone crate、#507）`、`actionlint（ワークフロー静的検証）`、`ai-review / ai-review-gate`、`cargo audit / cargo deny (all feature configs)`、`cargo clippy (macos-latest)`、`cargo clippy (ubuntu-latest)`、`cargo clippy (windows-latest)`、`cargo doc`、`cargo fmt --check (macos-latest)`、`cargo fmt --check (ubuntu-latest)`、`cargo fmt --check (windows-latest)`、`cargo llvm-cov（コア行カバレッジ 80% ゲート）`、`cargo test (macos-latest)`、`cargo test (ubuntu-latest)`、`cargo test (windows-latest)`、`ci-complete`、`docs サイトのビルド検証（生成・リンク検査）`、`fuzz smoke（cargo-fuzz、nightly pinned）`、`macOS ジョブの要否判定`、`openapi 2 段階ビルド（gen-openapi --check → cargo build）`、`openapi-typescript 連携パイプライン（schema.d.ts 鮮度検証 → tsc --noEmit）`、`pay-for-what-you-use 検証（cargo tree/geiger・バイナリサイズ）`、`unsafe 追加の検知トリアージ`、`決定的マイクロベンチ（alloc カウンタ、#615）`
+- `fandhe-browser`（23 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`changes`、`cross-target-check`、`harness-macos`、`harness-ubuntu`、`harness-windows`、`lint-docs`、`rust-features-macos`、`rust-features-ubuntu`、`rust-features-ubuntu-boa`、`rust-features-ubuntu-engines`、`rust-features-windows-boa`、`rust-features-windows-default`、`rust-features-windows-engines`、`rust-lint`、`rust-test-macos`、`rust-test-ubuntu`、`rust-test-ubuntu-engines`、`rust-test-windows`、`servo-host-macos`、`servo-host-ubuntu`、`servo-host-windows`
+- `fandhe-container`（19 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`bench-regression`、`ci-complete`、`cross-target-check`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`platform-ci (ubuntu-latest)`、`platform-ci (ubuntu-latest, cargo-test)`、`platform-ci (ubuntu-latest, integration)`、`platform-ci (ubuntu-latest, real-machine)`、`rust-ci (ubuntu-latest) / cargo clippy`、`rust-ci (ubuntu-latest) / cargo deny check`、`rust-ci (ubuntu-latest) / cargo fmt --check`、`rust-ci (ubuntu-latest) / cargo test`、`rust-ci (ubuntu-latest) / rust-base-ci-complete`
+- `fandhe-db`（39 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`change-log-oracle`、`change-log-oracle (shard 1)`、`change-log-oracle (shard 2)`、`core-api-check`、`crash-test`、`crash-test-cross-table`、`crash-test-gin-index`、`crash-test-interrupt`、`crash-test-partitioned-dml`、`crash-test-sequence`、`crash-test-temp-table`、`crash-test-unique-index`、`crash-test-view-write`、`cross-check`、`detect-apple`、`detect-changes`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`rejection-pin-check`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`、`scripts-test`、`simd-codegen-check`、`skip-guard`、`sort-determinism-check`、`test-bundles`、`test-bundles (clippy)`、`test-bundles (engine)`、`test-bundles (wire-server)`、`test-default-build`、`tmp-leak-check`
+- `fandhe-edge-model`（27 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`ci-complete`、`lint-docs / commitlint`、`lint-docs / editorconfig-checker`、`lint-docs / lint-docs-complete`、`lint-docs / markdownlint`、`lint-docs / yamllint`、`python-ci`、`rust-ci (macos-latest) / cargo clippy`、`rust-ci (macos-latest) / cargo deny check`、`rust-ci (macos-latest) / cargo fmt --check`、`rust-ci (macos-latest) / cargo test`、`rust-ci (macos-latest) / rust-base-ci-complete`、`rust-ci (ubuntu-latest) / cargo clippy`、`rust-ci (ubuntu-latest) / cargo deny check`、`rust-ci (ubuntu-latest) / cargo fmt --check`、`rust-ci (ubuntu-latest) / cargo test`、`rust-ci (ubuntu-latest) / rust-base-ci-complete`、`rust-ci (windows-latest) / cargo clippy`、`rust-ci (windows-latest) / cargo deny check`、`rust-ci (windows-latest) / cargo fmt --check`、`rust-ci (windows-latest) / cargo test`、`rust-ci (windows-latest) / rust-base-ci-complete`、`rust-ci-default-features (macos-latest)`、`rust-ci-default-features (ubuntu-latest)`、`rust-ci-default-features (windows-latest)`
+- `fandhe-frontend`（33 件）: `Browser tests (wasm-pack --headless --chrome)`、`Cursor Bugbot`、`Docker image size (REQ-9)`、`Forbid unsafe in core crates (+ wasm-full deny boundary)`、`NPM static asset gate (REQ-12)`、`Perf browser harness smoke (wasm-pack --headless --chrome)`、`REQ-1 raw_html() 検出（clippy disallowed_methods, issue #157）`、`REQ-10 rebuild latency (5s limit)`、`REQ-11 fandhe-frontend-wasm-full bundle gzip size (200KB limit)`、`REQ-3 dependency graph limits (60 packages / depth 6, core zero-dep)`、`REQ-8/REQ-11 glue JS effective LOC limit (10 lines, issues #62/#156)`、`Rust tests: fandhe-frontend-docs-site (issue #2299)`、`Rust workspace tests`、`TASK-4.4 templates/default 型不正コード機械的検出の受け入れ基準検証`、`WASM XSS escape regression (wasm-pack --headless --chrome)`、`ai-review / ai-review-gate`、`check-dep-versions: workspace 内 path+version 併記依存の version 追随検知（issue #657）`、`check-version-bump: published crate source changes require a version bump (issue #638)`、`ci-complete`、`fandhe-frontend-dist-server embedded mode (force-embed)`、`fw gate --project . self-apply: lint_wasm32 (issue #400/#2306)`、`fw gate --project . self-apply: test (issue #400/#2306)`、`fw gate --project . self-apply: type/escape/url/lint/policy (issue #400/#2306)`、`fw new --template app: wasm ビルド込み CSR 完全実体の e2e 検証（issue #411）`、`nodejs target smoke test (fandhe-frontend-wasm-thin, issue #297)`、`rustfmt check (cargo fmt --check, issue #1227)`、`wasm-full feature matrix: baseline (no-default / default / all-features, issue #2328)`、`wasm-full feature matrix: readonly RadioGroup guard without keynav (issue #2328)`、`wasm-full feature matrix: scope features (issue #2328)`、`wasm-full feature matrix: wiring features (issue #2328)`、`wasm32 target clippy (-D warnings, issue #1160)`、`windows target compile check (cfg(not(unix)) branches, PR #1301)`、`x86_64 musl startup smoke (REQ-9)`
 - `fandhe-multi-platform`（16 件）: `Cursor Bugbot`、`android NDK/Gradle 導入`、`android クロスビルド`、`android クロスビルド (arm64-v8a)`、`android クロスビルド (armeabi-v7a)`、`android クロスビルド (x86_64)`、`capabilities 対応表の検査`、`cargo clippy`、`cargo clippy (apple)`、`cargo fmt --check`、`cargo test`、`changes`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`
-- `fandhe-silicon`（13 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make check (editorconfig-checker + shellcheck)`、`make deny (cargo-deny)`、`make verify (fmt + clippy + test)`、`make verify + build-profiles (macos-latest)`、`wasm32 build + size + node (ubuntu-24.04-arm)`
-- `fandhe-workshop`（28 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`browser test (Chromium)`、`browser test (Chromium, shard 1/4)`、`browser test (Chromium, shard 2/4)`、`browser test (Chromium, shard 3/4)`、`browser test (Chromium, shard 4/4)`、`browser test (Chromium, solo 1)`、`browser test (Chromium, solo 2)`、`browser test (Chromium, solo 3)`、`browser test (Chromium, solo 4)`、`browser test (Chromium, solo 5)`、`browser test (Chromium, solo 6)`、`browser test (Chromium, solo 7)`、`browser test results (Chromium)`、`changes (test-hooks macOS)`、`ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make check (editorconfig-checker + shellcheck)`、`rust build + test (--workspace)`、`rust lint (fmt + clippy + check-deps)`、`rust pack checks (check-*-pack)`、`rust test (core)`、`rust test (others)`
+- `fandhe-silicon`（11 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`ai-review / ai-review-gate`、`ci-complete`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make check (editorconfig-checker + shellcheck)`、`make deny (cargo-deny)`、`make verify (fmt + clippy + test)`、`make verify + build-profiles (macos-latest)`、`wasm32 build + size + node (ubuntu-24.04-arm)`
+- `fandhe-workshop`（26 件）: `Cursor Bugbot`、`PR title (Conventional Commits)`、`ai-review / ai-review-gate`、`browser test (Chromium)`、`browser test (Chromium, shard 1/4)`、`browser test (Chromium, shard 2/4)`、`browser test (Chromium, shard 3/4)`、`browser test (Chromium, shard 4/4)`、`browser test (Chromium, solo 1)`、`browser test (Chromium, solo 2)`、`browser test (Chromium, solo 3)`、`browser test (Chromium, solo 4)`、`browser test (Chromium, solo 5)`、`browser test (Chromium, solo 6)`、`browser test (Chromium, solo 7)`、`browser test results (Chromium)`、`changes (test-hooks macOS)`、`ci-complete`、`hook script tests (macos-latest)`、`hook script tests (ubuntu-latest)`、`make check (editorconfig-checker + shellcheck)`、`rust build + test (--workspace)`、`rust lint (fmt + clippy + check-deps)`、`rust pack checks (check-*-pack)`、`rust test (core)`、`rust test (others)`
 - `template-articles`（4 件）: `Cursor Bugbot`、`codex / post_feedback`、`codex / preflight`、`codex / review`
-- `template-dev`（4 件）: `ci-complete`、`codex / post_feedback`、`codex / preflight`、`codex / review`
+- `template-dev`（2 件）: `ai-review / ai-review-gate`、`ci-complete`
 - `template-frontend-react_router`（11 件）: `Biome (reviewdog)`、`Biome lint & format`、`Build`、`Commitlint`、`E2E Test (Playwright)`、`EditorConfig`、`Knip (unused code)`、`Storybook build`、`Syncpack (dependency consistency)`、`Test`、`TypeScript type check`
-- `template-ideas`（9 件）: `Cursor Bugbot`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`
-- `template-skills`（7 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`codex / post_feedback`、`codex / preflight`、`codex / review`、`lint-docs / lint-docs-complete`
+- `template-ideas`（7 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`
+- `template-skills`（5 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`ai-review / ai-review-gate`、`lint-docs / lint-docs-complete`
 
 既に `ci-complete` という名前の context を持つ repo がある。repo ごとに独自の集約ジョブを持っているため、
 展開時は名前の衝突と中身（`ci-complete/README.md` の判定規則との差）を先に確かめる。
@@ -161,11 +159,11 @@ public の表の行数が public の件数と、private の分類別の合計が
      `allow-skipped`）の置き換え設計を、影響の小さい repo で先に確かめられる。fork PR を含めて公開の PR で追える
 2. **public の E のうち必須チェックが少ない repo（表の件数が 11 件以下）**
    - 対象: `template-dev`・`template-articles`・`template-skills`・`template-ideas`・`template-frontend-react_router`・
-     `agent-reference-skills`・`agent-specialist-skills`・`agent-util-skills`
+     `agent-specialist-skills`・`agent-util-skills`・`fandhe-silicon`
    - 理由: ai-review の gate（`ai-review / ai-review-gate` など）を ci-complete と別系統で残す 4 件構成を、小さい repo で確かめる。
-     `template-dev` は既に `ci-complete` の context を持つので、衝突と判定規則の差を最初に洗い出せる。
+     `template-dev` は既に `ci-complete` の context を持つ（必須チェックは `ci-complete` と gate の 2 件）ので、衝突と判定規則の差を最初に洗い出せる。
      `template-ideas` は rust-base-ci を使うので Rust の確認にも使える
-3. **public の E のうち残り（必須チェックが 12 件以上の 12 repo。うち 20 件以上が 7 repo）**
+3. **public の E のうち残り（必須チェックが 12 件以上の 12 repo。うち 20 件以上が 6 repo）**
    - 理由: 2 で固めた構成を、workflow の本数・OS の組み合わせが多い repo に当てはめる。
      matrix のジョブ名が必須チェックに直接入っているため、集約ジョブへ寄せる効果が最も大きい一方、置き換えの漏れも起きやすい
 4. **private の E（件数は 2.3 節）**
@@ -174,13 +172,14 @@ public の表の行数が public の件数と、private の分類別の合計が
 5. **A（public・private とも）は展開しない**
    - 理由: 集約する対象が無い。新しく workflow を作るときに、雛形から入れる
 
-この repo（`actions`）は Phase 1 で先行して置き換えるため、順序には含めない。
+この repo（`actions`）は Phase 1 で先行して置き換え済みのため、順序には含めない。
 
 パイロットの候補（Rust の repo と private の repo を 1 件ずつ以上、という条件に合うもの）:
 
-- Rust の public: `template-ideas`（rust-base-ci を使う。必須チェックは 9 件で、public の Rust のうち最小）
+- Rust の public: `template-ideas`（rust-base-ci を使う。必須チェックは 7 件で、public の Rust のうち最小）
 - private: 今回の集計に private の B〜D は無いので、E のうち必須チェックが最も少ない 1 件から選ぶ。
   どの repo かは 5 節の手順を手元で実行して決める（この文書には書かない）
+#450 で選定済み（public の D・public の Rust の E・private の E の 3 件。private の名前はここに書かない）。
 
 ## 5. 手元で同じ集計を出す手順
 
