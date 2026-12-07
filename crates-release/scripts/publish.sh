@@ -4,10 +4,13 @@
 #   publish   公開順に 1 件ずつ、再確認 → 単独で作り直して照合 → 予算の確認 → cargo publish
 #             → index の cksum で事後照合（次の件へ進む前の index 反映待ちを兼ねる）。429 は有界に再試行する。
 # トークンは publish の開始直後にシェル変数へ移し、cargo publish の起動時だけ環境に渡す。
+# auth: oidc は期限の前に oidc-token.sh で取り直す（§6.5・§6.6）。
 set -euo pipefail
 export LC_ALL=C
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=oidc-token.sh
+. "$(dirname "${BASH_SOURCE[0]}")/oidc-token.sh"
 
 : "${RUNNER_TEMP:?}"
 require_cmd cargo jq curl timeout
@@ -19,7 +22,7 @@ to_publish="${work}/to-publish"
 budget_seconds=1360
 job_margin=240
 oidc_need=$((630 + 60))
-oidc_lifetime=1800
+renew_max=0
 poll_attempts=15
 poll_interval=20
 
@@ -100,12 +103,13 @@ pending_list=()
 state="not-started"
 cur=""
 
-# 異常終了時に、済み・飛ばした・未確認・未着手を Step Summary に残す
+# 異常終了時に、済み・飛ばした・未確認・未着手を Step Summary に残す。$1 = 終了コード
 summary() {
-  local rc=$?
+  local rc="$1"
   [ "${rc}" -ne 0 ] || return 0
   {
     echo "### crates-release publish"
+    echo "- OIDC token renewals: ${OIDC_RENEWALS}"
     echo "- published and verified: ${done_list[*]:-none}"
     echo "- skipped (already published): ${skipped_list[*]:-none}"
     if [ "${state}" = "unverified" ]; then
@@ -120,7 +124,19 @@ summary() {
   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2> /dev/null || true
 }
 
-# 時間の予算の確認。$1 = 追加で待つ秒数（0 可）
+# 終了時: 自分が取ったトークンの失効 → Summary
+on_exit() {
+  local rc=$?
+  oidc_revoke_own || true
+  summary "${rc}"
+}
+
+# OIDC の期限（auth-started + 1800）に、今から $1 秒後の公開の開始が収まるか
+oidc_fits() {
+  [ $(($1 + oidc_need)) -le $(($(read_epoch "${work}/auth-started") + oidc_lifetime)) ]
+}
+
+# 時間の予算の確認。$1 = 追加で待つ秒数（0 可）。OIDC は足りなければ取り直し、取り直せなければ止める
 check_budget() {
   local wait="$1" now started limit
   now="$(date +%s)"
@@ -130,18 +146,21 @@ check_budget() {
     # 待ちのあとに作り直し（300 + 10）と公開 1 回分が収まるか
     [ $((now + wait + 310 + budget_seconds + job_margin)) -le "${limit}" ] \
       || fail "not enough time left in the job to wait for the rate limit; re-run the failed jobs"
-    if [ "${CR_AUTH}" = "oidc" ]; then
-      [ $((now + wait + 310 + oidc_need)) -le $(($(read_epoch "${work}/auth-started") + oidc_lifetime)) ] \
+    # 取り直せるなら待ちの後の判定で取り直す
+    if [ "${CR_AUTH}" = "oidc" ] && [ "${OIDC_CAN_RENEW}" -ne 1 ]; then
+      oidc_fits $((now + wait + 310)) \
         || fail "the OIDC token would expire while waiting for the rate limit; re-run the failed jobs"
     fi
     return 0
   fi
+  if [ "${CR_AUTH}" = "oidc" ] && ! oidc_fits "${now}"; then
+    [ "${OIDC_CAN_RENEW}" -eq 1 ] || fail "the OIDC token is about to expire; re-run the failed jobs"
+    oidc_renew "${renew_max}"
+    now="$(date +%s)"
+    oidc_fits "${now}" || fail "the OIDC token is about to expire; re-run the failed jobs"
+  fi
   [ $((now + budget_seconds + job_margin)) -le "${limit}" ] \
     || fail "not enough time left in the job to publish; re-run the failed jobs"
-  if [ "${CR_AUTH}" = "oidc" ]; then
-    [ $((now + oidc_need)) -le $(($(read_epoch "${work}/auth-started") + oidc_lifetime)) ] \
-      || fail "the OIDC token is about to expire; re-run the failed jobs"
-  fi
 }
 
 # $1 を単独で作り直し、sha256 $2 と照合する。cargo publish も package/ を作るため毎回先に消す
@@ -186,7 +205,7 @@ load_publish_list() {
 
 # 1 件を公開して照合する。成功で 0（fail は exit）
 publish_one() {
-  local n="$1" token="$2" sha prc rc i out attempt=0
+  local n="$1" sha prc rc i out attempt=0
   sha="$(expected_sha "${n}")"
 
   # 直前の確認から公開されていないか
@@ -206,7 +225,7 @@ publish_one() {
     state="unverified"
     rc=0
     out="$(mktemp "${work}/publish-out.XXXXXX")" || fail "failed to create a temporary file"
-    CARGO_REGISTRY_TOKEN="${token}" timeout --kill-after=30s 600s \
+    CARGO_REGISTRY_TOKEN="${CUR_TOKEN}" timeout --kill-after=30s 600s \
       cargo publish --registry crates-io -p "${n}" --locked --no-verify > "${out}" 2>&1 || rc=$?
     # 429 の判定は整形前の出力で行う
     local is429=0
@@ -260,8 +279,9 @@ publish_one() {
 }
 
 cmd_publish() {
-  local token="${CARGO_REGISTRY_TOKEN-}" idx n sha
-  unset CARGO_REGISTRY_TOKEN
+  local token="${CARGO_REGISTRY_TOKEN-}" idreq_url="${ACTIONS_ID_TOKEN_REQUEST_URL-}" idreq_token="${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}" idx n sha
+  # cargo・curl（index）の子プロセスに渡さない
+  unset CARGO_REGISTRY_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
   case "${CR_AUTH-}" in
     oidc | token) ;;
     *) fail "invalid auth input" ;;
@@ -278,23 +298,30 @@ cmd_publish() {
   load_publish_list
   { [ ! -e "${CARGO_TARGET_DIR}/package" ] && [ ! -L "${CARGO_TARGET_DIR}/package" ]; } \
     || fail "the package output directory already exists"
+  CUR_TOKEN="${token}"
+  # token では取り直さない（値は捨てる）。上限は 429 の再試行を含めた公開の試行の数
+  if [ "${CR_AUTH}" = "oidc" ]; then oidc_init "${idreq_url}" "${idreq_token}"; fi
+  idreq_url="" idreq_token=""
+  renew_max=$((${#PUBLISH_NAMES[@]} * (CR_RATE_LIMIT_RETRIES + 1)))
   pending_list=("${PUBLISH_NAMES[@]}")
   # precheck で公開済みと判定され to-publish に無い対象は skipped に記録する
   for n in "${PLAN_NAMES[@]}"; do
     [[ " ${PUBLISH_NAMES[*]} " == *" ${n} "* ]] || skipped_list+=("${n}")
   done
-  trap summary EXIT
+  trap on_exit EXIT
 
   for idx in "${!PUBLISH_NAMES[@]}"; do
     n="${PUBLISH_NAMES[${idx}]}"
     cur="${n}"
     pending_list=("${PUBLISH_NAMES[@]:$((idx + 1))}")
-    publish_one "${n}" "${token}"
+    publish_one "${n}"
   done
   pending_list=()
 
   {
     echo "### crates-release publish"
+    echo "OIDC token renewals: ${OIDC_RENEWALS}"
+    echo
     echo "| crate | version | cksum | status |"
     echo "|---|---|---|---|"
     for n in "${PLAN_NAMES[@]}"; do

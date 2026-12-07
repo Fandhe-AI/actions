@@ -35,6 +35,7 @@ export HOME="${ROOT}/home"
 mkdir -p "${HOME}" "${ROOT}/bin"
 export COPYFILE_DISABLE=1
 export STUB_SCRIPTS_DIR="${SCRIPTS}"
+REAL_DATE="$(command -v date)"
 PATH="${ROOT}/bin:${PATH}"
 export PATH
 SHA40="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -109,6 +110,11 @@ case "${1-}" in
       shift
     done
     if [ "${dry}" -eq 1 ]; then exit "${STUB_DRY_RC:-0}"; fi
+    echo "${CARGO_REGISTRY_TOKEN-}" >> "${STUB_STATE}/pubtokens"
+    echo "publish ${name} |idreq=<${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}>" >> "${CARGO_LOG}"
+    if [ -n "${STUB_CLOCK-}" ] && [ -f "${STUB_CLOCK}" ]; then
+      echo $(($(cat "${STUB_CLOCK}") + ${STUB_PUBLISH_SECONDS:-0})) > "${STUB_CLOCK}"
+    fi
     cnt="$(cat "${STUB_STATE}/pubcount" 2> /dev/null || echo 0)"
     cnt=$((cnt + 1))
     echo "${cnt}" > "${STUB_STATE}/pubcount"
@@ -135,18 +141,22 @@ EOF
 
 cat > "${ROOT}/bin/curl" << 'EOF'
 #!/usr/bin/env bash
-out="" url=""
+out="" url="" method=GET hdrfile="" data=""
 echo "curl-args $*" >> "${STUB_STATE}/curl.args"
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
-    -w | --max-time | --proto | -H | -A) shift ;;
+    -X | --request) method="$2"; shift ;;
+    -H | --header) case "$2" in @*) hdrfile="${2#@}" ;; esac; shift ;;
+    --data-binary | -d) data="${2#@}"; shift ;;
+    -w | --max-time | --proto | -A) shift ;;
     -*) ;;
     *) url="$1" ;;
   esac
   shift
 done
-echo "curl ${url}" >> "${STUB_STATE}/curl.log"
+echo "curl ${method} ${url}" >> "${STUB_STATE}/curl.log"
+if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]; then echo "leak: id env in curl" >> "${STUB_STATE}/leak.log"; fi
 case "${url}" in
   https://crates.io/api/v1/crates/*/owners)
     n="${url#https://crates.io/api/v1/crates/}"
@@ -176,6 +186,42 @@ if [ -f "${STUB_STATE}/curl.fail" ] && [ "$(cat "${STUB_STATE}/curl.fail")" -gt 
   echo $(($(cat "${STUB_STATE}/curl.fail") - 1)) > "${STUB_STATE}/curl.fail"
   exit 6
 fi
+case "${url}" in
+  https://idtoken.test/*)
+    grep -qF 'Authorization: bearer reqtok-dummy' "${hdrfile}" || { : > "${out}"; printf '401'; exit 0; }
+    case "${url}" in *audience=crates.io) ;; *) : > "${out}"; printf '400'; exit 0 ;; esac
+    case "${STUB_IDTOKEN_MODE-}" in
+      fail) exit 6 ;;
+      500) echo 'LEAKMARK-body' > "${out}"; printf '500'; exit 0 ;;
+      bad) echo '{"value":"not a jwt LEAKMARK"}' > "${out}"; printf '200'; exit 0 ;;
+    esac
+    echo '{"value":"aaa.bbb.ccc"}' > "${out}"; printf '200'; exit 0
+    ;;
+  https://crates.io/api/v1/trusted_publishing/tokens)
+    case "${method}" in
+      POST)
+        grep -qF '"jwt": "aaa.bbb.ccc"' "${data}" || { echo 'LEAKMARK-body' > "${out}"; printf '400'; exit 0; }
+        case "${STUB_EXCHANGE_MODE-}" in
+          403) echo 'LEAKMARK-body' > "${out}"; printf '403'; exit 0 ;;
+          badtoken) echo '{"token":"bad token LEAKMARK"}' > "${out}"; printf '200'; exit 0 ;;
+          inject) echo '{"token":"abcdefgh::error::LEAKMARKxx"}' > "${out}"; printf '200'; exit 0 ;;
+        esac
+        n="$(cat "${STUB_STATE}/exchanges" 2> /dev/null || echo 0)"
+        n=$((n + 1))
+        echo "${n}" > "${STUB_STATE}/exchanges"
+        echo "{\"token\":\"renewed-token-${n}-abcdefghij\"}" > "${out}"
+        printf '200'
+        exit 0
+        ;;
+      DELETE)
+        sed -n 's/^Authorization: Bearer //p' "${hdrfile}" >> "${STUB_STATE}/revoked"
+        : > "${out}"
+        printf '204'
+        exit 0
+        ;;
+    esac
+    ;;
+esac
 case "${STUB_CURL_MODE-}" in
   fail) exit 6 ;;
   500) echo oops > "${out}"; printf '500'; exit 0 ;;
@@ -186,9 +232,19 @@ f="${STUB_INDEX_DIR}/${url#https://index.crates.io/}"
 if [ -f "${f}" ]; then cp "${f}" "${out}"; printf '200'; else : > "${out}"; printf '404'; fi
 EOF
 
+cat > "${ROOT}/bin/date" << EOF
+#!/usr/bin/env bash
+if [ "\${1-}" = "+%s" ] && [ -n "\${STUB_CLOCK-}" ] && [ -f "\${STUB_CLOCK}" ]; then
+  cat "\${STUB_CLOCK}"
+  exit 0
+fi
+exec "${REAL_DATE}" "\$@"
+EOF
+
 cat > "${ROOT}/bin/sleep" << 'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "${STUB_STATE}/sleep.log"
+if [ -n "${STUB_CLOCK-}" ] && [ -f "${STUB_CLOCK}" ]; then echo $(($(cat "${STUB_CLOCK}") + $1)) > "${STUB_CLOCK}"; fi
 EOF
 
 cat > "${ROOT}/bin/timeout" << 'EOF'
@@ -359,7 +415,7 @@ pub_setup() {
 }
 
 # ---- ケース ----
-for f in guard plan release workflow; do
+for f in guard plan release oidc workflow; do
   # shellcheck source=/dev/null
   . "${HERE}/cases-${f}.inc"
 done

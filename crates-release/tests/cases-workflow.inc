@@ -22,6 +22,21 @@ if [ -n "${WORKFLOW}" ]; then
       t_ng "workflow: Validate inputs と guard-inputs.sh の数" "guard=${guard_n} validate=${validate_n}"
     fi
     if [ "${tools_n}" -ge "${guard_n}" ]; then t_ok "workflow: tools は job.workflow_sha で取得する"; else t_ng "workflow: job.workflow_sha の数" "${tools_n}"; fi
+    # ref の検査用の env が全ジョブに渡り、publish では認証より前に guard が走る（#480）
+    ref_n="$(grep -c -F 'CR_EVENT_REF: ${{ github.ref }}' "${WORKFLOW}" || true)"
+    db_n="$(grep -c -F 'CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}' "${WORKFLOW}" || true)"
+    if [ "${ref_n}" -eq "${guard_n}" ] && [ "${db_n}" -eq "${guard_n}" ]; then
+      t_ok "workflow: 全ジョブに CR_EVENT_REF・CR_DEFAULT_BRANCH を渡す"
+    else
+      t_ng "workflow: CR_EVENT_REF・CR_DEFAULT_BRANCH の数" "ref=${ref_n} default_branch=${db_n} guard=${guard_n}"
+    fi
+    order="$(awk '
+      /^  publish:/ { inpub = 1; next }
+      inpub && /^  [A-Za-z0-9_-]+:/ { inpub = 0 }
+      inpub && /guard-inputs\.sh/ && !g { g = NR }
+      inpub && /crates-io-auth-action/ && !a { a = NR }
+      END { if (g && a && g < a) print "ok"; else print "ng g=" g " a=" a }' "${WORKFLOW}")"
+    if [ "${order}" = ok ]; then t_ok "workflow: publish は認証より前に guard-inputs.sh を走らせる"; else t_ng "workflow: publish のステップの順" "${order}"; fi
 
     # crates-io-owners（設計 §7.7）。全ジョブの Validate inputs と、認証より前の precheck に渡す
     if grep -q -E '^      crates-io-owners:' "${WORKFLOW}"; then t_ok "workflow: crates-io-owners の input がある"; else t_ng "workflow: crates-io-owners の input が無い"; fi
