@@ -97,8 +97,7 @@ jobs:
       ${{ !cancelled()
       && (needs.guard.result == 'success' || (inputs.mode == 'dry-run-only' && needs.guard.result == 'skipped'))
       && (inputs.crate == 'all' || contains(fromJSON('["<B の crate>"]'), inputs.crate))
-      && (inputs.mode == 'dry-run-only'
-      || needs.release.result == 'success'
+      && (needs.release.result == 'success'
       || (contains(fromJSON('["<B の crate>"]'), inputs.crate) && needs.release.result == 'skipped')) }}
     permissions:
       contents: read
