@@ -94,6 +94,8 @@ jobs:
       mode: ${{ inputs.mode }}
       expected_sha: ${{ inputs.expected_sha }}
       auth: oidc
+      # crates.io の owner を全員書く（空白・改行区切り。team は github:<org>:<team>）。auth: oidc の publish では必須（§7.7）
+      crates-io-owners: <crates.io の owner の login>
     # auth: token のときだけ渡す。secrets: inherit は使わない（§7.6）
     # secrets:
     #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -652,7 +654,7 @@ workspace ごとの扱い:
 | #482 publish ジョブの構造を固定する静的な検査 | §5 の末尾、`tests/cases-workflow.inc` |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
 | #480 ref の制限・environment の保護の確認の検討 | §1、§3.4、§7.4、§10 |
-| #484 crates.io の owner の照合 | §3.2、§3.4、§4.7、§5、§7.7、§8、§10、§12.3、§12.6、`publish.sh`・`guard-inputs.sh` |
+| #484 crates.io の owner の照合 | §3.1、§3.2、§3.4、§4.7、§5、§7.7、§8、§10、§12.3、§12.6、`publish.sh`・`guard-inputs.sh` |
 | #479 複数の workspace の扱い | §1、§9.1、`templates/release.multi-workspace.yml` |
 | #477 Cargo.lock の無いリポジトリ | §1、§4.1、§4.2、§6.4、§6.7、§7.1、§8 |
 | #478 設定ファイルの pin を複数のディレクトリで行う（`<dir>=<sha256>` の列） | §3.2、§3.4、§4.2、§9.1、`config-guard.sh` |
