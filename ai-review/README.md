@@ -513,7 +513,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   取り消し）、`ai-review-gate` もその間は結果が出ない
 - 各 provider のジョブ ID（`codex` / `antigravity` / `local-llm`）が check 名の 2 段目になる（例
   `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
-- local-llm は 2026-12-07 から一時停止中（入力 `local-llm`〔boolean〕の既定を `false` にして skipped。接続先の同時処理数の見直しの間。再開は既定を `true` に戻す）。
+- local-llm は入力 `local-llm`（boolean。既定 `true`）で走らせるかを決める。2026-12-07 に既定を `false` にして一時停止し（接続先の同時処理数の見直しの間）、2026-12-08 に既定を `true` に戻して再開した。止めるときは既定を `false` にする。
   止めるのは呼び出し側の `if:` ではなく `ai-review.yml` の `enabled: false`（呼び出し先の各ジョブの `if`）で、止めている間も
   check は `ai-review / local-llm / preflight`・`review`・`post_feedback`（いずれも skipped）で出る（呼び出し側の `if:` で
   止めると子ジョブに展開されず、子ジョブ名の無い `ai-review / local-llm` 1 件になる）。`llm` のランナーは要求しない
@@ -553,7 +553,7 @@ workflow が決め、利用側からは変えない。
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
 | `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
-| `local-llm` | - | `false` | gate の外の local-llm のレビューを走らせる（boolean）。2026-12-07 から一時停止中のため既定は `false`（`ai-review.yml` の `enabled: false` で `ai-review / local-llm / preflight`・`review`・`post_feedback` が skipped。gate の判定は変わらない）。`true` を渡すと従来どおり動く。再開は既定を `true` に戻す |
+| `local-llm` | - | `true` | gate の外の local-llm のレビューを走らせる（boolean）。`false` を渡すと `ai-review.yml` の `enabled: false` で `ai-review / local-llm / preflight`・`review`・`post_feedback` が skipped になる（gate の判定は変わらない）。2026-12-07 に既定を `false` にして一時停止し、2026-12-08 に既定を `true` に戻して再開した |
 
 secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
 
