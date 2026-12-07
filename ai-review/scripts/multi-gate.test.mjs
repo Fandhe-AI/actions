@@ -281,9 +281,22 @@ test('ai-review.yml の enabled は boolean で既定 true（multi 以外の呼�
   assert.ok(body.includes('default: true'), body.join('\n'));
 });
 
-test('ai-review.yml の全ジョブの if: が inputs.enabled を条件に含む（止めたらどのジョブもランナーを要求しない）', () => {
+test('ai-review.yml の preflight は local-llm の構成でだけ enabled: false で起動しない（ほかの構成では起動して失敗する）', () => {
+  assert.equal(
+    reviewJobIfs().get('preflight'),
+    "(inputs.enabled || !(inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) && github.event.pull_request.head.repo.full_name == github.repository",
+  );
+  // multi の local-llm はその構成で呼ぶ（止めたときに preflight が起動しない）
+  const b = jobBlock('local-llm');
+  for (const l of ['provider: openai-compatible', 'fixed-home-dir: true', 'inline-comments: false']) {
+    assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
+  }
+});
+
+test('ai-review.yml の review・post_feedback の if: が inputs.enabled を条件に含む（止めたらどのジョブもランナーを要求しない）', () => {
   const jobs = reviewJobIfs();
   assert.deepEqual([...jobs.keys()].sort(), ['post_feedback', 'preflight', 'review']);
+  jobs.delete('preflight');
   for (const [name, cond] of jobs) {
     assert.ok(cond, `${name}: if: が無い`);
     const expr = cond.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
