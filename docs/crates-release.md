@@ -485,23 +485,6 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 
 帰結として、crates.io から見ると呼び出し側の `release.yml` を書き換えられる者は誰でも公開できる。呼び出し側のリポジトリへの書き込み権限と environment の保護ルール（承認者・ブランチの制限）が防御で、本ワークフローの SHA 固定は本リポジトリ側の変更から守るためのもの。
 
-### 7.7 crates.io の owner の照合
-
-経路: Trusted Publishing は repository・`workflow_ref` のファイル名・environment しか見ず（§7.3）、owner を確かめない。こちらにまだ無いクレート名を第三者が先に取り、その自分のクレートへこちらの repository・`release.yml`・`crates-io-release` を Trusted Publisher として登録すると、こちらの `auth: oidc` の公開がそのクレートへ通ってしまう。`auth: token` なら owner でないクレートへの公開は crates.io が 403 で止める。
-
-防御（`publish.sh precheck`、`Authenticate` より前）:
-
-- 対象の全クレートについて `GET https://crates.io/api/v1/crates/<name>/owners` を認証なしで引く（`--proto '=https' --tlsv1.2`・リダイレクトを追わない・30 秒）。index で公開済みのクレートも照合する（`index_has_version` は「クレートが無い」と「当該版が無い」を区別せず、後者が通常のリリースなので、判定は index に頼らない）。
-- 応答の `users` が 1 件以上で、全員の `kind` と `login`（小文字）が `crates-io-owners` の集合に含まれるときだけ一致。期待の owner が 1 人いればよい、という判定にはしない（先取りしたクレートに共同 owner として足されるだけで通るため）。期待の一部が owner に居なくてもよい。
-- fail-closed: 取得の失敗・5xx・429 は 3 回まで（間に 2 秒）再試行して失敗。その他の 4xx・3xx・空の本文・形式不正・`users` が空は即失敗。クレート間は 1 秒空ける（最大 50 件で約 50 秒。ステップの上限 10 分に収まる）。
-- 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は共通ワークフローを通さず所有者が手元から行う。§12.6、§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
-- `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
-- ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
-
-残留リスク: login の改名と再取得（期待値の login を別人が取る）・照合から公開までの間の owner の変更（precheck は認証の直前だが、公開ループの途中で再照合しない）・crates.io の API 自体を信頼していること（TLS が前提）。verify ジョブ（dry-run）での事前照合は将来の候補。
-
-保守: owner を追加・変更したら `crates-io-owners` も同じ PR で更新する。1 人でも外れると publish が止まる。
-
 ### 7.4 environment
 
 - `environment:` は呼ばれる側の publish ジョブに書く（呼び出し側のジョブは `environment` を書けない）。GitHub の文書: 「To use an environment secret in a reusable workflow, set `environment` on the job in the reusable workflow.」「The job that calls the reusable workflow can't use the `environment` keyword.」
@@ -536,6 +519,23 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 - environment secret（fandhe-db）を使う場合、呼び出し側のジョブは environment を持たないので secret を渡せない。publish ジョブの `environment` によって呼ばれる側で environment secret が読める見込みだが、`on.workflow_call.secrets` で宣言した同名の secret との関係（呼び出し側が渡さないときに environment secret が入るか）は未確認（§10）。
 - どちらの方式でも、トークンを持つのは公開のステップだけで、`cargo publish` の起動時だけに渡す（§4.7）。ログに出さない。
 - `auth: oidc` でスクリプトが取り直すトークン（§6.6）も、公開のステップの中だけで扱う。ID トークンを要求するための `ACTIONS_ID_TOKEN_REQUEST_*` は開始直後にシェル変数へ移して `unset` し、`cargo`・index の curl の環境に渡さない。トークン・JWT は argv に載せず、0600 の一時ファイル（`mktemp`）経由で curl に渡して直後に消す。取れた crates.io のトークンは直ちに `::add-mask::` で伏せ、応答の本文は表示せず（HTTP コードと固定文だけ）、終了時と次の取り直しの前に失効させる。action のトークンは post が失効させる。
+
+### 7.7 crates.io の owner の照合
+
+経路: Trusted Publishing は repository・`workflow_ref` のファイル名・environment しか見ず（§7.3）、owner を確かめない。こちらにまだ無いクレート名を第三者が先に取り、その自分のクレートへこちらの repository・`release.yml`・`crates-io-release` を Trusted Publisher として登録すると、こちらの `auth: oidc` の公開がそのクレートへ通ってしまう。`auth: token` なら owner でないクレートへの公開は crates.io が 403 で止める。
+
+防御（`publish.sh precheck`、`Authenticate` より前）:
+
+- 対象の全クレートについて `GET https://crates.io/api/v1/crates/<name>/owners` を認証なしで引く（`--proto '=https' --tlsv1.2`・リダイレクトを追わない・30 秒）。index で公開済みのクレートも照合する（`index_has_version` は「クレートが無い」と「当該版が無い」を区別せず、後者が通常のリリースなので、判定は index に頼らない）。
+- 応答の `users` が 1 件以上で、全員の `kind` と `login`（小文字）が `crates-io-owners` の集合に含まれるときだけ一致。期待の owner が 1 人いればよい、という判定にはしない（先取りしたクレートに共同 owner として足されるだけで通るため）。期待の一部が owner に居なくてもよい。
+- fail-closed: 取得の失敗・5xx・429 は 3 回まで（間に 2 秒）再試行して失敗。その他の 4xx・3xx・空の本文・形式不正・`users` が空は即失敗。クレート間は 1 秒空ける（最大 50 件で約 50 秒。ステップの上限 10 分に収まる）。
+- 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は共通ワークフローを通さず所有者が手元から行う。§12.6、§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
+- `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
+- ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
+
+残留リスク: login の改名と再取得（期待値の login を別人が取る）・照合から公開までの間の owner の変更（precheck は認証の直前だが、公開ループの途中で再照合しない）・crates.io の API 自体を信頼していること（TLS が前提）。verify ジョブ（dry-run）での事前照合は将来の候補。
+
+保守: owner を追加・変更したら `crates-io-owners` も同じ PR で更新する。1 人でも外れると publish が止まる。
 
 ## 8. エラー時の振る舞い
 
@@ -647,14 +647,18 @@ workspace ごとの扱い:
 | #401 verify | §4.6 |
 | #403 単一クレートの publish | §4.7、§6.2（1 件のとき）、§6.5、§7 |
 | #404 複数クレート（実装済み） | §6 |
-| #481 OIDC の期限をまたぐ公開（取り直し） | §4.7、§6.5、§6.6、§7.6、§8、§10 |
+| #481 OIDC の期限をまたぐ公開（取り直し） | §4.7、§6.4、§6.5、§6.6、§7.6、§8、§10 |
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
+| #482 publish ジョブの構造を固定する静的な検査 | §5 の末尾、`tests/cases-workflow.inc` |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
-| #480 ref の制限・environment の保護の確認の検討 | §3.4、§7.4、§10 |
-| #479 複数の workspace の扱い | §9.1、`templates/release.multi-workspace.yml` |
+| #480 ref の制限・environment の保護の確認の検討 | §1、§3.4、§7.4、§10 |
+| #484 crates.io の owner の照合 | §3.2、§3.4、§4.7、§5、§7.7、§8、§10、§12.3、§12.6、`publish.sh`・`guard-inputs.sh` |
+| #479 複数の workspace の扱い | §1、§9.1、`templates/release.multi-workspace.yml` |
 | #477 Cargo.lock の無いリポジトリ | §1、§4.1、§4.2、§6.4、§6.7、§7.1、§8 |
+| #478 設定ファイルの pin を複数のディレクトリで行う（`<dir>=<sha256>` の列） | §3.2、§3.4、§4.2、§9.1、`config-guard.sh` |
 | #407 以降（Phase 2） | §9 |
 | #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3。完了） | §12 |
+| #476 token 前提・移行前の記述を OIDC 移行後の運用に合わせる | §1、§6.5、§7.7、§8、§9、§12（§12.6 の初回公開の手順を含む） |
 
 ## 12. Trusted Publishing の登録
 
