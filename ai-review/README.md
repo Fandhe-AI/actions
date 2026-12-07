@@ -513,6 +513,9 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
 - 各 provider のジョブ ID（`codex` / `antigravity` / `local-llm`）が check 名の 2 段目になる（例
   `ai-review / codex / review`）。provider ごとの指摘は従来どおり別々の PR レビューとして投稿される
 - local-llm は 2026-12-07 から一時停止中（入力 `local-llm`〔boolean〕の既定を `false` にして skipped。接続先の同時処理数の見直しの間。再開は既定を `true` に戻す）。
+  止めるのは呼び出し側の `if:` ではなく `ai-review.yml` の `enabled: false`（呼び出し先の各ジョブの `if`）で、止めている間も
+  check は `ai-review / local-llm / preflight`・`review`・`post_feedback`（いずれも skipped）で出る（呼び出し側の `if:` で
+  止めると子ジョブに展開されず、子ジョブ名の無い `ai-review / local-llm` 1 件になる）。`llm` のランナーは要求しない
 - local-llm は `ai-review-gate` の `needs`・`PROVIDERS` に入れていない（観察中）。必須に入れるときは gate の
   3 か所に足し、`inline-comments: false` を外す。local-llm の check（`ai-review / local-llm / …`）は
   P0/P1 の指摘・要求の失敗・レビュー未完了のときは失敗（赤）になるので、利用側の必須チェックにはしない
@@ -549,7 +552,7 @@ workflow が決め、利用側からは変えない。
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
 | `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
-| `local-llm` | - | `false` | gate の外の local-llm のレビューを走らせる（boolean）。2026-12-07 から一時停止中のため既定は `false`（skipped。gate の判定は変わらない）。`true` を渡すと従来どおり動く。再開は既定を `true` に戻す |
+| `local-llm` | - | `false` | gate の外の local-llm のレビューを走らせる（boolean）。2026-12-07 から一時停止中のため既定は `false`（`ai-review.yml` の `enabled: false` で `ai-review / local-llm / preflight`・`review`・`post_feedback` が skipped。gate の判定は変わらない）。`true` を渡すと従来どおり動く。再開は既定を `true` に戻す |
 
 secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
 
@@ -619,6 +622,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り。例 `chore/skills-update-,chore/submodule-update-`）。`update-external.yml` の日次同期 PR のような自動生成 PR 用。`preflight` がリテラルの前方一致のみで判定し、一致時は `review` / `post_feedback` を実行しない（`skip-reason: branch-prefix`）。push できる主体はブランチ名で gate を回避できる（後述「受容済み残留リスク」）。接頭辞は自動生成 PR だけが使う十分に限定的な値にする（区切り文字 `-` まで含める） |
 | `collaborators-only` | - | `true` | イベント発生者（`github.actor`）が対象リポジトリに write 以上（admin / maintain / write）の権限を持つ場合、または `allowed-bot-actors` に一致する場合だけレビューする。満たさない場合・判定不能時は `preflight` を失敗させる（fail-closed）。`false` で無効化 |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `collaborators-only` 有効時に権限によらず許可する bot の login（カンマ区切り、完全一致）。各要素は `<name>[bot]` 形式必須で、満たさなければ fail-closed で拒否する（人間のアカウントは入れられない）。空にすると bot も権限判定に回す |
+| `enabled` | - | `true` | `ai-review-multi.yml` の gate の外の local-llm の一時停止用。`false` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけで、そのときは全ジョブ（`preflight`・`review`・`post_feedback`）を実行しない（各ジョブの `if` で skipped になり、ランナーを要求しない。outputs は fork の PR と同じく `reviewed` が `"false"`・`skip-reason` が空）。呼び出し側のジョブに `if:` を付けて止めると子ジョブに展開されず、check が子ジョブ名（`<ジョブ ID> / preflight` 等）で出ないため、check 名を保ったまま止めるときに使う。ほかの構成で `false` にすると `preflight` が失敗する（skipped は必須チェックを満たすため、必須チェックの対象になりうるレビューは止めさせない） |
 
 ### Secrets
 
@@ -634,7 +638,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `blocking-count` | ブロック対象 priority の指摘件数（gate 未到達・skip 時は空） |
 | `reviewer-id` | 解決済みの reviewer-id |
 | `reviewed` | レビューが実行され結果が出たか（`"true"` / `"false"`） |
-| `skip-reason` | skip の理由（`not-configured` / `branch-prefix` / 空。空は skip していない場合のほか、fork PR で `preflight` が起動しない場合・actor 判定で `preflight` が失敗した場合を含む） |
+| `skip-reason` | skip の理由（`not-configured` / `branch-prefix` / 空。空は skip していない場合のほか、fork PR・`enabled: false`（local-llm の構成だけ）で `preflight` が起動しない場合・actor 判定で `preflight` が失敗した場合を含む） |
 
 ## 参照バージョン（`@latest`）
 
@@ -798,6 +802,7 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 | preflight が「api-base-url が … 許可リストに含まれていません」で失敗する | `api-base-url` が Actions variable `AI_REVIEW_API_BASE_URLS` のどの値とも完全一致しない（末尾 `/` の有無も区別する） | 許可リストへ同じ文字列を登録する |
 | review ジョブが「home-dir … が runner 上に存在しません」で失敗する | `*_HOME_DIR` 変数のパス、または `fixed-home-dir: true` の決まったパス（`/opt/codex` / `/opt/gemini` / `/opt/antigravity`）が runner（コンテナ内）に無い | runner のマウント設定を確認する（`docs/self-hosted-runner.md`） |
 | preflight が「決まったパスがありません」「fixed-home-dir: true に対応していません」で失敗する | 決まったパスを持たない provider（claude・grok）、または `auth: api-key` に `fixed-home-dir: true` を指定した | `fixed-home-dir` を外す（claude は変数 `CLAUDE_HOME_DIR` を設定してもよい） |
+| preflight が「enabled: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます」で失敗する | gate の外の local-llm の構成以外で `enabled: false` を渡した | `enabled` を外す（レビューを止めるのは local-llm の構成だけ） |
 | preflight が「設定ファイル方式）は … と併用できません」「model input が必須です」で失敗する | openai-compatible の `fixed-home-dir: true` に `api-base-url`・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY`・`auth` の明示を混ぜた、または `model` が空 | 混ぜた方を外す（variable は利用側 repo・org の設定も見る）。`model` を渡す |
 | preflight が「inline-comments: false は … 設定ファイル方式でだけ使えます」で失敗する | 設定ファイル方式でない呼び出しで `inline-comments: false` にした | `true`（既定）に戻す |
 | review ジョブが「（ランナー内の設定ファイル。skip せずレビューを中止します）」で失敗する | `/opt/llm` が無い・`ro` の mount でない・書ける、`llm.json` が無い・権限が緩い（group / other）・書ける・形式違い（`base_url`・`api_key` の検査）、または `jq` / `findmnt` が無い | 「openai-compatible の設定ファイル方式」と `docs/self-hosted-runner.md` に合わせてランナーを直す |

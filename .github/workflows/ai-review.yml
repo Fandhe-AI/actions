@@ -48,6 +48,9 @@ name: AI PR review (reusable)
 #   いれば失敗にする（混在させない）。接続先は設定ファイルを置けるランナーの管理者が決める
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
 # `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
+# `enabled: false` は ai-review-multi.yml の gate の外の local-llm の構成（openai-compatible・fixed-home-dir: true・
+# inline-comments: false）でだけ全ジョブ（preflight・review・post_feedback）を実行しない（呼び出し側の `if:` で
+# 止めると check が子ジョブ名で出ないため）。ほかの構成で false にすると preflight が失敗する（skip にしない）。
 # fork からの PR では全ジョブを実行しない。また既定では、イベント
 # 発生者（github.actor）が write 以上の権限を持たない場合（許可 bot を除く）は preflight を
 # 失敗させ、レビューを実行しない（collaborators-only。fail-closed）。
@@ -255,6 +258,19 @@ on:
         type: string
         required: false
         default: "dependabot[bot]"
+      enabled:
+        description: >-
+          ai-review-multi.yml の gate の外の local-llm の一時停止用。false にできるのは openai-compatible の
+          設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の構成だけで、そのときは全ジョブ
+          （preflight・review・post_feedback）を実行しない（各ジョブの if で skipped になり、ランナーを要求
+          しない。outputs は fork の PR と同じく reviewed が "false"・skip-reason が空）。呼び出し側のジョブに
+          if: を付けて止めると、呼び出しが子ジョブに展開されず check が子ジョブ名（<ジョブ ID> / preflight 等）で
+          出ないため、check 名を保ったまま止めるときに使う。ほかの構成で false にすると preflight が失敗する
+          （skipped は必須チェックを満たすため、必須チェックの対象になりうるレビューは止めさせない）。
+          既定 true（従来どおり実行する）
+        type: boolean
+        required: false
+        default: true
     secrets:
       API_KEY:
         description: >-
@@ -277,15 +293,15 @@ on:
         value: ${{ jobs.preflight.outputs.reviewer-id }}
       reviewed:
         description: >-
-          レビューが実行され結果が出たか（"true" / "false"）。資格情報未設定・skip 接頭辞一致で
-          skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
+          レビューが実行され結果が出たか（"true" / "false"）。資格情報未設定・skip 接頭辞一致・
+          enabled: false（local-llm の構成だけ）で skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
           こちらで「実際にレビューしたか」を判定する）
         value: ${{ jobs.review.outputs.result_artifact != '' }}
       skip-reason:
         description: >-
           skip の理由（not-configured: 資格情報・base URL 未設定 / branch-prefix: skip 接頭辞に一致 /
-          空: skip していない、または fork PR で preflight 自体が起動していない、または actor 判定で
-          preflight が失敗した）
+          空: skip していない、または fork PR・enabled: false で preflight 自体が起動していない、
+          または actor 判定で preflight が失敗した）
         value: ${{ jobs.preflight.outputs.skip-reason }}
 
 permissions:
@@ -295,6 +311,8 @@ jobs:
   # 入力の検証・既定値の解決・skip 判定・有効化（資格情報の有無）判定を行う。
   # 資格情報そのものには触れない（secret は「空かどうか」だけを見る）ため、
   # post_feedback と同じ runner を使う。fork PR では起動しない（後続も全て skip）。
+  # enabled: false は local-llm の構成（openai-compatible・fixed-home-dir: true・inline-comments: false）でだけ
+  # 起動しない（後続も全て skip）。ほかの構成では起動し、Resolve inputs の検証で失敗する（fail-closed）。
   # collaborators-only（既定有効）では、イベント発生者が write 未満（許可 bot を除く）の場合に
   # 本ジョブを失敗させる（後続は skip。マージを止めるには本ジョブを required check にする）。
   # ここが失敗すると後続は実行されないが、本ジョブの失敗として check に現れる
@@ -302,7 +320,7 @@ jobs:
   preflight:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 5
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: (inputs.enabled || !(inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) && github.event.pull_request.head.repo.full_name == github.repository
     permissions: {}
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -381,6 +399,7 @@ jobs:
           AUTH: ${{ inputs.auth }}
           FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
           INLINE_COMMENTS: ${{ inputs.inline-comments }}
+          ENABLED: ${{ inputs.enabled }}
           API_BASE_URL: ${{ inputs.api-base-url }}
           API_RESPONSE_FORMAT: ${{ inputs.api-response-format }}
           SKIP_PREFIXES: ${{ inputs.skip-branch-prefixes }}
@@ -578,6 +597,14 @@ jobs:
               ;;
             *) fail "inline-comments input が true / false のいずれでもありません（値は表示しません）" ;;
           esac
+          # enabled: false で止められるのは gate の外の local-llm の構成（openai-compatible・fixed-home-dir: true・
+          # inline-comments: false）だけで、その構成では本ジョブ自体が if で起動しない。ここに false で来るのは
+          # ほかの構成なので失敗にする（skipped は必須チェックを満たすため、レビューを黙って止めさせない）
+          case "${ENABLED}" in
+            true) ;;
+            false) fail "enabled: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます" ;;
+            *) fail "enabled input が true / false のいずれでもありません（値は表示しません）" ;;
+          esac
           if [ "${FIXED_HOME_DIR}" = true ]; then
             if [ "${mode}" != agentic ] && [ "${fixed_file}" != true ]; then
               fail "grok provider は fixed-home-dir: true に対応していません（設定ファイル方式は openai-compatible だけ）"
@@ -744,7 +771,7 @@ jobs:
 
   review:
     needs: preflight
-    if: needs.preflight.outputs.run == 'true'
+    if: inputs.enabled && needs.preflight.outputs.run == 'true'
     runs-on: ${{ inputs.runner != '' && (startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner) || ((inputs.provider == 'codex' || inputs.provider == 'claude' || inputs.provider == 'gemini' || inputs.provider == 'antigravity') && inputs.provider || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest')) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # pull-requests: read は未解決レビュースレッド一覧を読むためだけの読み取り権限。
@@ -1987,7 +2014,7 @@ jobs:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
     timeout-minutes: 10
     needs: [preflight, review]
-    if: ${{ always() && needs.review.outputs.result_artifact != '' }}
+    if: ${{ always() && inputs.enabled && needs.review.outputs.result_artifact != '' }}
     permissions:
       pull-requests: write
     steps:
