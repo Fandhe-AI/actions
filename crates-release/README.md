@@ -138,8 +138,8 @@ guard ジョブと `scripts/release.sh` を元に、許可するブランチを 
 | `crates-io-owners` | 条件付き | `''` | 期待する crates.io の owner（空白・改行区切り、1〜10 件。user は GitHub login、team は `github:<org>:<team>`）。`mode: publish` かつ `auth: oidc` では必須。`auth: token` は任意（空なら照合を飛ばす） |
 | `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名 |
 | `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス）。`Cargo.lock` を置く |
-| `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
-| `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味は `cargo-config-sha256` と同じ） |
+| `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致。祖先の複数ディレクトリにあるときは `<dir>=<64 桁の 16 進>` を改行か空白で 1〜16 件並べる） |
+| `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味・複数ディレクトリの書き方は `cargo-config-sha256` と同じ） |
 | `build-setup-script` | いいえ | `''` | 検証ビルドの前提を整える呼び出し側のスクリプト |
 | `build-check-script` | いいえ | `''` | 検証ビルドの後に実行する呼び出し側のスクリプト |
 | `build-runners` | いいえ | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列（1〜4 件） |
@@ -179,7 +179,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - `auth: token` の Secret は呼び出し側のリポジトリの Settings > Secrets and variables > Actions に `CARGO_REGISTRY_TOKEN` として登録し、`secrets:` で渡す。
 - `workspace-dir` が祖先の workspace のメンバーなど、Cargo の workspace のルートでないと対象の解決で失敗する（Cargo は `Cargo.lock` を workspace のルートから読むため。設計文書 §6.7）。
 - 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
-- `rust-toolchain`・`rust-toolchain.toml`・`.cargo` は、`workspace-dir` とその祖先（checkout のルートまで）にだけ置ける（pin は `cargo-config-sha256`・`rust-toolchain-sha256`）。workspace のメンバーのディレクトリとその配下、メンバーと `workspace-dir` の間にあれば失敗する。メンバーでも祖先でもないディレクトリ（スキルのサンプル、`exclude` した別 workspace など）は検査しない（cargo と rustup は実行ディレクトリとその祖先からしか設定を探さないため。`docs/crates-release.md` §4.2）。
+- `rust-toolchain`・`rust-toolchain.toml`・`.cargo` は、`workspace-dir` とその祖先（checkout のルートまで）にだけ置ける（pin は `cargo-config-sha256`・`rust-toolchain-sha256`）。workspace のメンバーのディレクトリとその配下、メンバーと `workspace-dir` の間にあれば失敗する。メンバーでも祖先でもないディレクトリ（スキルのサンプル、`exclude` した別 workspace など）は検査しない（cargo と rustup は実行ディレクトリとその祖先からしか設定を探さないため。`docs/crates-release.md` §4.2）。祖先の複数ディレクトリに設定ファイルがあるときは、`cargo-config-sha256`・`rust-toolchain-sha256` に `<dir>=<sha256>`（`<dir>` は checkout のルートからの相対パスで、ルートは `.`）を並べて固定できる。pin に無い場所にあれば失敗する。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
 - 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
