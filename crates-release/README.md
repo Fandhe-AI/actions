@@ -54,7 +54,7 @@ deployment branch policy（`main` のみ）を設定する。
   （設計文書 §7.3）。呼び出し側の `release.yml` を書き換えられる者が公開できるので、防御は呼び出し側の
   書き込み権限と environment の保護ルールになる。
 - 登録できるのは既存のクレートだけ。reusable workflow 経由での照合は実機未確認（設計文書 §10）。
-- crates.io の画面での手順とリポジトリごとの登録対象は #419 で `docs/crates-release.md` に書く。
+- crates.io の画面での手順・リポジトリごとの登録対象・登録できたことの確かめ方は `docs/crates-release.md` §12。
 
 ### 3. ワークフローを置く
 
