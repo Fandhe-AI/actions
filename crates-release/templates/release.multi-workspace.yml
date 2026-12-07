@@ -83,7 +83,7 @@ jobs:
       expected_sha: ${{ inputs.expected_sha }}
       auth: oidc
       crates-io-owners: <crates.io の owner の login>
-      # cargo-config-sha256: absent         # workspace-dir とその祖先でちょうど 1 か所だけ pin できる（複数は #478）
+      # cargo-config-sha256: absent         # 祖先の複数ディレクトリは <dir>=<sha256> の列で pin できる
       # rust-toolchain-sha256: <64 桁の 16 進>
       # publish-timeout-minutes: 55         # この呼び出しの件数で決める
     # auth: token のときだけ渡す。secrets: inherit は使わない（設計 §7.6）

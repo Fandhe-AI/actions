@@ -138,7 +138,7 @@ Trusted Publishing の登録（リポジトリ・`release.yml`・environment）�
 - crate の選択から、どの呼び出しを動かすかの振り分け
 - トップレベルの `concurrency`（全呼び出しを 1 つの group で直列、`cancel-in-progress: false`）
 - 各 `uses:` ジョブの permissions（`auth` ごとの最小。全ジョブに同じものを書く）
-- workspace ごとの設定の pin（複数ディレクトリの固定は #478）と `publish-timeout-minutes`（件数で決める）
+- workspace ごとの設定の pin（`<dir>=<sha256>` の列で祖先の複数ディレクトリも固定できる）と `publish-timeout-minutes`（件数で決める）
 - 公開後の smoke（後ろのジョブとして置く）
 - workspace 間に registry 経由の依存がある場合の公開順（必須。後ろの workspace の dry-run は、前の workspace の
   当該版が公開されるまで通らない）

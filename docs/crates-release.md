@@ -589,7 +589,7 @@ workspace ごとの扱い:
 
 | 項目 | C（分ける。現状の挙動） | A にした場合の論点 |
 |---|---|---|
-| 設定ファイルの固定 | 呼び出しごとに `cargo-config-sha256`・`rust-toolchain-sha256` を指定する。照合するのは `workspace-dir` とその祖先で、64 桁の pin は「ちょうど 1 か所」に限る。そのため `servo-host/.cargo/config.toml` とルートの両方が効く側は pin できない（複数ディレクトリの固定は #478） | workspace ごとに pin の組が要る |
+| 設定ファイルの固定 | 呼び出しごとに `cargo-config-sha256`・`rust-toolchain-sha256` を指定する。照合するのは `workspace-dir` とその祖先で、`servo-host/.cargo/config.toml` とルートの両方が効く側は `<dir>=<sha256>` の列で複数ディレクトリを pin できる（§4.2） | workspace ごとに pin の組が要る |
 | `CARGO_TARGET_DIR` | 呼び出しごとに別のジョブ・別の VM で、各ステップが `${{ runner.temp }}/crates-release-<用途>-target` を使う。workspace 間で共有されない | 同じジョブで順に回すと共有する。下位ディレクトリか消去の設計が要る |
 | ダイジェストの受け渡し | 呼び出しごとの package の `crates_json` を同じ呼び出しの build・publish が照合する。別の呼び出しの値は混ざらない | workspace のキーが要る。対応を取り違えると fail-open になりうる |
 | OIDC の 30 分 | 呼び出しごとの publish ジョブが独立に認証する。取り直し（§6.6）と予算（§6.5）は呼び出しごとの件数で決まる | 1 回の認証が全 workspace にまたがる。予算は合計件数 |
