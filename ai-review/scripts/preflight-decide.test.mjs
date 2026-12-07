@@ -1000,17 +1000,34 @@ test('run: 設定ファイル方式は llm.json の接続先とキーだけで�
   }
 });
 
-test('run: 設定ファイル方式は上限 840 秒・REDACT_ERRORS=1 で api-review.mjs を起動する', async () => {
+test('run: 設定ファイル方式は上限 1680 秒・REDACT_ERRORS=1 で api-review.mjs を起動する', async () => {
   const r = await runLlm({ recorder: true, baseUrl: 'http://127.0.0.1:9/v1' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '840');
+  // 既定の 30 分では 30 × 60 − 120 = 1680（2026-12-08 に 840 から延長）
+  assert.equal(r.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '1680');
   assert.equal(r.rec.AI_REVIEW_REDACT_ERRORS, '1');
   assert.equal(r.rec.AI_REVIEW_API_BASE_URL, 'http://127.0.0.1:9/v1');
   assert.equal(r.rec.AI_REVIEW_API_KEY, LLM_KEY);
   // ジョブの timeout が短ければ、そちらに合わせる
   const short = await runLlm({ recorder: true, extraEnv: { TIMEOUT_MINUTES: '10' } });
   assert.equal(short.status, 0, short.stdout + short.stderr);
-  assert.equal(short.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, String(10 * 60 - 180));
+  assert.equal(short.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, String(10 * 60 - 120));
+  // 上限は 1680 秒（ジョブの timeout が長くてもゲートウェイ側の上限より先に切る）
+  const long = await runLlm({ recorder: true, extraEnv: { TIMEOUT_MINUTES: '60' } });
+  assert.equal(long.status, 0, long.stdout + long.stderr);
+  assert.equal(long.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '1680');
+  // 下限は 120 秒
+  const tiny = await runLlm({ recorder: true, extraEnv: { TIMEOUT_MINUTES: '2' } });
+  assert.equal(tiny.status, 0, tiny.stdout + tiny.stderr);
+  assert.equal(tiny.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '120');
+});
+
+test('設定ファイル方式の api-review.mjs は上限 + 30 秒の timeout で包む（ジョブの timeout で cancelled にしない）', () => {
+  const at = workflow.findIndex((l) => l.includes('AI_REVIEW_REQUEST_TIMEOUT_SECONDS="${llm_request_timeout}"'));
+  assert.ok(at >= 0, '設定ファイル方式の起動が見つからない');
+  assert.match(workflow[at + 1], /^\s+"\$\{with_llm_timeout\[@\]\}" node "\$\{bundle\}\/api-review\.mjs"/);
+  assert.ok(workflow.some((l) => l.trim() === 'llm_kill_timeout=$(( llm_request_timeout + 30 ))'), 'llm_kill_timeout が無い');
+  assert.ok(workflow.some((l) => l.trim() === 'with_llm_timeout=(timeout --kill-after=10 "${llm_kill_timeout}")'), 'with_llm_timeout が無い');
 });
 
 test('run: 設定ファイル方式は再実行せず、接続先・応答本文をログに出さない', async () => {
