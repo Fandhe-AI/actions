@@ -37,8 +37,8 @@ jobs:
   # 出なくなる。切り替えは ai-review/README.md「codex-review からの移行」の「単一 provider から multi への
   # 切り替え」のとおり行う（ruleset の変更は人が行う。#366）: 新しい check の通過を確かめてから、
   # マージの直前に required status checks の配列全体を 1 回の保存で差し替える（旧名の 3 つを外し、
-  # ai-review / ai-review-gate を integration_id 15368〔GitHub Actions〕で足し、Cursor Bugbot・
-  # validate manifests などほかの必須チェックは残す。Any source にしない）。中止するときは同じく
+  # ai-review / ai-review-gate を integration_id 15368〔GitHub Actions〕で足し、validate manifests・
+  # ci-complete などほかの必須チェックは残す。Any source にしない）。中止するときは同じく
   # 1 回の保存で旧名の 3 つ（integration_id 15368）へ戻す
   ai-review:
     # 呼び出し先は可変タグ @latest（main へ自動追従）で参照する
