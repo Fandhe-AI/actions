@@ -46,14 +46,13 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 ## 必須チェック（main-protection）
 
-本リポジトリの ruleset `main-protection` の必須チェックは次の 4 件（2026-12-07 に #445 で置き換え済み。GET で確認した値）:
+本リポジトリの ruleset `main-protection` の必須チェックは次の 3 件（2026-12-07 に #445 で置き換え済み。GET で確認した値。`Cursor Bugbot` は 2026-12-07 に契約を終了し、必須チェックから外した）:
 
 | context | integration_id | 発行元 |
 |---|---|---|
 | `ci-complete` | 15368 | `.github/workflows/ci.yml` |
 | `validate manifests` | 15368 | `validate-manifests.yml` |
 | `ai-review / ai-review-gate` | 15368 | `ai-review-self.yml`（呼び先は `ai-review-multi.yml`） |
-| `Cursor Bugbot` | 1210556 | Cursor（App） |
 
 - `strict_required_status_checks_policy` は **true**（#445 の決定）。`@latest` で main に追従する利用側へ、古い base で通った変更や壊れた参照が届くのを PR の段階で止めるため。並列ランの再実行が増えることは受け入れる
 - ruleset を変えるのは組織のオーナーだけ。エージェントは変更しない。手順と戻しは `docs/required-checks-migration.md`
@@ -80,7 +79,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 - `sha` は、集約ジョブが needs に全ジョブを並べ `if: always()` で判定していると読んで確かめた版の値。`git rev-parse origin/main:.github/workflows/ci.yml` と `git rev-parse origin/main:.github/workflows/ai-review-self.yml` で取る。`ai-review-self.yml` は呼び先の `ai-review-multi.yml`・`ai-review.yml` まで読む。sha は文書に固定しない
 - workflow が変わったら読み直して書き直す。`.github/workflows` 配下を変える PR では除外が効かず、`client-only` で自動マージが止まる（人がレビューしてマージする）
 - 詳細は `docs/required-checks-migration.md` 2 節手順 4 と、`.agents/skills/implement-issue-tree/references/args-reference.md` の aggregateChecks 節
-- `Cursor Bugbot` などの外部 App の check は `externalChecks` で別に宣言する（args-reference を参照。App の slug は推測で書かない）
+- 外部 App の必須チェックは現在無い（`externalChecks` は `[]`）。外部 App の check を必須にするときは `externalChecks` で別に宣言する（args-reference を参照。App の slug は推測で書かない）
 
 ## コミット規約
 
