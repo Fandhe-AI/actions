@@ -67,7 +67,10 @@ deployment branch policy（`main` のみ）を設定する。
 1. まず `mode: dry-run-only` で実行する。
 2. 承認したコミットの 40 桁 SHA（`gh api repos/<owner>/<repo>/commits/main --jq .sha` など）を `expected_sha` に入れ、
    同じコミットを指す ref（`main`）から `mode: publish` で実行する。
-3. 失敗したら「Re-run failed jobs」で再開する。
+3. 承認（environment の required reviewers）は、通常は 1 run で 1 回。`auth: oidc` のトークンは期限の前にスクリプトが
+   自動で取り直すので、件数が多くても 30 分の期限では止まらない。止まったとき（取り直せない・予算が足りないなど）は
+   「Re-run failed jobs」で publish ジョブだけを再実行して再開する（公開済みで cksum が一致するものは飛ばす）。
+   再実行のたびに environment の承認が求められる見込み（required reviewers がある場合。文書に明記が無く未確認）。
 
 ## Inputs
 
@@ -124,8 +127,8 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - `rust-toolchain`・`rust-toolchain.toml`・`.cargo` は、`workspace-dir` とその祖先（checkout のルートまで）にだけ置ける（pin は `cargo-config-sha256`・`rust-toolchain-sha256`）。workspace のメンバーのディレクトリとその配下、メンバーと `workspace-dir` の間にあれば失敗する。メンバーでも祖先でもないディレクトリ（スキルのサンプル、`exclude` した別 workspace など）は検査しない（cargo と rustup は実行ディレクトリとその祖先からしか設定を探さないため。`docs/crates-release.md` §4.2）。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
-- 複数件を公開するときの `publish-timeout-minutes` は、1 件あたり数分〜最悪 約 23 分 + 作り直し 約 5 分を見込み、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
-- `auth: oidc` のトークンは 30 分有効。予算が足りなければ止まるので、Re-run failed jobs で再開する。
+- 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
+- `auth: oidc` のトークンは 30 分有効。`cargo publish` の直前に残りが足りなければ、スクリプトが ID トークンを要求して crates.io のトークンを取り直す（`id-token: write` の範囲内。追加の権限・secret は不要）。取り直せないとき（ID トークンを要求できない・要求や交換の失敗・取り直しの上限）だけ、公開を始めずに止まり、Re-run failed jobs で再開する。`auth: token` では取り直さない。設計は `docs/crates-release.md` §6.6。
 - 新規クレートの初回公開の 429 は、token 認証で起きやすい。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。
 
