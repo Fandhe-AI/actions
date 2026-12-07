@@ -15,13 +15,19 @@ cd -- "${CR_WORKSPACE_DIR:?}"
 
 meta="$(cargo metadata --format-version 1 --locked --no-deps)" || fail "cargo metadata failed"
 
+# Cargo は Cargo.lock を workspace のルートから読む。workspace-dir がルートでなければ、config-guard.sh が検査した Cargo.lock は使われない。パスはログへ出さない
+ws_abs="$(pwd -P)"
+root="$(jq -r '.workspace_root | if type == "string" and startswith("/") and (contains("\n") | not) then . else error("bad") end' <<< "${meta}")" \
+  || fail "workspace-dir must be the root of the Cargo workspace"
+root_abs="$(cd -- "${root}" 2> /dev/null && pwd -P)" || fail "workspace-dir must be the root of the Cargo workspace"
+[ "${root_abs}" = "${ws_abs}" ] || fail "workspace-dir must be the root of the Cargo workspace"
+
 # メンバー側の設定の検査（docs §4.2）。cargo と rustup は実行ディレクトリとその祖先からしか設定を読まず、
 # ここまでの cargo / rustup は workspace-dir で動くため、読むのは config-guard.sh が検査済みの範囲だけ。
 # 全メンバー（公開対象に限らない）について、メンバーのディレクトリとその配下（workspace-dir 直下の target・.git と、
 # Cargo.toml を持つ入れ子のディレクトリ〔別パッケージで .crate に入らない〕を除く）、
 # およびメンバーと workspace-dir の間のディレクトリ（直下の項目だけ）に .cargo・rust-toolchain(.toml) があれば失敗する。
 # workspace-dir 自身の直下は config-guard.sh の検査と pin の対象なので、ここでは拒否しない。パスはログへ出さない
-ws_abs="$(pwd -P)"
 mps="$(jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i)) | .manifest_path
   | if type == "string" and startswith("/") and endswith("/Cargo.toml") and (contains("\n") | not) then .
     else error("bad") end' <<< "${meta}")" || fail "cargo metadata has an unexpected manifest_path"
