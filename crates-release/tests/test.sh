@@ -415,7 +415,7 @@ pub_setup() {
 }
 
 # ---- ケース ----
-for f in guard plan release oidc workflow; do
+for f in guard plan release oidc workflow template; do
   # shellcheck source=/dev/null
   . "${HERE}/cases-${f}.inc"
 done

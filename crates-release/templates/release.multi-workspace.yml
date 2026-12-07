@@ -1,0 +1,119 @@
+# 複数の workspace を持つ呼び出し側の雛形（crates-release/README.md、設計は docs/crates-release.md §9.1）。
+# 呼び出し側のリポジトリの .github/workflows/release.yml として置き、ファイル名は変えない（設計 §7.3）。
+# workspace が 1 つなら release.yml の雛形を使う。1 回の呼び出しで扱う workspace は 1 つなので、workspace ごとに uses のジョブを並べる。
+# uses の SHA は 40 桁に固定する（@latest は使わない。設計 §7.2）。<…> のプレースホルダはすべて置き換える。
+# guard ジョブは README の「Check environment protection」と同じ内容を置く（設計 §7.4）。
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        type: choice
+        required: true
+        # all は両方の workspace。<B の crate> は release-b 側のクレート
+        options: [all, <A の crate>, <B の crate>]
+      version:
+        type: string
+        required: true
+      mode:
+        type: choice
+        required: true
+        default: dry-run-only
+        options: [dry-run-only, publish]
+      expected_sha:
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# 全呼び出しを 1 つの group で直列にする（公開が重ならないようにする）
+concurrency:
+  group: crates-release
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # guard だけに付ける
+    steps:
+      - name: Check environment protection
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ENV_NAME: crates-io-release
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::environment protection is not configured"; exit 1; }
+          default_branch=$(gh api "repos/${REPO}" --jq '.default_branch | strings') || fail
+          [[ "${default_branch}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || fail
+          gh api "repos/${REPO}/environments/${ENV_NAME}" > env.json || fail
+          jq -e '
+            ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length) >= 1
+            and .deployment_branch_policy.protected_branches == false
+            and .deployment_branch_policy.custom_branch_policies == true
+          ' env.json > /dev/null || fail
+          gh api --paginate "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
+            --jq '.branch_policies[]' > policies.json || fail
+          jq -e -n --arg branch "${default_branch}" --slurpfile p policies.json '
+            ($p | length) == 1 and $p[0].type == "branch" and $p[0].name == $branch
+          ' > /dev/null || fail
+
+  # workspace A（workspace-dir: .）。B の crate だけの選択のときは動かさない
+  release:
+    needs: guard
+    if: ${{ !failure() && !cancelled() && !contains(fromJSON('["<B の crate>"]'), inputs.crate) }}
+    # このジョブの permissions が、そのまま publish ジョブの権限になる（設計 §7.5）。
+    # auth: oidc は下の 2 行。auth: token なら id-token: write の行を消す。これ以外は足さない。
+    permissions:
+      contents: read
+      id-token: write
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
+    with:
+      crates: ${{ inputs.crate != 'all' && inputs.crate || '' }}
+      workspace: ${{ inputs.crate == 'all' }}
+      workspace-dir: .
+      version: ${{ inputs.version }}
+      mode: ${{ inputs.mode }}
+      expected_sha: ${{ inputs.expected_sha }}
+      auth: oidc
+      crates-io-owners: <crates.io の owner の login>
+      # cargo-config-sha256: absent         # workspace-dir とその祖先でちょうど 1 か所だけ pin できる（複数は #478）
+      # rust-toolchain-sha256: <64 桁の 16 進>
+      # publish-timeout-minutes: 55         # この呼び出しの件数で決める
+    # auth: token のときだけ渡す。secrets: inherit は使わない（設計 §7.6）
+    # secrets:
+    #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # workspace B（workspace-dir: <B のディレクトリ>）。A が成功してから動かす
+  release-b:
+    needs: [guard, release]
+    if: >-
+      ${{ !cancelled()
+      && (needs.guard.result == 'success' || (inputs.mode == 'dry-run-only' && needs.guard.result == 'skipped'))
+      && (inputs.crate == 'all' || contains(fromJSON('["<B の crate>"]'), inputs.crate))
+      && (inputs.mode == 'dry-run-only'
+      || needs.release.result == 'success'
+      || (contains(fromJSON('["<B の crate>"]'), inputs.crate) && needs.release.result == 'skipped')) }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
+    with:
+      # B が複数 crate なら、A と同じく workspace: true と crates の書き分けにする
+      crates: ${{ inputs.crate != 'all' && inputs.crate || '' }}
+      workspace: ${{ inputs.crate == 'all' }}
+      workspace-dir: <B のディレクトリ>
+      version: ${{ inputs.version }}
+      mode: ${{ inputs.mode }}
+      expected_sha: ${{ inputs.expected_sha }}
+      auth: oidc
+      crates-io-owners: <crates.io の owner の login>
+      # publish-timeout-minutes: 55
+    # secrets:
+    #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

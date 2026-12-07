@@ -14,6 +14,7 @@
 | 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
 | 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応し、段階的に OIDC へ移す（Phase 3、#418） | ユーザー判断（2026-12-06） |
 | action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
+| 複数の workspace | 1 回の呼び出しで扱う workspace は 1 つ。workspace ごとに呼び出しを分け、順序・条件の推奨形を雛形 `release.multi-workspace.yml` と README で固める。workflow は変えない（§9.1） | #479（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
 | 複数クレート | パッケージ化と dry-run は cargo の複数パッケージの機能を使い、アップロードはスクリプトが依存順に 1 件ずつ行う（§6） | 本書 |
 
 固定する action の SHA は抽出元の release.yml と同じ版にする。本リポジトリの他の workflow は `actions/checkout` v6.0.3 を使っているが、本ワークフローは抽出元と揃えるため v7.0.1 にする（意図した差）。
@@ -35,7 +36,8 @@ crates-release/
 ├── README.md                 # 利用者向け（README 規約に従う）
 ├── scripts/                  # 各ジョブが呼ぶスクリプト（§5）
 ├── templates/
-│   └── release.yml           # 呼び出し側の雛形
+│   ├── release.yml           # 呼び出し側の雛形
+│   └── release.multi-workspace.yml  # 複数 workspace の呼び出し側の雛形（§9.1）
 └── tests/
     ├── test.sh               # スクリプトのテスト（cargo・curl・sleep・timeout・rustup はスタブ。cases-*.inc に分割。#405）
     └── fixture/              # 2 クレートの小さな workspace（Cargo.lock・rust-toolchain.toml〔channel = "stable"〕を含む。公開しない名前。#405）
@@ -518,9 +520,42 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | fandhe-frontend（#408） | 1 件ずつ（choice 14 件）。OIDC。設定 2 ファイルの sha256 を直書き。契約テスト（`workflow_release_expected_sha_contract.rs` など）が release.yml とスクリプトを全文固定 | `crates: ${{ inputs.crate }}`・`auth: oidc`・`cargo-config-sha256`・`rust-toolchain-sha256` に現在の値。依存順の注意（headless-ui → pre-styled-ui など）は 1 件ずつの運用のまま、または `crates` に複数を並べて 1 回にできる。契約テストは呼び出し側の内容（SHA・入力）の固定へ縮める。dist-server の WASM の前提は従来どおり対象外（必要なら `build-setup-script`） |
 | fandhe-backend（#412） | タグの push と dispatch。fmt・clippy・test・deny・audit の後に `cargo publish --workspace`。environment に required reviewers。org secret | dispatch だけにする。`workspace: true`・`auth: token`（Phase 3 で OIDC）。fmt などの品質検査は共通側に入れず、呼び出し側の前段のジョブにして `release` ジョブの `needs` にする。required reviewers はそのまま効く（§7.4 の確認が前提） |
 | fandhe-ai（#413） | `release.yml`（1 件）と `release-all.yml`（`-p` で 9 件一括）の 2 ファイル。`concurrency: crates-io-release` で相互排他。org secret。`::error::` に入力を展開している | `release.yml` 1 本にまとめ、choice に `all` を足す。`crates` には式で、`inputs.crate` が `all` なら 9 件を空白区切りで並べた文字列、それ以外なら `inputs.crate` を渡す。`release-all.yml` は消す（Trusted Publishing の登録は `release.yml` だけにする）。入力の展開の問題は共通側の検証で無くなる |
-| fandhe-browser（#414） | `all` と 9 件。本体の workspace 8 件と別 workspace の Servo ホスト。ubuntu と macOS の検証、Servo の前提（apt・libclang・bubblewrap・`LLVM_OBJDUMP`・ディスクの確保）、公開後の `cargo install` の smoke、required reviewers の API 検査、429 の再試行、`.cargo_vcs_info.json` の照合による再開 | 呼び出し側に 2 つのジョブ: 本体（`workspace-dir: .`）と Servo ホスト（`workspace-dir: servo-host`）。どちらも `build-runners: '["ubuntu-latest","macos-latest"]'`、`build-setup-script` に `RUNNER_OS` で ubuntu / macos を分ける薄い wrapper（`scripts/release-host-env.sh` を呼ぶ）、`build-check-script` に `--selftest` と `release-smoke.sh`。公開後の smoke（smoke-macos・smoke-ubuntu）は呼び出し側のジョブのまま `needs` で後ろに置く。required reviewers の検査は呼び出し側の前段のジョブに残す。429 と再開は共通側（§6.4・§6.5）。`publish-timeout-minutes` は件数に合わせて上げる |
+| fandhe-browser（#414） | `all` と 9 件。本体の workspace 8 件と別 workspace の Servo ホスト。ubuntu と macOS の検証、Servo の前提（apt・libclang・bubblewrap・`LLVM_OBJDUMP`・ディスクの確保）、公開後の `cargo install` の smoke、required reviewers の API 検査、429 の再試行、`.cargo_vcs_info.json` の照合による再開 | 呼び出し側に 2 つのジョブ: 本体（`workspace-dir: .`）と Servo ホスト（`workspace-dir: servo-host`）。どちらも `build-runners: '["ubuntu-latest","macos-latest"]'`、`build-setup-script` に `RUNNER_OS` で ubuntu / macos を分ける薄い wrapper（`scripts/release-host-env.sh` を呼ぶ）、`build-check-script` に `--selftest` と `release-smoke.sh`。公開後の smoke（smoke-macos・smoke-ubuntu）は呼び出し側のジョブのまま `needs` で後ろに置く。required reviewers の検査は呼び出し側の前段のジョブに残す。429 と再開は共通側（§6.4・§6.5）。`publish-timeout-minutes` は件数に合わせて上げる。推奨形は §9.1 と雛形 `release.multi-workspace.yml` |
 | fandhe-db（#415） | 2 件と `all`（`--workspace`）。environment secret。版の形式検証が `echo` から `grep -Eq` へ渡す行単位の判定（複数行を通す） | `crates` か `workspace: true`。`auth: token`。environment secret の扱いは §7.6 の確認の結果に従う。版の検証は共通側で直る。`expected_sha` が新たに必須になる |
 | fandhe-container（#416）・fandhe-edge-model（#417） | 雛形だけ（inputs はコメントアウト）。全パッケージが `publish = false`。実行履歴なし | 雛形を置き換える。公開できるパッケージが無いうちは `workspace: true` で実行しても resolve で失敗する（fail-closed） |
+
+### 9.1 複数の workspace を持つリポジトリ（#479）
+
+fandhe-browser は本体の workspace（`.`、8 crate）と別 workspace のホスト（`servo-host`、1 crate）を持つ。`resolve.sh`・`package-digest.sh`・`verify.sh`・`publish.sh`・`config-guard.sh` は 1 つの `CR_WORKSPACE_DIR` を前提にしている。
+
+| 案 | 概要 | 判断 | 理由 |
+|---|---|---|---|
+| A | `workspace-dir` を複数受け、1 つのジョブ群で workspace ごとに回す | 採らない | 下の 4 点 |
+| B | 呼ばれる側で workspace を `strategy.matrix` にする | 採らない | 脚の順序が保証されない。ジョブ出力（`crates_json`）が脚の間で上書きされる。environment の承認が脚ごとに要る見込み |
+| C | 呼び出しを workspace ごとに分け、順序・条件の推奨形を雛形と README で固める | **採る** | 公開の経路（取り消せない）を変えずに、呼び出し側が書く量と誤りを減らせる |
+| D | C に加え workflow の出力（`crates-json` など）を足して順序づけに使う | 今回は採らない | 順序づけは `needs.<job>.result` で足りる。出力は公開後の smoke などの別の用途で、必要になったら §3.3 のとおり別 issue で足す |
+
+A を採らない理由:
+
+1. workspace ごとに違う値が多い（対象の選択・設定の pin・`publish-timeout-minutes`）。受ける入力が構造化され、`guard-inputs.sh` の検証の面が大きく広がる。
+2. `crates_json` に workspace のキーを足し、上記 5 つのスクリプトをすべてループにする必要がある。公開の経路の大きな改修になり、publish ジョブの構造の固定（#482）の前提も崩す。#477・#478 とも同じ箇所でぶつかる。
+3. cargo の複数パッケージの機能（§6.3）は workspace をまたげない。workspace 間に registry 経由の依存があれば、A でも後ろの dry-run は前の公開まで通らない。A は検証の限界を解かない。
+4. 利点は承認が 1 回で済む・前段の重複が無い・呼び出し側の `if` が要らないことだが、運用の手間の削減であって安全性の改善ではない。
+
+workspace ごとの扱い:
+
+| 項目 | C（分ける。現状の挙動） | A にした場合の論点 |
+|---|---|---|
+| 設定ファイルの固定 | 呼び出しごとに `cargo-config-sha256`・`rust-toolchain-sha256` を指定する。照合するのは `workspace-dir` とその祖先で、64 桁の pin は「ちょうど 1 か所」に限る。そのため `servo-host/.cargo/config.toml` とルートの両方が効く側は pin できない（複数ディレクトリの固定は #478） | workspace ごとに pin の組が要る |
+| `CARGO_TARGET_DIR` | 呼び出しごとに別のジョブ・別の VM で、各ステップが `${{ runner.temp }}/crates-release-<用途>-target` を使う。workspace 間で共有されない | 同じジョブで順に回すと共有する。下位ディレクトリか消去の設計が要る |
+| ダイジェストの受け渡し | 呼び出しごとの package の `crates_json` を同じ呼び出しの build・publish が照合する。別の呼び出しの値は混ざらない | workspace のキーが要る。対応を取り違えると fail-open になりうる |
+| OIDC の 30 分 | 呼び出しごとの publish ジョブが独立に認証する。取り直し（§6.6）と予算（§6.5）は呼び出しごとの件数で決まる | 1 回の認証が全 workspace にまたがる。予算は合計件数 |
+| Re-run failed jobs | 呼び出しごとに失敗した publish を再実行し、公開済みで cksum が一致するものは飛ばす（§6.4）。前の呼び出しの失敗で後ろが skipped の run では、後ろの呼び出しも再実行される見込み（未確認。§10） | 1 つの publish ジョブで全 workspace を再開する |
+| environment の承認 | publish ジョブごとに求められる見込み。2 呼び出しなら 1 run で最低 2 回（未確認。§10） | 1 回 |
+
+呼び出し側が持たなくてよい範囲と持つ範囲は `crates-release/README.md` の「（任意）複数の workspace を公開する」に書く。持つ範囲は guard ジョブ・呼び出しの順序と `if`・`concurrency`・permissions・workspace ごとの pin と時間の予算・公開後の smoke・workspace 間の依存があるときの公開順。
+
+再検討の条件: 承認の回数や前段の重複が実際の運用で問題になったとき（fandhe-browser の最初の OIDC の公開で実測する）。workspace 間に registry 経由の依存を持つリポジトリが現れたとき。
 
 ## 10. 未確認の前提
 
@@ -542,6 +577,9 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | 公開直後に依存先を registry から解決して、単独で作り直せる（index の反映後にキャッシュの影響がない） | 未確認。#404 の実装は 1 件ごとに照合し、不一致ならそのクレートの公開前に止まる | Phase 2 の最初の複数件の公開 |
 | 同じコミット・同じツールチェーンなら新しい run の package ジョブでも同じダイジェストになる（§6.4） | 抽出元の運用（初回公開の手順でログの値を照合している）と §6.3 の mtime の確認 | #405 のテストで、同じ fixture を 2 回 checkout して比べる |
 | `rustup show` が `rust-toolchain.toml` のツールチェーンを導入する | 抽出元が `ubuntu-latest` で動いている。rustup の版による挙動の差は未調査 | #405 の fixture に `rust-toolchain.toml` を置き、ログで導入されたツールチェーンを見る |
+| 前の呼び出しが失敗して後ろが skipped の run で、Re-run failed jobs が後ろの呼び出し（reusable workflow の中のジョブ）も再実行する（§9.1） | 未確認 | 最初の複数 workspace の公開で、失敗後の再実行を見る |
+| environment の承認が呼び出しごとの publish ジョブで求められ、2 呼び出しなら 1 run で 2 回になる（§9.1） | 未確認 | 同上で承認の回数を数える |
+| `needs` の上流が skipped のとき、`!failure() && !cancelled()` で後ろのジョブが進む（§9.1 の雛形の `if`） | GitHub の式の仕様の理解。実機は未確認 | fandhe-browser の SHA を上げた後の dry-run と最初の publish |
 
 ## 11. 後続の issue との対応
 
@@ -556,6 +594,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
 | #480 ref の制限・environment の保護の確認の検討 | §3.4、§7.4、§10 |
+| #479 複数の workspace の扱い | §9.1、`templates/release.multi-workspace.yml` |
 | #407 以降（Phase 2） | §9 |
 | #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3） | §12 |
 

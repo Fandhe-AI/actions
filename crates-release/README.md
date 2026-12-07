@@ -114,6 +114,39 @@ guard ジョブと `scripts/release.sh` を元に、許可するブランチを 
 - `uses:` のジョブには `needs: guard` を付ける。guard が skipped のとき（dry-run-only）も進めるよう
   `if: ${{ !failure() && !cancelled() }}` を併せて付ける。
 
+#### （任意）複数の workspace を公開する
+
+1 回の呼び出しで扱う workspace は 1 つ。workspace が複数ある場合（例: 本体と別 workspace のホスト）は、
+雛形 [`templates/release.multi-workspace.yml`](templates/release.multi-workspace.yml) を
+`.github/workflows/release.yml` として置き、workspace ごとに `uses:` のジョブを並べる。ファイルは 1 本のままなので、
+Trusted Publishing の登録（リポジトリ・`release.yml`・environment）の単位は変わらない。1 回にまとめない理由は
+設計文書 §9.1。
+
+共通側が呼び出しごとに行う（呼び出し側は持たなくてよい。固定する SHA が各機能を含む版であること）:
+
+- default branch 以外からの `mode: publish` の拒否（#491 以降）。呼び出し側の `github.ref` の条件は不要
+- `expected_sha` と実行コミットの照合、ダイジェストの再照合
+- crates.io の owner の照合（#492 以降。`crates-io-owners` は各呼び出しに渡す）
+- 公開済みで cksum が一致するものを飛ばす再開、429 の再試行、OIDC のトークンの取り直し（#493 以降）
+- 各 workspace の設定の検査
+
+呼び出し側が持つ:
+
+- environment の保護を確かめる guard ジョブ（共通側は確かめない。設計 §7.4）
+- 呼び出しの間の順序。`needs` と `if` で書き、`!cancelled()` に加えて上流の結果を値で明示して cancelled・timeout を通さない
+- crate の選択から、どの呼び出しを動かすかの振り分け
+- トップレベルの `concurrency`（全呼び出しを 1 つの group で直列、`cancel-in-progress: false`）
+- 各 `uses:` ジョブの permissions（`auth` ごとの最小。全ジョブに同じものを書く）
+- workspace ごとの設定の pin（複数ディレクトリの固定は #478）と `publish-timeout-minutes`（件数で決める）
+- 公開後の smoke（後ろのジョブとして置く）
+- workspace 間に registry 経由の依存がある場合の公開順（必須。後ろの workspace の dry-run は、前の workspace の
+  当該版が公開されるまで通らない）
+
+承認と再開: environment の承認は呼び出しごとの publish ジョブで求められる見込み（未確認。設計 §10）。前の呼び出しが
+失敗したら「Re-run failed jobs」で再開する。後ろの呼び出しも依存として再実行される見込み（未確認）で、公開済みは飛ばされる。
+既存の呼び出し側が固定している SHA が #491〜#493 を含まないときは、SHA を上げてから効く。`auth: oidc` で上げる PR には
+`crates-io-owners` の追加が要る。
+
 ### 4. 実行する
 
 1. まず `mode: dry-run-only` で実行する。
@@ -154,7 +187,7 @@ guard ジョブと `scripts/release.sh` を元に、許可するブランチを 
 
 ### Outputs
 
-現状は無い（設計文書 §3.3 の `crates-json` は未実装）。
+現状は無い（設計文書 §3.3 の `crates-json` は未実装）。複数の workspace の順序づけは出力ではなく `needs.<job>.result` で行う。
 
 ## 参照バージョン
 
@@ -185,7 +218,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は `auth: token`）。設計は `docs/crates-release.md` §7.7。
 - この入力を足す前の SHA から更新する呼び出し側（`auth: oidc`）は、SHA を上げる PR で `crates-io-owners` を足す必要がある（足さないと `mode: publish` が先頭で失敗する）。
 - 新規クレートの初回公開の 429 は、token 認証で起きやすい。
-- 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。
+- 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。複数 workspace の雛形（`release.multi-workspace.yml`）も呼び出し側では `release.yml` として置く。
 
 ## publish ジョブの権限の受容済み残留リスク（2026-12-06 オーナー判断）
 
