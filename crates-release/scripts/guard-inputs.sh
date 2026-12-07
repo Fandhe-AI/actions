@@ -14,6 +14,8 @@ auth="${CR_AUTH-}"
 environment="${CR_ENVIRONMENT-}"
 event_sha="${CR_EVENT_SHA-}"
 event_name="${CR_EVENT_NAME-}"
+event_ref="${CR_EVENT_REF-}"
+default_branch="${CR_DEFAULT_BRANCH-}"
 
 [ "${workspace}" = "true" ] || [ "${workspace}" = "false" ] || fail "workspace must be true or false"
 
@@ -57,6 +59,11 @@ elif [ "${mode}" = "publish" ]; then
 fi
 if [ "${mode}" = "publish" ]; then
   [ "${event_name}" = "workflow_dispatch" ] || fail "mode publish is allowed only for workflow_dispatch"
+  # 公開は呼び出し側の default branch の ref からだけ（environment の branch policy と二重にする）。
+  # branch 名は push できる人が決めるので、値はログに出さない
+  [[ "${default_branch}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || fail "could not determine the default branch of the calling repository"
+  { [ -n "${event_ref}" ] && [ "${event_ref}" = "refs/heads/${default_branch}" ]; } \
+    || fail "mode publish is allowed only from the default branch of the calling repository"
 fi
 
 # パス（symlink・種別の検査は checkout 後に config-guard.sh 等で行う）

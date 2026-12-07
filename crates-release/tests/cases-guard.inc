@@ -4,6 +4,7 @@
 base_inputs() {
   export CR_CRATES="alpha beta" CR_WORKSPACE=false CR_VERSION=1.2.3 CR_MODE=dry-run-only CR_EXPECTED_SHA="" CR_AUTH=oidc
   export CR_ENVIRONMENT=release CR_EVENT_SHA="${SHA40}" CR_EVENT_NAME=pull_request CR_WORKSPACE_DIR=.
+  export CR_EVENT_REF=refs/heads/main CR_DEFAULT_BRANCH=main
   export CR_BUILD_SETUP_SCRIPT="" CR_BUILD_CHECK_SCRIPT="" CR_CARGO_CONFIG_SHA256="" CR_RUST_TOOLCHAIN_SHA256=""
   export CR_BUILD_RUNNERS='["ubuntu-latest"]' CR_BUILD_TIMEOUT_MINUTES=30 CR_VERIFY_TIMEOUT_MINUTES=30
   export CR_PUBLISH_TIMEOUT_MINUTES=60 CR_RATE_LIMIT_RETRIES=5 CR_RATE_LIMIT_WAIT_SECONDS=60
@@ -245,3 +246,15 @@ lib_call() { # <fn> <arg> -> RC, OUT
     if [ "${RC}" -ne 0 ]; then t_ok "lib: check_rel_path 拒否 '${p}'"; else t_ng "lib: check_rel_path 拒否 '${p}'"; fi
   done
 )
+
+# publish は呼び出し側の default branch の ref からだけ（#480）
+gi_ok "dry-run-only は default branch 以外の ref でも通る" CR_EVENT_REF=refs/pull/1/merge
+gi_ok "dry-run-only は ref と default branch が空でも通る" CR_EVENT_REF="" CR_DEFAULT_BRANCH=""
+gi_ok "dry-run-only は default branch が不正な形式でも通る" CR_DEFAULT_BRANCH="ma in"
+gi_ok "publish で default branch が main 以外" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}" CR_DEFAULT_BRANCH=trunk CR_EVENT_REF=refs/heads/trunk
+gi_bad "publish を feature branch から" "only from the default branch" CR_EVENT_REF=refs/heads/feature-x CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "publish を tag から" "only from the default branch" CR_EVENT_REF=refs/tags/v1.2.3 CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "publish で ref が前方一致するだけ" "only from the default branch" CR_EVENT_REF=refs/heads/main-evil CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "publish で ref が空" "only from the default branch" CR_EVENT_REF="" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "publish で default branch が空" "could not determine the default branch" CR_DEFAULT_BRANCH="" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"
+gi_bad "publish で default branch が不正な形式" "could not determine the default branch" CR_DEFAULT_BRANCH="ma in" CR_MODE=publish CR_EVENT_NAME=workflow_dispatch CR_EXPECTED_SHA="${SHA40}"

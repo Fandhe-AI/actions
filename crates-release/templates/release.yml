@@ -3,6 +3,8 @@
 # Trusted Publishing の照合に使われるので変えない（release-all.yml 等に分けない。設計 §7.3）。
 # uses の SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、更新は呼び出し側の PR で行う。
 # @latest は使わない（理由は設計 §7.2）。<…> のプレースホルダはすべて置き換える。
+# mode: publish は default branch からだけ進む（共通側が確かめる）。environment の保護の確認は、
+# README の「（推奨）environment の保護を呼び出し側で確かめる」の guard ジョブを参照（設計 §7.4）。
 name: release
 
 on:

@@ -166,6 +166,8 @@ jobs:
           CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_EVENT_SHA: ${{ github.sha }}
           CR_EVENT_NAME: ${{ github.event_name }}
+          CR_EVENT_REF: ${{ github.ref }}
+          CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
       - name: Checkout
@@ -275,6 +277,8 @@ jobs:
           CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_EVENT_SHA: ${{ github.sha }}
           CR_EVENT_NAME: ${{ github.event_name }}
+          CR_EVENT_REF: ${{ github.ref }}
+          CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
       - name: Checkout
@@ -404,6 +408,8 @@ jobs:
           CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_EVENT_SHA: ${{ github.sha }}
           CR_EVENT_NAME: ${{ github.event_name }}
+          CR_EVENT_REF: ${{ github.ref }}
+          CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
       - name: Checkout
@@ -548,6 +554,8 @@ jobs:
           CR_RATE_LIMIT_WAIT_SECONDS: ${{ inputs.rate-limit-wait-seconds }}
           CR_EVENT_SHA: ${{ github.sha }}
           CR_EVENT_NAME: ${{ github.event_name }}
+          CR_EVENT_REF: ${{ github.ref }}
+          CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
       # 呼び出し側が id-token: write を渡さずに auth: oidc で呼んだら、認証より前に固定文で止める
