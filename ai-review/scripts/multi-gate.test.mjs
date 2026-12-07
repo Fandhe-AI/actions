@@ -155,6 +155,8 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
   assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
+  // 一時停止中（2026-12-07〜）: 入力 local-llm（既定 false）で走らせるかを決める
+  assert.ok(b.includes('    if: inputs.local-llm'), 'local-llm: if: inputs.local-llm が無い');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
     'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
