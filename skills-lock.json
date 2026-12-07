@@ -53,7 +53,7 @@
       "source": "Fandhe-AI/agent-cli-skills",
       "sourceType": "github",
       "skillPath": "skills/implement-issue-tree/SKILL.md",
-      "computedHash": "024fe8dbc54a7b3b5feb6f79f26eea5e9edf971ae1da650b6e61f4e8514bcde7"
+      "computedHash": "69ecc76cfdfe94faad34c5f6d0827ef9435a66dc7ac0637acf86ddd8e3da86af"
     },
     "implement-review": {
       "source": "Fandhe-AI/agent-cli-skills",
