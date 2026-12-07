@@ -549,6 +549,7 @@ workflow が決め、利用側からは変えない。
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
 | `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
+| `local-llm` | - | `false` | gate の外の local-llm のレビューを走らせる（boolean）。2026-12-07 から一時停止中のため既定は `false`（skipped。gate の判定は変わらない）。`true` を渡すと従来どおり動く。再開は既定を `true` に戻す |
 
 secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
 

@@ -162,8 +162,8 @@ jobs:
   # 一時停止中（2026-12-07〜）: 入力 local-llm の既定を false にして走らせない（skipped になる。
   # gate の外なので gate の判定は変わらない）。再開は入力の既定を true に戻す
   local-llm:
-    if: inputs.local-llm
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
+    if: inputs.local-llm
     permissions:
       contents: read
       pull-requests: write
