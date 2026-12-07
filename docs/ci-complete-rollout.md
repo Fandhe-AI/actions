@@ -179,7 +179,9 @@ public の表の行数が public の件数と、private の分類別の合計が
 - Rust の public: `template-ideas`（rust-base-ci を使う。必須チェックは 7 件で、public の Rust のうち最小）
 - private: 今回の集計に private の B〜D は無いので、E のうち必須チェックが最も少ない 1 件から選ぶ。
   どの repo かは 5 節の手順を手元で実行して決める（この文書には書かない）
-#450 で選定済み（public の D・public の Rust の E・private の E の 3 件。private の名前はここに書かない）。
+
+パイロットは #450 で選定済み（public の D の `testtodo-app-frontend`・public の Rust の E の `template-ideas`・
+private の E の 1 件の計 3 件。private の名前はここに書かない）。
 
 ## 5. 手元で同じ集計を出す手順
 
