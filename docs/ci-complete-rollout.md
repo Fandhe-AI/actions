@@ -111,6 +111,8 @@ repo 名の順。分類は 3 節の規則で機械的に決めた。
 - `template-ideas`（7 件）: `Cursor Bugbot`、`ai-review / ai-review-gate`、`rust-ci / cargo clippy`、`rust-ci / cargo deny check`、`rust-ci / cargo fmt --check`、`rust-ci / cargo test`、`rust-ci / rust-base-ci-complete`
 - `template-skills`（5 件）: `Cursor Bugbot`、`Skill structure check`、`Skill tests (node:test)`、`ai-review / ai-review-gate`、`lint-docs / lint-docs-complete`
 
+`codex / *` の context が残る repo は、集計日の時点で ai-review（`ai-review / *`）へ移っていない。
+
 既に `ci-complete` という名前の context を持つ repo がある。repo ごとに独自の集約ジョブを持っているため、
 展開時は名前の衝突と中身（`ci-complete/README.md` の判定規則との差）を先に確かめる。
 
