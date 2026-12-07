@@ -116,8 +116,8 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `crates-io-owners` | string | - | `""` | 期待する crates.io の owner（空白・改行区切り、1〜10 件）。user は GitHub login、team は `github:<org>:<team>`。publish の前に、対象クレートの全 owner がこの集合に含まれることを照合する（§7.7）。`mode: publish` かつ `auth: oidc` では必須。実値は呼び出し側が決める |
 | `environment` | string | - | `crates-io-release` | publish ジョブの environment 名（呼び出し側リポジトリの environment として解決される。§7.4） |
 | `workspace-dir` | string | - | `.` | Cargo の workspace のルートのディレクトリ（checkout のルートからの相対パス）。`Cargo.lock` をコミットしておく（§6.7）。cargo はこのディレクトリで実行する |
-| `cargo-config-sha256` | string | - | `""` | `.cargo/config.toml` の扱い。`""` は内容を照合しない、`absent` は存在してはならない、64 桁の 16 進はその sha256 と一致すること（§4.2） |
-| `rust-toolchain-sha256` | string | - | `""` | `rust-toolchain.toml` の扱い。値の意味は `cargo-config-sha256` と同じ |
+| `cargo-config-sha256` | string | - | `""` | `.cargo/config.toml` の扱い。`""` は内容を照合しない、`absent` は存在してはならない、64 桁の 16 進はその sha256 と一致すること、`<dir>=<64 桁の 16 進>` の列は祖先の複数ディレクトリの設定をそれぞれ固定する（§4.2） |
+| `rust-toolchain-sha256` | string | - | `""` | `rust-toolchain.toml` の扱い。値の意味・書き方は `cargo-config-sha256` と同じ |
 | `build-setup-script` | string | - | `""` | 検証ビルドの前提（apt パッケージ・環境変数・ディスクの確保など）を整える呼び出し側のスクリプト（checkout のルートからの相対パス）。build と verify のジョブだけで実行する（§4.3） |
 | `build-check-script` | string | - | `""` | build ジョブで検証ビルドの後に実行する呼び出し側のスクリプト（ビルドした実行ファイルの smoke など） |
 | `build-runners` | string | - | `["ubuntu-latest"]` | build ジョブの runner の JSON 配列。matrix として全 runner で検証ビルドする（例: `["ubuntu-latest","macos-latest"]`） |
@@ -154,7 +154,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `crates-io-owners` | 空白・改行区切りで 1〜10 件。各要素は user が `^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$`、team が `^github:[A-Za-z0-9-]{1,39}:[A-Za-z0-9_-]{1,100}$`。小文字にしたあとの重複は失敗。`mode: publish` かつ `auth: oidc` で空なら失敗。それ以外で空なら検査しない（`auth: token` は照合を飛ばし notice を出す）。不正な値そのものはログに出さない |
 | `environment` | `^[A-Za-z0-9._-]{1,255}$` |
 | `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` と `Cargo.lock`（どちらも通常ファイル。§6.7）を持つこと。`guard-inputs.sh` は checkout 前なので形式だけを検査し、symlink・種別の検査は checkout 後に `config-guard.sh`（前段）と `run-caller-script.sh` で行う |
-| `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$` のいずれか |
+| `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$`、または `<dir>=<64 桁の 16 進>` を空白・改行で 1〜16 件並べた列（`<dir>` は相対パスの正規形で重複不可。違反は `lib.sh` の `pin_parse` が固定文で失敗にする） |
 | `build-runners` | JSON の配列で、要素は `^[A-Za-z0-9._-]+$` の文字列、1〜4 件 |
 | 数値の入力 | 上の表の範囲の整数 |
 
@@ -191,6 +191,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 
 - `workspace-dir` から checkout のルートまでの各ディレクトリについて、`.cargo` がシンボリックリンクでないこと、レガシーの `.cargo/config`・`rust-toolchain` が無いことを確かめる（cargo と rustup は実行ディレクトリから親へ設定を探すため）。
 - `.cargo/config.toml` と `rust-toolchain.toml` は、上のディレクトリのどこかにあれば通常ファイルであること（シンボリックリンクは失敗）。入力が `absent` なら、どこにも無いこと。64 桁の値なら、ちょうど 1 か所にあり、その sha256 が一致すること。`""` なら内容は照合しない。
+- 祖先の複数ディレクトリに設定ファイルがあるときは、`<dir>=<sha256>` を空白・改行で並べる（`<dir>` は checkout のルートからの相対パスで、ルートは `.`。ファイル名は書かない）。次のすべてを満たすこと: (1) 各 `<dir>` は `workspace-dir` かその祖先である、(2) 設定ファイルがあるディレクトリはすべて pin に含まれる、(3) pin したディレクトリにファイルがある、(4) sha256 が一致する。1 件目の違反で失敗し、ログにはパス名ではなくエントリの番号を出す。既存の単一値の挙動と文言は変えない。`rust-toolchain-sha256` も同じ形式にする。理由は、2 つの入力の意味を揃えて利用者が覚える規則を 1 つにすること、同じコードを通すので実装とテストの負担が小さいこと、pin に無い場所のファイルは失敗するので fail-closed のままであること。
 - `workspace-dir/Cargo.lock` が通常ファイルであること（無い・シンボリックリンク・ディレクトリは固定文で失敗。§6.7）。
 - cargo も rustup も呼ばない。
 
@@ -283,7 +284,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
-| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）・`owners_parse`（`crates-io-owners` の検証）・`crates_io_owners_check`（owners API の照合。§7.7）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）・`owners_parse`（`crates-io-owners` の検証）・`pin_parse`（複数ディレクトリの sha256 pin の検証。§4.2）・`crates_io_owners_check`（owners API の照合。§7.7）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `id-token-guard.sh` | - | publish | `auth: oidc` で ID トークンを要求できないとき（呼び出し側のジョブに `id-token: write` が無い）、認証より前に固定文で失敗する（§7.5）。`auth: token` では何もしない | 新規 |
 | `config-guard.sh` | - | 全部 | `workspace-dir` から checkout のルートまでの Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
@@ -562,7 +563,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | fandhe-frontend（#408） | 1 件ずつ（choice 14 件）。OIDC。設定 2 ファイルの sha256 を直書き。契約テスト（`workflow_release_expected_sha_contract.rs` など）が release.yml とスクリプトを全文固定 | `crates: ${{ inputs.crate }}`・`auth: oidc`・`cargo-config-sha256`・`rust-toolchain-sha256` に現在の値。依存順の注意（headless-ui → pre-styled-ui など）は 1 件ずつの運用のまま、または `crates` に複数を並べて 1 回にできる。契約テストは呼び出し側の内容（SHA・入力）の固定へ縮める。dist-server の WASM の前提は従来どおり対象外（必要なら `build-setup-script`） |
 | fandhe-backend（#412） | タグの push と dispatch。fmt・clippy・test・deny・audit の後に `cargo publish --workspace`。environment に required reviewers。org secret | dispatch だけにする。`workspace: true`・`auth: token`（Phase 3 で OIDC）。fmt などの品質検査は共通側に入れず、呼び出し側の前段のジョブにして `release` ジョブの `needs` にする。required reviewers はそのまま効く（§7.4 の確認が前提） |
 | fandhe-ai（#413） | `release.yml`（1 件）と `release-all.yml`（`-p` で 9 件一括）の 2 ファイル。`concurrency: crates-io-release` で相互排他。org secret。`::error::` に入力を展開している | `release.yml` 1 本にまとめ、choice に `all` を足す。`crates` には式で、`inputs.crate` が `all` なら 9 件を空白区切りで並べた文字列、それ以外なら `inputs.crate` を渡す。`release-all.yml` は消す（Trusted Publishing の登録は `release.yml` だけにする）。入力の展開の問題は共通側の検証で無くなる |
-| fandhe-browser（#414） | `all` と 9 件。本体の workspace 8 件と別 workspace の Servo ホスト。ubuntu と macOS の検証、Servo の前提（apt・libclang・bubblewrap・`LLVM_OBJDUMP`・ディスクの確保）、公開後の `cargo install` の smoke、required reviewers の API 検査、429 の再試行、`.cargo_vcs_info.json` の照合による再開 | 呼び出し側に 2 つのジョブ: 本体（`workspace-dir: .`）と Servo ホスト（`workspace-dir: servo-host`）。どちらも `build-runners: '["ubuntu-latest","macos-latest"]'`、`build-setup-script` に `RUNNER_OS` で ubuntu / macos を分ける薄い wrapper（`scripts/release-host-env.sh` を呼ぶ）、`build-check-script` に `--selftest` と `release-smoke.sh`。公開後の smoke（smoke-macos・smoke-ubuntu）は呼び出し側のジョブのまま `needs` で後ろに置く。required reviewers の検査は呼び出し側の前段のジョブに残す。429 と再開は共通側（§6.4・§6.5）。`publish-timeout-minutes` は件数に合わせて上げる。推奨形は §9.1 と雛形 `release.multi-workspace.yml` |
+| fandhe-browser（#414） | `all` と 9 件。本体の workspace 8 件と別 workspace の Servo ホスト。ubuntu と macOS の検証、Servo の前提（apt・libclang・bubblewrap・`LLVM_OBJDUMP`・ディスクの確保）、公開後の `cargo install` の smoke、required reviewers の API 検査、429 の再試行、`.cargo_vcs_info.json` の照合による再開 | 呼び出し側に 2 つのジョブ: 本体（`workspace-dir: .`）と Servo ホスト（`workspace-dir: servo-host`。祖先のルートと `servo-host` の 2 か所に `.cargo/config.toml` があるので、`cargo-config-sha256` に `.=<sha256>` と `servo-host=<sha256>` の 2 エントリを並べて固定する）。どちらも `build-runners: '["ubuntu-latest","macos-latest"]'`、`build-setup-script` に `RUNNER_OS` で ubuntu / macos を分ける薄い wrapper（`scripts/release-host-env.sh` を呼ぶ）、`build-check-script` に `--selftest` と `release-smoke.sh`。公開後の smoke（smoke-macos・smoke-ubuntu）は呼び出し側のジョブのまま `needs` で後ろに置く。required reviewers の検査は呼び出し側の前段のジョブに残す。429 と再開は共通側（§6.4・§6.5）。`publish-timeout-minutes` は件数に合わせて上げる。推奨形は §9.1 と雛形 `release.multi-workspace.yml` |
 | fandhe-db（#415） | 2 件と `all`（`--workspace`）。environment secret。版の形式検証が `echo` から `grep -Eq` へ渡す行単位の判定（複数行を通す） | `crates` か `workspace: true`。`auth: token`。environment secret の扱いは §7.6 の確認の結果に従う。版の検証は共通側で直る。`expected_sha` が新たに必須になる |
 | fandhe-container（#416）・fandhe-edge-model（#417） | 雛形だけ（inputs はコメントアウト）。全パッケージが `publish = false`。実行履歴なし | 雛形を置き換える。公開できるパッケージが無いうちは `workspace: true` で実行しても resolve で失敗する（fail-closed） |
 

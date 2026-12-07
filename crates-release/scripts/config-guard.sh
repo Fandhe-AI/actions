@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # checkout 後のパス検査と、workspace-dir から checkout のルートまでの Cargo / rustup の設定の検査（docs/crates-release.md §4.2）。
 # cargo・rustup は実行ディレクトリ（workspace-dir）とその祖先から設定を探すので、cargo・rustup を呼ぶ前にこの範囲を確定させる。
+# pin は単一値（"" / absent / 64 桁）か、祖先の複数ディレクトリを固定する `<dir>=<sha256>` の列（pin_parse）。
 # workspace-dir の Cargo.lock も必須とする（無いと依存の解決が公開の時点で変わり、承認した SHA に固定されない。§6.7）。
 # 作業ディレクトリは checkout のルート。cargo・rustup は呼ばない。パス名はログへ出さない。
 set -euo pipefail
@@ -35,6 +36,10 @@ done
 
 cargo_hash=""
 cargo_count=0
+cargo_found_dirs=()
+cargo_found_hashes=()
+tc_found_dirs=()
+tc_found_hashes=()
 tc_hash=""
 tc_count=0
 for d in "${dirs[@]}"; do
@@ -48,19 +53,61 @@ for d in "${dirs[@]}"; do
     { [ -f "${f}" ] && [ ! -L "${f}" ]; } || fail ".cargo/config.toml must be a regular file"
     cargo_count=$((cargo_count + 1))
     cargo_hash="$(sha256_of "${f}")"
+    cargo_found_dirs[${#cargo_found_dirs[@]}]="${d}"
+    cargo_found_hashes[${#cargo_found_hashes[@]}]="${cargo_hash}"
   fi
   f="${p}/rust-toolchain.toml"
   if [ -e "${f}" ] || [ -L "${f}" ]; then
     { [ -f "${f}" ] && [ ! -L "${f}" ]; } || fail "rust-toolchain.toml must be a regular file"
     tc_count=$((tc_count + 1))
     tc_hash="$(sha256_of "${f}")"
+    tc_found_dirs[${#tc_found_dirs[@]}]="${d}"
+    tc_found_hashes[${#tc_found_hashes[@]}]="${tc_hash}"
   fi
 done
+
+# 複数 pin の照合。F_DIRS / F_HASHES は見つかった場所（空でありうるので添字で回す）
+check_pin_map() { # <label> <pin>
+  local label="$1" i j k hit
+  pin_parse "$2"
+  for ((i = 0; i < ${#PIN_DIRS[@]}; i++)); do
+    hit=0
+    for ((k = 0; k < ${#dirs[@]}; k++)); do
+      if [ "${dirs[k]}" = "${PIN_DIRS[i]}" ]; then hit=1; fi
+    done
+    [ "${hit}" -eq 1 ] || fail "${label} pin entry $((i + 1)) is not workspace-dir or its ancestor"
+  done
+  for ((j = 0; j < ${#F_DIRS[@]}; j++)); do
+    hit=0
+    for ((i = 0; i < ${#PIN_DIRS[@]}; i++)); do
+      if [ "${PIN_DIRS[i]}" = "${F_DIRS[j]}" ]; then hit=1; fi
+    done
+    [ "${hit}" -eq 1 ] || fail "${label} exists in a directory that is not pinned"
+  done
+  for ((i = 0; i < ${#PIN_DIRS[@]}; i++)); do
+    hit=0
+    for ((j = 0; j < ${#F_DIRS[@]}; j++)); do
+      if [ "${F_DIRS[j]}" = "${PIN_DIRS[i]}" ]; then hit=1; fi
+    done
+    [ "${hit}" -eq 1 ] || fail "${label} is missing in the directory of pin entry $((i + 1))"
+  done
+  for ((i = 0; i < ${#PIN_DIRS[@]}; i++)); do
+    for ((j = 0; j < ${#F_DIRS[@]}; j++)); do
+      if [ "${F_DIRS[j]}" = "${PIN_DIRS[i]}" ] && [ "${F_HASHES[j]}" != "${PIN_HASHES[i]}" ]; then
+        echo "::error::crates-release: ${label} sha256 does not match pin entry $((i + 1))"
+        echo "expected: ${PIN_HASHES[i]}"
+        echo "actual:   ${F_HASHES[j]}"
+        exit 1
+      fi
+    done
+  done
+}
 
 check_pin() { # <label> <pin> <count> <actual>
   case "$2" in
     "") ;;
     absent) [ "$3" -eq 0 ] || fail "$1 must be absent" ;;
+    *=*) check_pin_map "$1" "$2" ;;
     *)
       [ "$3" -eq 1 ] || fail "$1 must exist in exactly one directory (pinned)"
       if [ "$4" != "$2" ]; then
@@ -72,7 +119,19 @@ check_pin() { # <label> <pin> <count> <actual>
       ;;
   esac
 }
+F_DIRS=()
+F_HASHES=()
+for ((i = 0; i < ${#cargo_found_dirs[@]}; i++)); do
+  F_DIRS[i]="${cargo_found_dirs[i]}"
+  F_HASHES[i]="${cargo_found_hashes[i]}"
+done
 check_pin ".cargo/config.toml" "${cargo_pin}" "${cargo_count}" "${cargo_hash}"
+F_DIRS=()
+F_HASHES=()
+for ((i = 0; i < ${#tc_found_dirs[@]}; i++)); do
+  F_DIRS[i]="${tc_found_dirs[i]}"
+  F_HASHES[i]="${tc_found_hashes[i]}"
+done
 check_pin "rust-toolchain.toml" "${toolchain_pin}" "${tc_count}" "${tc_hash}"
 
 # workspace-dir より下（メンバーとその配下・メンバーと workspace-dir の間）の検査は、メンバーの一覧が要るため

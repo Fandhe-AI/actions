@@ -84,7 +84,11 @@ done
 
 # pin
 for v in "${CR_CARGO_CONFIG_SHA256-}" "${CR_RUST_TOOLCHAIN_SHA256-}"; do
-  [ -z "${v}" ] || [ "${v}" = "absent" ] || [[ "${v}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid sha256 pin"
+  case "${v}" in
+    "" | absent) ;;
+    *=*) pin_parse "${v}" ;;
+    *) [[ "${v}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid sha256 pin" ;;
+  esac
 done
 
 # build-runners: 1〜4 件の文字列の JSON 配列（jq の \z で改行入りの要素も拒否する）
