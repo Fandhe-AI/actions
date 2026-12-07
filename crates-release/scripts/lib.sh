@@ -168,6 +168,32 @@ owners_parse() {
   done
 }
 
+# 複数ディレクトリの sha256 pin（`<dir>=<64 桁の 16 進>` を空白・改行区切りで 1〜16 件）を PIN_DIRS / PIN_HASHES へ入れる。
+# 不正・重複・件数超過は固定文で失敗にし、値は出さない。サブシェルで呼ばないこと（fail の出力が捕まる）
+pin_parse() { # <raw>
+  local raw="$1" t i pd ph
+  local -a items
+  PIN_DIRS=()
+  PIN_HASHES=()
+  set -f
+  # shellcheck disable=SC2206 # 既定の IFS で分割する
+  items=(${raw})
+  set +f
+  [ "${#items[@]}" -ge 1 ] || fail "invalid sha256 pin entry"
+  [ "${#items[@]}" -le 16 ] || fail "too many sha256 pin entries (max 16)"
+  for t in "${items[@]}"; do
+    [[ "${t}" =~ ^([A-Za-z0-9._/-]+)=([0-9a-f]{64})$ ]] || fail "invalid sha256 pin entry"
+    pd="${BASH_REMATCH[1]}"
+    ph="${BASH_REMATCH[2]}"
+    check_rel_path "${pd}" || fail "invalid sha256 pin entry"
+    for ((i = 0; i < ${#PIN_DIRS[@]}; i++)); do
+      [ "${PIN_DIRS[i]}" != "${pd}" ] || fail "duplicate directory in sha256 pin"
+    done
+    PIN_DIRS[${#PIN_DIRS[@]}]="${pd}"
+    PIN_HASHES[${#PIN_HASHES[@]}]="${ph}"
+  done
+}
+
 # crates.io の owners API で <name> の owner を OWNERS_EXPECTED（owners_parse 済み）と照合する。認証なし・リダイレクトは追わない。
 # 0 = owner が 1 件以上あり、全員が期待の集合に含まれる、1 = クレートが無い（404）。
 # 不一致・取得失敗（有界に再試行）・形式不正は失敗にする。応答の値はログに出さない。サブシェルで呼ばないこと

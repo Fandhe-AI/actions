@@ -57,6 +57,10 @@ jobs:
       # 任意の設定（必要なものだけ外す）
       # cargo-config-sha256: absent         # pin を推奨。absent か 64 桁の 16 進（sha256sum / shasum -a 256）
       # rust-toolchain-sha256: <64 桁の 16 進>
+      # 祖先の複数ディレクトリに設定があるときは `<dir>=<64 桁の 16 進>` を並べる（ルートは `.`）:
+      # cargo-config-sha256: |
+      #   .=<64 桁の 16 進>
+      #   servo-host=<64 桁の 16 進>
       # environment: crates-io-release      # 変える場合は crates.io の登録値も合わせる
       # workspace: true                     # crates の代わりに workspace の公開可能なメンバー全部
       # workspace-dir: .

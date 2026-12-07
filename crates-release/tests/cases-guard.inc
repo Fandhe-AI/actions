@@ -87,6 +87,30 @@ gi_bad "rate-limit-wait が下限未満" "rate-limit-wait-seconds out of range" 
 gi_bad "rate-limit-wait が上限超過" "rate-limit-wait-seconds out of range" CR_RATE_LIMIT_WAIT_SECONDS=901
 gi_bad "数値でない timeout" "must be an integer" CR_BUILD_TIMEOUT_MINUTES=abc
 
+# 複数ディレクトリの sha256 pin
+H1="$(printf 'a%.0s' $(seq 64))"
+H2="$(printf 'b%.0s' $(seq 64))"
+gi_ok "複数 pin（改行区切り）" "CR_CARGO_CONFIG_SHA256=.=${H1}"$'\n'"servo-host=${H2}"
+gi_ok "複数 pin（YAML の | 相当の行頭の空白と末尾改行）" "CR_CARGO_CONFIG_SHA256=  .=${H1}"$'\n'"  servo-host=${H2}"$'\n'
+gi_ok "複数 pin（空白区切りの 1 行）" "CR_CARGO_CONFIG_SHA256=.=${H1} servo-host=${H2}"
+gi_ok "複数 pin（1 エントリ）" "CR_CARGO_CONFIG_SHA256=.=${H1}"
+gi_ok "toolchain の複数 pin" "CR_RUST_TOOLCHAIN_SHA256=a=${H1}"$'\n'".=${H2}"
+gi_ok "複数 pin（16 件）" "CR_CARGO_CONFIG_SHA256=$(seq -f "d%g=${H1}" 1 16 | tr '\n' ' ')"
+gi_bad "pin の dir に .." "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=../x=${H1}"
+gi_bad "pin の dir が末尾 /" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=a/=${H1}"
+gi_bad "pin の dir が空" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256==${H1}"
+gi_bad "pin の hash が大文字" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=a=$(printf 'A%.0s' $(seq 64))"
+gi_bad "pin のエントリに absent" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=a=absent"
+gi_bad "pin の hash が 63 桁" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=a=${H1%a}"
+gi_bad "複数 pin に = の無いトークン" "invalid sha256 pin entry" "CR_CARGO_CONFIG_SHA256=.=${H1} ${H2}"
+gi_bad "pin の dir の重複" "duplicate directory in sha256 pin" "CR_CARGO_CONFIG_SHA256=a=${H1} a=${H2}"
+gi_bad "pin が 17 件" "too many sha256 pin entries (max 16)" "CR_CARGO_CONFIG_SHA256=$(seq -f "d%g=${H1}" 1 17 | tr '\n' ' ')"
+gi_bad "toolchain の不正な複数 pin" "invalid sha256 pin entry" "CR_RUST_TOOLCHAIN_SHA256=../x=${H1}"
+
+sha256_stdin() {
+  if command -v sha256sum > /dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
+}
+
 # ---- config-guard.sh ----
 cg_run() { # <desc> <ok|msg> [VAR=value...]（cwd = $c/co。事前に作った木に対して実行）
   run_sut config-guard.sh
@@ -163,6 +187,84 @@ cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member
   export CR_CARGO_CONFIG_SHA256="$(sha256_file "${CWD}/.cargo/config.toml")" CR_RUST_TOOLCHAIN_SHA256=""
   run_sut config-guard.sh
   expect_ok "config-guard: cargo config の pin 一致"
+)
+
+# 複数ディレクトリの pin（ルートと a/b の 2 か所に設定ファイルがある木。workspace-dir は a/b）
+s_two_cfg() { s_sub; mkdir -p "${CWD}/.cargo" "${CWD}/a/b/.cargo"; printf 'root\n' > "${CWD}/.cargo/config.toml"; printf 'ws\n' > "${CWD}/a/b/.cargo/config.toml"; }
+s_sub_cfg() { s_sub; mkdir -p "${CWD}/a/b/.cargo"; printf 'ws\n' > "${CWD}/a/b/.cargo/config.toml"; }
+s_leak_cfg() { mkdir -p "${CWD}/zzleakdir/.cargo" "${CWD}/.cargo"; printf '[workspace]\n' > "${CWD}/zzleakdir/Cargo.toml"; printf 'r\n' > "${CWD}/.cargo/config.toml"; printf 'z\n' > "${CWD}/zzleakdir/.cargo/config.toml"; }
+cg_multi() { # <desc> <期待> <setup> <root pin hash または '-'> <a/b pin hash または '-'> [VAR=value...]
+  local d="$1" want="$2" setup="$3" r="$4" w="$5" kv pin=""
+  shift 5
+  (
+    new_case
+    printf '[workspace]\n' > "${CWD}/Cargo.toml"
+    "${setup}"
+    export CR_WORKSPACE_DIR=a/b CR_RUST_TOOLCHAIN_SHA256=""
+    [ "${r}" = - ] || pin=".=${r}"$'\n'
+    [ "${w}" = - ] || pin="${pin}a/b=${w}"$'\n'
+    export CR_CARGO_CONFIG_SHA256="${pin}"
+    for kv in "$@"; do export "${kv}"; done
+    run_sut config-guard.sh
+    if [ "${want}" = ok ]; then expect_ok "config-guard: ${d}"; else expect_fail "config-guard: ${d}" "${want}"; fi
+  )
+}
+R="$(printf 'root\n' | sha256_stdin)"
+W="$(printf 'ws\n' | sha256_stdin)"
+cg_multi "複数 pin: 両方一致" ok s_two_cfg "${R}" "${W}"
+cg_multi "複数 pin: ルート側が不一致" ".cargo/config.toml sha256 does not match pin entry 1" s_two_cfg "${H1}" "${W}"
+cg_multi "複数 pin: a/b 側が不一致" ".cargo/config.toml sha256 does not match pin entry 2" s_two_cfg "${R}" "${H1}"
+cg_multi "複数 pin: pin に無い場所に設定がある" ".cargo/config.toml exists in a directory that is not pinned" s_two_cfg - "${W}"
+cg_multi "複数 pin: pin した場所にファイルが無い" ".cargo/config.toml is missing in the directory of pin entry 1" s_sub_cfg "${R}" "${W}"
+cg_multi "複数 pin: 祖先でない dir" ".cargo/config.toml pin entry 3 is not workspace-dir or its ancestor" s_two_cfg "${R}" "${W}" \
+  "CR_CARGO_CONFIG_SHA256=.=${R} a/b=${W} c=${H1}"
+cg_multi "複数 pin: workspace-dir より下の dir" ".cargo/config.toml pin entry 3 is not workspace-dir or its ancestor" s_two_cfg "${R}" "${W}" \
+  "CR_CARGO_CONFIG_SHA256=.=${R} a/b=${W} a/b/c=${H1}"
+cg_multi "複数 pin: 不正なエントリは単体でも止まる" "invalid sha256 pin entry" s_two_cfg "${R}" "${W}" "CR_CARGO_CONFIG_SHA256=.=${R} ../x=${W}"
+cg_multi "複数 pin: 行頭の空白と末尾改行つきの値" ok s_two_cfg "${R}" "${W}" "CR_CARGO_CONFIG_SHA256=  .=${R}"$'\n'"  a/b=${W}"$'\n'
+(
+  new_case
+  printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  s_two_cfg
+  export CR_WORKSPACE_DIR=a/b CR_CARGO_CONFIG_SHA256=".=${H1}"$'\n'"a/b=${W}" CR_RUST_TOOLCHAIN_SHA256=""
+  run_sut config-guard.sh
+  expect_fail "config-guard: 複数 pin の不一致" "sha256 does not match pin entry 1"
+  expect_out "config-guard: 複数 pin の期待値が別行" "expected: ${H1}"
+  expect_out "config-guard: 複数 pin の実際の値が別行" "actual:   ${R}"
+)
+(
+  new_case
+  s_leak_cfg
+  export CR_WORKSPACE_DIR=zzleakdir CR_CARGO_CONFIG_SHA256="zzleakdir=${H1}"$'\n'".=${H2}" CR_RUST_TOOLCHAIN_SHA256=""
+  run_sut config-guard.sh
+  expect_fail "config-guard: 複数 pin の不一致（パス名）" "does not match pin entry"
+  expect_no_leak "config-guard: 複数 pin の不一致でパス名が出ない" "zzleakdir"
+  export CR_CARGO_CONFIG_SHA256="zzleakdir=${H1}"
+  run_sut config-guard.sh
+  expect_fail "config-guard: 複数 pin の未 pin（パス名）" "exists in a directory that is not pinned"
+  expect_no_leak "config-guard: 複数 pin の未 pin でパス名が出ない" "zzleakdir"
+)
+(
+  new_case
+  printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  s_cfg
+  export CR_WORKSPACE_DIR=. CR_CARGO_CONFIG_SHA256=".=$(printf '[build]\n' | sha256_stdin)" CR_RUST_TOOLCHAIN_SHA256=""
+  run_sut config-guard.sh
+  expect_ok "config-guard: workspace-dir が . の 1 エントリ"
+)
+(
+  new_case
+  printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  s_tc_two
+  export CR_WORKSPACE_DIR=a/b CR_CARGO_CONFIG_SHA256=""
+  A="$(sha256_file "${CWD}/a/rust-toolchain.toml")"
+  B="$(sha256_file "${CWD}/rust-toolchain.toml")"
+  export CR_RUST_TOOLCHAIN_SHA256="a=${A}"$'\n'".=${B}"
+  run_sut config-guard.sh
+  expect_ok "config-guard: toolchain の複数 pin 一致"
+  export CR_RUST_TOOLCHAIN_SHA256="a=${A}"$'\n'".=${H1}"
+  run_sut config-guard.sh
+  expect_fail "config-guard: toolchain の複数 pin の不一致" "rust-toolchain.toml sha256 does not match pin entry 2"
 )
 
 # ---- id-token-guard.sh ----
