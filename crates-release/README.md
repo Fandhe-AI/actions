@@ -14,6 +14,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 - 呼び出し側は 40 桁のコミット SHA で固定して参照する（`@latest` は使わない。理由は設計文書 §7.2）。
 - `concurrency` は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 - `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
+- `mode: publish` は呼び出し側の default branch（`refs/heads/<default branch>`）から起動したときだけ進む。他のブランチ・タグからは認証より前に固定文で失敗する（追加の権限は要らない。`mode: dry-run-only` は ref を見ない）。
 - `auth: token` のときは `CARGO_REGISTRY_TOKEN` secret を渡す。`auth: oidc` はトークン不要。
   secret は `secrets:` で名指しして渡し、`secrets: inherit` は使わない。
 - publish ジョブは permissions を宣言せず、呼び出し側の job の permissions をそのまま使う（package・build・verify は
@@ -24,7 +25,8 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
   この permissions を固定する（例: fandhe-frontend の `crates/xtask/tests/workflow_release_caller_contract.rs`）。
 - `auth: oidc` で `id-token: write` を渡し忘れると、publish ジョブの先頭（認証より前）で固定文で失敗する。
 - publish ジョブは `environment`（既定 `crates-io-release`）で動く。呼び出し側のリポジトリに同名の
-  environment を作り、required reviewers と deployment branch policy（`main` のみ）を設定する。
+  environment を作り、required reviewers と deployment branch policy（default branch のみ）を設定する。
+  共通側は environment の保護ルールを確かめない。呼び出し側の guard ジョブでの確認を推奨する（セットアップ 3 の後の節）。
 - 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。
 - 公開は取り消せない。認証の前にダイジェストを再照合し、公開の直前に作り直して照合し、公開後に index の
   `cksum` を照合する。index の照合は当該版の行がちょうど 1 件のときだけ行い、2 件以上なら失敗する。
@@ -35,7 +37,8 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 ### 1. environment を作る
 
 呼び出し側のリポジトリに `crates-io-release`（`environment` 入力と同じ名前）を作り、required reviewers と
-deployment branch policy（`main` のみ）を設定する。
+deployment branch policy を設定する。branch policy は「Selected branches and tags」にし、default branch の名前と
+完全一致する branch のルールを 1 件だけ置く（「Protected branches only」は保護されたブランチ全部を許すので使わない）。
 
 ### 2. 認証を用意する（どちらか一方）
 
@@ -62,11 +65,59 @@ deployment branch policy（`main` のみ）を設定する。
 コピーし、プレースホルダ（クレート名・SHA・日付）を置き換える。ファイル名を変えると Trusted Publishing の
 照合に失敗する。任意の設定（`cargo-config-sha256` の pin など）は雛形のコメントを参照。
 
+#### （推奨）environment の保護を呼び出し側で確かめる
+
+共通側は environment の保護ルール（required reviewers・deployment branch policy）を確かめない。設定を外される
+ミスを検出するため、呼び出し側に guard ジョブを置き、`uses:` のジョブを `needs: guard` にする。
+`actions: read` は guard にだけ付け、`uses:` のジョブの権限は増やさない。fandhe-browser の `release.yml` の
+guard ジョブと `scripts/release.sh` を元に、許可するブランチを default branch に限る確認を足した例（設計文書 §7.4）。
+
+```yaml
+  guard:
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check environment protection
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ENV_NAME: crates-io-release
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::environment protection is not configured"; exit 1; }
+          default_branch=$(gh api "repos/${REPO}" --jq '.default_branch | strings') || fail
+          [[ "${default_branch}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || fail
+          gh api "repos/${REPO}/environments/${ENV_NAME}" > env.json || fail
+          jq -e '
+            ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length) >= 1
+            and .deployment_branch_policy.protected_branches == false
+            and .deployment_branch_policy.custom_branch_policies == true
+          ' env.json > /dev/null || fail
+          gh api --paginate "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
+            --jq '.branch_policies[]' > policies.json || fail
+          jq -e -n --arg branch "${default_branch}" --slurpfile p policies.json '
+            ($p | length) == 1 and $p[0].type == "branch" and $p[0].name == $branch
+          ' > /dev/null || fail
+```
+
+- 確かめること: required reviewers が 1 人以上いる。branch policy が「Selected branches and tags」
+  （`custom_branch_policies == true` かつ `protected_branches == false`）で、そのルールがちょうど 1 件・
+  `type` が `branch`・`name` が default branch と完全一致する。`*` などのパターンへ広げた設定・tag のルール・
+  2 件以上のルール・「Protected branches only」（保護されたブランチ全部を許す）は失敗にする。
+- 読めない（200 以外）・形が崩れている（`branch_policies` が無い・`type` が無いなど）・default branch が
+  取れないときも失敗する（fail-closed）。`mode: dry-run-only` では動かさない。
+- `uses:` のジョブには `needs: guard` を付ける。guard が skipped のとき（dry-run-only）も進めるよう
+  `if: ${{ !failure() && !cancelled() }}` を併せて付ける。
+
 ### 4. 実行する
 
 1. まず `mode: dry-run-only` で実行する。
 2. 承認したコミットの 40 桁 SHA（`gh api repos/<owner>/<repo>/commits/main --jq .sha` など）を `expected_sha` に入れ、
-   同じコミットを指す ref（`main`）から `mode: publish` で実行する。
+   同じコミットを指す default branch（`main`）から `mode: publish` で実行する。
 3. 承認（environment の required reviewers）は、通常は 1 run で 1 回。`auth: oidc` のトークンは期限の前にスクリプトが
    自動で取り直すので、件数が多くても 30 分の期限では止まらない。止まったとき（取り直せない・予算が足りないなど）は
    「Re-run failed jobs」で publish ジョブだけを再実行して再開する（公開済みで cksum が一致するものは飛ばす）。
@@ -79,7 +130,7 @@ deployment branch policy（`main` のみ）を設定する。
 | `crates` | いいえ | `''` | 公開するパッケージ名（空白・改行区切り）。`workspace` と同時には指定しない |
 | `workspace` | いいえ | `false` | true なら workspace の公開可能なメンバー全部を対象にする |
 | `version` | はい | - | 公開する版（対象の全パッケージの `Cargo.toml` の version と一致すること） |
-| `mode` | はい | - | `dry-run-only` または `publish` |
+| `mode` | はい | - | `dry-run-only` または `publish`（`publish` は呼び出し側の default branch からだけ） |
 | `expected_sha` | いいえ | `''` | 承認したコミットの 40 桁の SHA（小文字）。`mode: publish` では必須 |
 | `auth` | はい | - | `oidc` または `token` |
 | `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名 |

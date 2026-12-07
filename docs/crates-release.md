@@ -10,6 +10,7 @@
 |---|---|---|
 | 起動 | 呼び出し側は `workflow_dispatch` だけで起動する。タグの push による起動（fandhe-backend の現状）はやめる | ユーザー判断（2026-12-06） |
 | 承認 SHA | `expected_sha` は `mode: publish` で必須。`github.sha` と一致しなければ全ジョブを止める | ユーザー判断（2026-12-06） |
+| 公開を許す ref | `mode: publish` は呼び出し側の default branch からだけ（共通側の `guard-inputs.sh` で固定。入力にしない）。environment の保護の確認は共通側に入れず、呼び出し側の guard を推奨する（§7.4） | #480（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
 | 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
 | 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応し、段階的に OIDC へ移す（Phase 3、#418） | ユーザー判断（2026-12-06） |
 | action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
@@ -143,7 +144,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `crates` | 各名前が `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。重複は失敗。50 件まで。workspace のメンバーであり、`publish` が crates.io を許す（`cargo metadata` の `publish` が `null` か `crates-io` を含む）ことは package・build・verify の `resolve` で確かめる |
 | `workspace: true` | 解決した対象が 0 件なら失敗 |
 | `version` | 単一行の `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`。bash の `[[ =~ ]]` の全体一致で判定する（`echo` から `grep -E` へ渡す行単位の判定は複数行を通すので使わない。fandhe-db の穴） |
-| `mode` | `dry-run-only` / `publish` の完全一致。`publish` は `github.event_name == workflow_dispatch` のときだけ許す（呼び出し側は workflow_dispatch のみ、の判断の機械的な強制。`dry-run-only` は #405 のテスト用ワークフローが `pull_request` から呼ぶため強制しない） |
+| `mode` | `dry-run-only` / `publish` の完全一致。`publish` は `github.event_name == workflow_dispatch` のときだけ許す（呼び出し側は workflow_dispatch のみ、の判断の機械的な強制。`dry-run-only` は #405 のテスト用ワークフローが `pull_request` から呼ぶため強制しない）。`publish` はさらに `github.ref` が `refs/heads/<github.event.repository.default_branch>` と完全一致することを要する（空・default branch が `^[A-Za-z0-9._/-]{1,255}$` に合わないときも失敗。`dry-run-only` では見ない。ref・branch 名の値はログに出さない。#480） |
 | `expected_sha` | 空か `^[0-9a-f]{40}$`。`mode: publish` で空なら失敗。空でなければ `github.sha`（呼び出し側の run が解決したコミット）と一致すること |
 | `auth` | `oidc` / `token` の完全一致。publish ジョブでは `auth: token` なのに secret が空なら失敗。`auth: oidc` で secret が渡されていれば notice を出す（失敗にはしない） |
 | `environment` | `^[A-Za-z0-9._-]{1,255}$` |
@@ -430,7 +431,19 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 - `environment:` は呼ばれる側の publish ジョブに書く（呼び出し側のジョブは `environment` を書けない）。GitHub の文書: 「To use an environment secret in a reusable workflow, set `environment` on the job in the reusable workflow.」「The job that calls the reusable workflow can't use the `environment` keyword.」
 - environment は呼び出し側のリポジトリの environment として解決され、その保護ルール（required reviewers・deployment branch policy）と environment secret が効く見込み。文書に明記は無く、未確認（§10）。
 - `mode: dry-run-only` では publish ジョブ自体が skip され、environment に触れない。
-- ブランチの制限（fandhe-browser・fandhe-ai の「main からだけ公開」）は、共通側では入力にせず、environment の deployment branch policy で行う。`expected_sha` がコミットを固定し、branch policy がどのブランチから起動できるかを決める。
+- ブランチの制限（fandhe-browser・fandhe-ai の「main からだけ公開」）は、共通側で `mode: publish` を呼び出し側の default branch の ref に固定し（`guard-inputs.sh`。入力にはしない）、environment の deployment branch policy と二重にする。`expected_sha` がコミットを固定し、ref の固定と branch policy が起動元のブランチを決める。固定の検査は最初のジョブの Validate inputs で走るので、承認者への依頼より前・認証より前に固定文で失敗する。
+
+**#480 の検討（実行 ref の制限と environment の保護の確認）**
+
+| 対象 | 共通側に入れるか | 手段 | 要る権限 | 理由 |
+|---|---|---|---|---|
+| 実行 ref の制限 | 入れる | `guard-inputs.sh` で `github.ref` を default branch と完全一致で照合 | 追加なし（コンテキストの値だけで API を呼ばない） | 設定ミス（branch policy が外れた・広がった）と、他ブランチからの dispatch を共通側で止められる。入力にしないのは、呼び出し側が広げられる面を増やさないため（全リポジトリの policy は `main` だけで、他の ref から公開する要件が無い。入力は後から後方互換で足せる）。文字列 `refs/heads/main` の固定にしないのは、default branch の名前が違うリポジトリにも合わせるため |
+| environment の保護（required reviewers・branch policy）の確認 | 入れない（今回） | 呼び出し側の別 guard ジョブ（`crates-release/README.md` 参照） | `GET environments/{name}` と `GET environments/{name}/deployment-branch-policies` に `actions: read`（文書の権限表と fandhe-browser の guard の実例による見込み） | 下の 4 点 |
+
+- ref の制限の限界: 呼び出し側の `release.yml` を書き換えられる者は、共通側を呼ばずに公開できる（§7.3 の帰結は変わらない）。防げるのは設定ミスと、書き込み権限を持たない経路からの起動。
+- 確認を見送る理由: (1) `actions: read` を足すには呼び出し側の `uses:` のジョブの権限を増やす必要があり、§7.5 の最小権限と各リポジトリの契約テストとぶつかる（publish ジョブは呼び出し側の権限をそのまま使う）。(2) `contents: read` だけで読めるかは未確認（§10）。(3) 書き込み権限を持つ者は共通側の呼び出しを外せるので、共通側で確かめても防げるのは保護ルールを外す設定ミスの検出までで、呼び出し側の別ジョブでも同じ価値が得られる。(4) 匿名の API では読まない: 公開 repo の environment は匿名で 200 が返ることを 2026-12-07 に確認したが、IP ごとに 60 回/時の上限があり GitHub ホステッド runner は IP を共有する。fail-closed なら偽陽性の失敗、fail-open なら確認として意味がなく、private repo では読めない。
+- 代わりに、呼び出し側に `contents: read` と `actions: read` だけを持つ guard ジョブを置き、`uses:` のジョブを `needs: guard` にすることを推奨する（`actions: read` は guard にだけ付け、publish ジョブの権限は増やさない）。ひな形は fandhe-browser の `release.yml` の guard ジョブと `scripts/release.sh`。例は `crates-release/README.md` で、branch policy のルールが default branch の名前ちょうど 1 件であることまで確かめる（`*` などへ広げた設定や「Protected branches only」は失敗にする）。
+- 再検討の条件: `contents: read` だけの `GITHUB_TOKEN` で読めると §10 の手順で確かめられたら、別 issue で package ジョブへの組み込みを検討する。
 
 ### 7.5 権限
 
@@ -494,6 +507,8 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | reusable workflow の中のジョブの OIDC トークンで、`repository`・`workflow_ref` が呼び出し側のものになり、crates.io の照合が呼び出し側の `release.yml` で通る | GitHub の文書と crates.io の実装を読んだ。実機は未確認 | (1) 公開しない確認: 呼び出し側（または本リポジトリの使い捨てのブランチ）から、`id-token: write` と `environment` を持つジョブの reusable workflow を呼び、ID トークンを取得して claim（`repository`・`workflow_ref`・`job_workflow_ref`・`environment`）だけをデコードして表示する（トークン自体は出さない）。(2) 最終確認: Phase 2 の fandhe-frontend（#408、OIDC 登録済み）の最初の `mode: publish`。照合が通らなければ認証のステップで止まり、アップロードは起きない |
 | environment が呼び出し側のリポジトリの environment として解決され、保護ルール（required reviewers・branch policy）が効く | 文書に明記が無い | 上の (1) のジョブで、deployment が呼び出し側のリポジトリに作られること、branch policy で許可していないブランチからの起動が止まることを見る |
 | environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
+| `github.event.repository.default_branch` が、workflow_dispatch から呼ばれた reusable workflow の中で空でない | workflow_dispatch のイベントの payload には `repository` が入り、reusable workflow の `github.*` は呼び出し側のもの（§7.3 と同じ前提）。実機は未確認 | 最初の `mode: publish`。空なら認証より前に固定文（`could not determine the default branch`）で止まる（fail-closed）。`mode: dry-run-only` は見ないので影響しない |
+| `contents: read` だけの `GITHUB_TOKEN` で `GET /repos/{owner}/{repo}/environments/{name}` が読める | 文書の権限表では `actions: read` の欄。実機は未確認 | 公開しない使い捨てのジョブ（permissions は `contents: read` だけ、publish なし）で HTTP ステータスだけを出す |
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
@@ -517,6 +532,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | #481 OIDC の期限をまたぐ公開（取り直し） | §4.7、§6.5、§6.6、§7.6、§8、§10 |
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
+| #480 ref の制限・environment の保護の確認の検討 | §3.4、§7.4、§10 |
 | #407 以降（Phase 2） | §9 |
 | #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3） | §12 |
 
