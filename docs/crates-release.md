@@ -14,6 +14,7 @@
 | 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
 | 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応し、段階的に OIDC へ移す（Phase 3、#418） | ユーザー判断（2026-12-06） |
 | action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
+| Cargo.lock の無いリポジトリ | 非対応。`workspace-dir` に `Cargo.lock` が無ければ全ジョブの設定の検査で固定文で失敗する（§4.2・§6.7） | #477（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
 | 複数クレート | パッケージ化と dry-run は cargo の複数パッケージの機能を使い、アップロードはスクリプトが依存順に 1 件ずつ行う（§6） | 本書 |
 
 固定する action の SHA は抽出元の release.yml と同じ版にする。本リポジトリの他の workflow は `actions/checkout` v6.0.3 を使っているが、本ワークフローは抽出元と揃えるため v7.0.1 にする（意図した差）。
@@ -112,7 +113,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `auth` | string | 必須 | - | `oidc` または `token`。既定を置かず、呼び出し側に明示させる |
 | `crates-io-owners` | string | - | `""` | 期待する crates.io の owner（空白・改行区切り、1〜10 件）。user は GitHub login、team は `github:<org>:<team>`。publish の前に、対象クレートの全 owner がこの集合に含まれることを照合する（§7.7）。`mode: publish` かつ `auth: oidc` では必須。実値は呼び出し側が決める |
 | `environment` | string | - | `crates-io-release` | publish ジョブの environment 名（呼び出し側リポジトリの environment として解決される。§7.4） |
-| `workspace-dir` | string | - | `.` | Cargo の workspace のルートのディレクトリ（checkout のルートからの相対パス）。cargo はこのディレクトリで実行する |
+| `workspace-dir` | string | - | `.` | Cargo の workspace のルートのディレクトリ（checkout のルートからの相対パス）。`Cargo.lock` をコミットしておく（§6.7）。cargo はこのディレクトリで実行する |
 | `cargo-config-sha256` | string | - | `""` | `.cargo/config.toml` の扱い。`""` は内容を照合しない、`absent` は存在してはならない、64 桁の 16 進はその sha256 と一致すること、`<dir>=<64 桁の 16 進>` の列は祖先の複数ディレクトリの設定をそれぞれ固定する（§4.2） |
 | `rust-toolchain-sha256` | string | - | `""` | `rust-toolchain.toml` の扱い。値の意味・書き方は `cargo-config-sha256` と同じ |
 | `build-setup-script` | string | - | `""` | 検証ビルドの前提（apt パッケージ・環境変数・ディスクの確保など）を整える呼び出し側のスクリプト（checkout のルートからの相対パス）。build と verify のジョブだけで実行する（§4.3） |
@@ -150,7 +151,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `auth` | `oidc` / `token` の完全一致。publish ジョブでは `auth: token` なのに secret が空なら失敗。`auth: oidc` で secret が渡されていれば notice を出す（失敗にはしない） |
 | `crates-io-owners` | 空白・改行区切りで 1〜10 件。各要素は user が `^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$`、team が `^github:[A-Za-z0-9-]{1,39}:[A-Za-z0-9_-]{1,100}$`。小文字にしたあとの重複は失敗。`mode: publish` かつ `auth: oidc` で空なら失敗。それ以外で空なら検査しない（`auth: token` は照合を飛ばし notice を出す）。不正な値そのものはログに出さない |
 | `environment` | `^[A-Za-z0-9._-]{1,255}$` |
-| `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` を持つこと。`guard-inputs.sh` は checkout 前なので形式だけを検査し、symlink・種別の検査は checkout 後に `config-guard.sh`（前段）と `run-caller-script.sh` で行う |
+| `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` と `Cargo.lock`（どちらも通常ファイル。§6.7）を持つこと。`guard-inputs.sh` は checkout 前なので形式だけを検査し、symlink・種別の検査は checkout 後に `config-guard.sh`（前段）と `run-caller-script.sh` で行う |
 | `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$`、または `<dir>=<64 桁の 16 進>` を空白・改行で 1〜16 件並べた列（`<dir>` は相対パスの正規形で重複不可。違反は `lib.sh` の `pin_parse` が固定文で失敗にする） |
 | `build-runners` | JSON の配列で、要素は `^[A-Za-z0-9._-]+$` の文字列、1〜4 件 |
 | 数値の入力 | 上の表の範囲の整数 |
@@ -178,7 +179,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 3. **checkout**: `actions/checkout`（SHA 固定）で `ref: ${{ github.sha }}`・`submodules: false`・`persist-credentials: false`。
 4. **設定の検査**: `config-guard.sh`（§4.2）。rustup・cargo を呼ぶより前。
 5. **Rust の準備**: `rustup-setup.sh`。runner の rustup を直接呼び（`rustup show`）、rustup が無ければ導入せずに失敗する。有効な channel が `stable` のときは `rustup toolchain install stable --profile minimal` で最新へ揃え（イメージ同梱の stable は版が runner ごとに違い、package のダイジェストが食い違うため）、`cargo --version` をログに出す。
-6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` の直後にメンバー側の設定を検査し（§4.2）、対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
+6. **対象の解決**: `resolve.sh`。`cargo metadata --format-version 1 --locked --no-deps` の直後に、`workspace_root` が `workspace-dir` と一致すること（§6.7）とメンバー側の設定（§4.2）を検査し、対象を解決し、公開順を決め、`${RUNNER_TEMP}/crates-release/plan.json` に書く。同じジョブの後続のステップだけが読む（ビルドコードより前に書き終える）。
 
 公開順は、対象のパッケージ同士の依存（`path` を持つ依存のうち、normal・build と、版の指定がある dev）で作るトポロジカル順で、同順位は名前の辞書順にする。循環があれば失敗する。対象の全パッケージの `version` が入力の `version` と一致しなければ失敗する（`cargo pkgid` の照合は verify でも行う）。解決した対象が 2 件以上なら（`workspace: true` で解決した場合を含む）、`cargo --version` が 1.91 以上であることを確かめる（§6。複数パッケージの公開は 1.90 で安定化し、検証ビルドが workspace の target ディレクトリを使うのは 1.91 から）。件数は解決の後にしか分からないので、この確認は `rustup-setup.sh` ではなくここで行う。
 
@@ -189,6 +190,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 - `workspace-dir` から checkout のルートまでの各ディレクトリについて、`.cargo` がシンボリックリンクでないこと、レガシーの `.cargo/config`・`rust-toolchain` が無いことを確かめる（cargo と rustup は実行ディレクトリから親へ設定を探すため）。
 - `.cargo/config.toml` と `rust-toolchain.toml` は、上のディレクトリのどこかにあれば通常ファイルであること（シンボリックリンクは失敗）。入力が `absent` なら、どこにも無いこと。64 桁の値なら、ちょうど 1 か所にあり、その sha256 が一致すること。`""` なら内容は照合しない。
 - 祖先の複数ディレクトリに設定ファイルがあるときは、`<dir>=<sha256>` を空白・改行で並べる（`<dir>` は checkout のルートからの相対パスで、ルートは `.`。ファイル名は書かない）。次のすべてを満たすこと: (1) 各 `<dir>` は `workspace-dir` かその祖先である、(2) 設定ファイルがあるディレクトリはすべて pin に含まれる、(3) pin したディレクトリにファイルがある、(4) sha256 が一致する。1 件目の違反で失敗し、ログにはパス名ではなくエントリの番号を出す。既存の単一値の挙動と文言は変えない。`rust-toolchain-sha256` も同じ形式にする。理由は、2 つの入力の意味を揃えて利用者が覚える規則を 1 つにすること、同じコードを通すので実装とテストの負担が小さいこと、pin に無い場所のファイルは失敗するので fail-closed のままであること。
+- `workspace-dir/Cargo.lock` が通常ファイルであること（無い・シンボリックリンク・ディレクトリは固定文で失敗。§6.7）。
 - cargo も rustup も呼ばない。
 
 `workspace-dir` より下の検査（抽出元の `crates/` 配下の検査の一般化）は、メンバーの一覧が要るため `resolve.sh`（§4.1 の 6）が `cargo metadata` の直後、対象の解決より前に行う。
@@ -353,6 +355,7 @@ cargo 1.100.1（2026-12-06）で、`b` が `a` に依存する 2 クレートの
 - 新しい run で再開してもよい。package ジョブが作り直したダイジェストと index の cksum が一致する公開済みのクレートは飛ばす（同じコミット・同じツールチェーンなら一致する。.crate は `.cargo_vcs_info.json` にコミットの SHA を含むので、一致すれば同じコミットから作ったものでもある。fandhe-browser の `.cargo_vcs_info.json` の照合を包む）。
 - 公開済みで cksum が一致しないものがあれば失敗する（別のコミット・別のツールチェーンで作られたもの）。所有者が判断する。
 - 1 件の公開で、その版が既に公開済みなら verify が失敗する（抽出元と同じ）。
+- `Cargo.lock` が無いと、作り直しのダイジェストが依存の解決の時刻で変わり、この一致を保てない。そのため `Cargo.lock` を必須にしている（§6.7）。
 
 ### 6.5 時間の予算
 
@@ -391,6 +394,43 @@ action が取ったトークンは失効させない（post が `DELETE` し、�
 
 出典: 交換と失効のやり方は、固定している `rust-lang/crates-io-auth-action`（`3268eb413133e2960fa4ae0e963ca76380c54cd9`、v1.0.6）の `src/main.ts`・`src/post.ts`・`src/utils.ts`・`src/registry_url.ts` を読んで合わせた。ID トークンの要求方法は GitHub の OIDC の文書（Authorization の bearer と `audience` の付与）に、応答の `.value` は `@actions/core` の `getIDToken` の実装に基づく（実機は未確認、§10）。
 
+### 6.7 Cargo.lock を持たないリポジトリ
+
+`Cargo.lock` をコミットしないリポジトリ（ライブラリ中心の運用）は**非対応**にする。`workspace-dir` に通常ファイルの `Cargo.lock` が無ければ、全ジョブの設定の検査（§4.2）が rustup・cargo を呼ぶ前、publish では認証より前に固定文で失敗する。
+
+#### 実測（cargo 1.100.1。fixture から `Cargo.lock` を消して実行）
+
+| コマンド（スクリプト） | `Cargo.lock` が無いときの結果 |
+|---|---|
+| `cargo metadata --format-version 1 --locked --no-deps`（`resolve.sh`） | 成功。lockfile は作らない |
+| `cargo package --no-verify --locked -p …`（`package-digest.sh`） | 成功。その場で依存を解決し、.crate に `Cargo.lock` を入れる。workspace には残らない |
+| 外部依存（`itoa = "1"`）を足した同コマンド | 成功。.crate の `Cargo.lock` にはその時点の最新版が入る。**ダイジェストは index の状態で変わる** |
+| `cargo package --list --locked` / `cargo publish --dry-run --locked`（`verify.sh`） | 成功 |
+| `cargo pkgid -p <name> --locked`（`verify.sh cargo-version`） | 失敗（`a Cargo.lock must exist for this command`） |
+| `cargo build --locked`（workspace 内） | 失敗（`cannot create the lock file … because --locked was passed`） |
+
+`build.sh` の 2 つのコマンドと本物の `cargo publish` は未実測（未確認）。
+
+対策前の挙動は、package ジョブが緑になり（依存の解決が時刻で変わるダイジェストを出す）、並行する verify ジョブが `cargo pkgid failed` という分かりにくい文で失敗するものだった。publish は needs で止まるので公開は起きないが、最初のステップで固定文にはなっていなかった。
+
+#### 比較と決定
+
+| 観点 | A: 非対応（先頭で固定文。採用） | B: package ジョブで lockfile を作って後続へ渡す |
+|---|---|---|
+| ダイジェストの再現性 | 承認した SHA の `Cargo.lock` で決まる | 依存の解決が実行時の index で変わる。package → build / verify → publish の間（environment の承認待ち・Re-run failed jobs）に依存の新版が出ると、作り直した .crate のダイジェストが一致しない（§6.4）。避けるには lockfile の中身を出力で全ジョブへ渡して照合する必要があり、verify は package と並行なので needs の構成から変わる |
+| 信頼モデル（§7.1） | 依存の版は `expected_sha` で固定される | 依存の版が承認 SHA に入らず、公開時点の最新が入る。build / verify で未レビューの build.rs・proc-macro が動く |
+| 変更量 | 検査 1 か所・テスト・文書 | ジョブ構成・出力・照合の追加 |
+| 呼び出し側の負担 | `cargo generate-lockfile` して `Cargo.lock` をコミットする（1 回） | なし |
+
+B は §7.1 の「公開するコード・`Cargo.lock` は `expected_sha` で固定する」前提を崩し、§6.4 の再開の一致も保てないので採らない。A は元に戻せる。必要になれば B を別の issue で、lockfile の内容を出力で全ジョブへ渡して照合する設計から検討する。
+
+#### 検査
+
+- `config-guard.sh`: `workspace-dir/Cargo.lock` が無ければ `Cargo.lock is not found in workspace-dir (…)`、あるが通常ファイルでない（symlink・ディレクトリ）なら `workspace-dir/Cargo.lock must be a regular file`。symlink を拒むのは checkout の外のファイルを読ませないため。
+- `resolve.sh`: `cargo metadata` の `workspace_root` を物理パスにしたものが `workspace-dir` と一致しなければ `workspace-dir must be the root of the Cargo workspace` で失敗する。Cargo は lockfile を workspace のルートから読むので、`workspace-dir` が祖先の workspace のメンバーだと、検査した `Cargo.lock` は使われない。これまでも、メンバーが `workspace-dir` の外なら失敗していた（§4.2）。新たに止まるのは、祖先の仮想 workspace の全メンバーが `workspace-dir` の配下にある構成だけ。
+
+呼び出し側は、移行の前に `cargo generate-lockfile` で `Cargo.lock` を作ってコミットする。呼び出し側は SHA で固定しているので、この変更は SHA を上げる PR から効く。
+
 ## 7. 信頼モデル
 
 ### 7.1 何を信頼するか
@@ -400,7 +440,7 @@ action が取ったトークンは失効させない（post が `DELETE` し、�
 | 本ワークフロー | `Fandhe-AI/actions` | 呼び出し側の `uses:` の 40 桁の SHA |
 | スクリプト | 同上 | `job.workflow_sha`（呼び出し側が固定した SHA と同じコミット） |
 | `actions/checkout`・`crates-io-auth-action` | 第三者 | 本ワークフローの中の 40 桁の SHA |
-| 公開するコード・`Cargo.lock`・設定・呼び出し側のスクリプト | 呼び出し側 | `expected_sha` = `github.sha` |
+| 公開するコード・`Cargo.lock`（必須。§6.7）・設定・呼び出し側のスクリプト | 呼び出し側 | `expected_sha` = `github.sha` |
 | ツールチェーン | rustup（runner に導入済み） | 呼び出し側の `rust-toolchain.toml`（任意で sha256 を固定） |
 
 ### 7.2 呼び出し側を SHA で固定する理由
@@ -490,7 +530,9 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 入力の形式が違う・`expected_sha` が無い／一致しない | 全部 | 先頭で失敗。checkout もしない |
 | tools の取得に失敗 | 全部 | 失敗（fail-closed） |
 | 設定の検査に失敗 | 全部 | rustup・cargo を呼ばずに失敗 |
+| `workspace-dir` に `Cargo.lock` が無い・通常ファイルでない（§6.7） | 全部 | rustup・cargo を呼ばずに失敗（設定の検査） |
 | rustup が無い | 全部 | 失敗。rustup は導入しない |
+| `workspace-dir` が Cargo の workspace のルートでない（§6.7） | 全部 | 対象の解決で失敗 |
 | 対象が workspace に無い・公開できない・版が違う・依存が循環・2 件以上で cargo が 1.91 未満 | 全部 | 失敗 |
 | .crate が 1 件に定まらない | package / build / publish | 失敗 |
 | ダイジェストの不一致 | build / publish の照合 | 失敗。ツールチェーンや cargo の差の可能性を出す。publish では認証より前 |
@@ -557,6 +599,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | #405 テスト | §5 の末尾、§10 の確かめ方 |
 | #406 README・雛形・CLAUDE.md | §3.1、§7.2 の規約の更新、§7.3 の登録値 |
 | #480 ref の制限・environment の保護の確認の検討 | §3.4、§7.4、§10 |
+| #477 Cargo.lock の無いリポジトリ | §1、§4.1、§4.2、§6.4、§6.7、§7.1、§8 |
 | #407 以降（Phase 2） | §9 |
 | #419〜#421 Trusted Publishing の登録と OIDC への切り替え（Phase 3） | §12 |
 

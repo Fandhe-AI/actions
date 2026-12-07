@@ -2,6 +2,7 @@
 # checkout 後のパス検査と、workspace-dir から checkout のルートまでの Cargo / rustup の設定の検査（docs/crates-release.md §4.2）。
 # cargo・rustup は実行ディレクトリ（workspace-dir）とその祖先から設定を探すので、cargo・rustup を呼ぶ前にこの範囲を確定させる。
 # pin は単一値（"" / absent / 64 桁）か、祖先の複数ディレクトリを固定する `<dir>=<sha256>` の列（pin_parse）。
+# workspace-dir の Cargo.lock も必須とする（無いと依存の解決が公開の時点で変わり、承認した SHA に固定されない。§6.7）。
 # 作業ディレクトリは checkout のルート。cargo・rustup は呼ばない。パス名はログへ出さない。
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -16,6 +17,10 @@ check_rel_path "${ws}" || fail "invalid workspace-dir"
 check_no_symlink_segments . "${ws}" || fail "workspace-dir must not contain symlinks"
 [ -d "${ws}" ] || fail "workspace-dir is not a directory"
 { [ -f "${ws}/Cargo.toml" ] && [ ! -L "${ws}/Cargo.toml" ]; } || fail "workspace-dir/Cargo.toml must be a regular file"
+if [ ! -e "${ws}/Cargo.lock" ] && [ ! -L "${ws}/Cargo.lock" ]; then
+  fail "Cargo.lock is not found in workspace-dir (commit Cargo.lock; repositories without it are not supported)"
+fi
+{ [ -f "${ws}/Cargo.lock" ] && [ ! -L "${ws}/Cargo.lock" ]; } || fail "workspace-dir/Cargo.lock must be a regular file"
 
 # workspace-dir から checkout のルートまでのディレクトリ（両端を含む）
 dirs=()

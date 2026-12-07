@@ -63,7 +63,7 @@ jobs:
       #   servo-host=<64 桁の 16 進>
       # environment: crates-io-release      # 変える場合は crates.io の登録値も合わせる
       # workspace: true                     # crates の代わりに workspace の公開可能なメンバー全部
-      # workspace-dir: .
+      # workspace-dir: .                    # Cargo.lock をコミットしておく（無いと失敗する）
       # build-runners: '["ubuntu-latest"]'
       # build-setup-script: scripts/ci/setup.sh
       # build-check-script: scripts/ci/check.sh

@@ -122,6 +122,7 @@ cg_case() { # <desc> <期待: ok または失敗文> <setup 関数> [VAR=value..
     new_case
     export CR_CARGO_CONFIG_SHA256="" CR_RUST_TOOLCHAIN_SHA256=""
     printf '[workspace]\n' > "${CWD}/Cargo.toml"
+    : > "${CWD}/Cargo.lock"
     "${setup}"
     for kv in "$@"; do export "${kv}"; done
     cg_run
@@ -129,11 +130,15 @@ cg_case() { # <desc> <期待: ok または失敗文> <setup 関数> [VAR=value..
   )
 }
 s_none() { :; }
-s_sub() { mkdir -p "${CWD}/a/b" && printf '[workspace]\n' > "${CWD}/a/b/Cargo.toml" && rm -f "${CWD}/Cargo.toml"; }
+s_sub() { mkdir -p "${CWD}/a/b" && printf '[workspace]\n' > "${CWD}/a/b/Cargo.toml" && : > "${CWD}/a/b/Cargo.lock" && rm -f "${CWD}/Cargo.toml"; }
 s_nocargo() { rm -f "${CWD}/Cargo.toml"; }
 s_cargo_link() { rm -f "${CWD}/Cargo.toml"; printf 'x' > "${CWD}/real.toml"; ln -s real.toml "${CWD}/Cargo.toml"; }
+s_nolock() { rm -f "${CWD}/Cargo.lock"; }
+s_lock_link() { rm -f "${CWD}/Cargo.lock"; printf 'x' > "${CWD}/real.lock"; ln -s real.lock "${CWD}/Cargo.lock"; }
+s_lock_dir() { rm -f "${CWD}/Cargo.lock"; mkdir "${CWD}/Cargo.lock"; }
+s_sub_rootlock() { s_sub; : > "${CWD}/Cargo.lock"; rm -f "${CWD}/a/b/Cargo.lock"; }
 s_ws_file() { printf 'x' > "${CWD}/afile"; }
-s_ws_link() { mkdir "${CWD}/real" && printf '[workspace]\n' > "${CWD}/real/Cargo.toml" && ln -s real "${CWD}/linked"; }
+s_ws_link() { mkdir "${CWD}/real" && printf '[workspace]\n' > "${CWD}/real/Cargo.toml" && : > "${CWD}/real/Cargo.lock" && ln -s real "${CWD}/linked"; }
 s_dotcargo_link() { mkdir "${CWD}/elsewhere" && ln -s elsewhere "${CWD}/.cargo"; }
 s_legacy_config() { mkdir "${CWD}/.cargo" && : > "${CWD}/.cargo/config"; }
 s_legacy_toolchain() { : > "${CWD}/rust-toolchain"; }
@@ -148,6 +153,10 @@ cg_case "最小の構成" ok s_none
 cg_case "サブディレクトリの workspace-dir" ok s_sub CR_WORKSPACE_DIR=a/b
 cg_case "Cargo.toml が無い" "workspace-dir/Cargo.toml must be a regular file" s_nocargo
 cg_case "Cargo.toml が symlink" "workspace-dir/Cargo.toml must be a regular file" s_cargo_link
+cg_case "Cargo.lock が無い" "Cargo.lock is not found in workspace-dir" s_nolock
+cg_case "Cargo.lock が symlink" "workspace-dir/Cargo.lock must be a regular file" s_lock_link
+cg_case "Cargo.lock がディレクトリ" "workspace-dir/Cargo.lock must be a regular file" s_lock_dir
+cg_case "workspace-dir に Cargo.lock が無く祖先にだけある" "Cargo.lock is not found in workspace-dir" s_sub_rootlock CR_WORKSPACE_DIR=a/b
 cg_case "workspace-dir がファイル" "workspace-dir is not a directory" s_ws_file CR_WORKSPACE_DIR=afile
 cg_case "workspace-dir の symlink 区間" "workspace-dir must not contain symlinks" s_ws_link CR_WORKSPACE_DIR=linked
 cg_case "不正な workspace-dir" "invalid workspace-dir" s_none CR_WORKSPACE_DIR=../x
@@ -169,6 +178,7 @@ cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member
 (
   new_case
   printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  : > "${CWD}/Cargo.lock"
   s_tc
   actual="$(sha256_file "${CWD}/rust-toolchain.toml")"
   export CR_RUST_TOOLCHAIN_SHA256="${actual}" CR_CARGO_CONFIG_SHA256=""
@@ -183,6 +193,7 @@ cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member
 (
   new_case
   printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  : > "${CWD}/Cargo.lock"
   s_cfg
   export CR_CARGO_CONFIG_SHA256="$(sha256_file "${CWD}/.cargo/config.toml")" CR_RUST_TOOLCHAIN_SHA256=""
   run_sut config-guard.sh
@@ -192,7 +203,7 @@ cg_case "workspace-dir より下の .cargo は resolve.sh の担当" ok s_member
 # 複数ディレクトリの pin（ルートと a/b の 2 か所に設定ファイルがある木。workspace-dir は a/b）
 s_two_cfg() { s_sub; mkdir -p "${CWD}/.cargo" "${CWD}/a/b/.cargo"; printf 'root\n' > "${CWD}/.cargo/config.toml"; printf 'ws\n' > "${CWD}/a/b/.cargo/config.toml"; }
 s_sub_cfg() { s_sub; mkdir -p "${CWD}/a/b/.cargo"; printf 'ws\n' > "${CWD}/a/b/.cargo/config.toml"; }
-s_leak_cfg() { mkdir -p "${CWD}/zzleakdir/.cargo" "${CWD}/.cargo"; printf '[workspace]\n' > "${CWD}/zzleakdir/Cargo.toml"; printf 'r\n' > "${CWD}/.cargo/config.toml"; printf 'z\n' > "${CWD}/zzleakdir/.cargo/config.toml"; }
+s_leak_cfg() { mkdir -p "${CWD}/zzleakdir/.cargo" "${CWD}/.cargo"; printf '[workspace]\n' > "${CWD}/zzleakdir/Cargo.toml"; printf 'r\n' > "${CWD}/.cargo/config.toml"; printf 'z\n' > "${CWD}/zzleakdir/.cargo/config.toml"; : > "${CWD}/zzleakdir/Cargo.lock"; }
 cg_multi() { # <desc> <期待> <setup> <root pin hash または '-'> <a/b pin hash または '-'> [VAR=value...]
   local d="$1" want="$2" setup="$3" r="$4" w="$5" kv pin=""
   shift 5
@@ -247,6 +258,7 @@ cg_multi "複数 pin: 行頭の空白と末尾改行つきの値" ok s_two_cfg "
 (
   new_case
   printf '[workspace]\n' > "${CWD}/Cargo.toml"
+  : > "${CWD}/Cargo.lock"
   s_cfg
   export CR_WORKSPACE_DIR=. CR_CARGO_CONFIG_SHA256=".=$(printf '[build]\n' | sha256_stdin)" CR_RUST_TOOLCHAIN_SHA256=""
   run_sut config-guard.sh
