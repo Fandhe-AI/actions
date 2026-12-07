@@ -325,7 +325,10 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 
 - キーと接続先は検査の直後に `::add-mask::` で隠し、`api-review.mjs` の起動にだけ渡す（step の env・output・
   ファイルに置かない）。出力の資格情報の照合（`Scan output for credentials`）もこのキーで行う
-- 要求は 1 回だけ（一時エラーでも再実行しない）。1 回の上限は `min(timeout-minutes × 60 − 180, 840)` 秒
+- 要求は 1 回だけ（一時エラーでも再実行しない）。1 回の上限は `min(timeout-minutes × 60 − 120, 1680)` 秒（下限 120 秒。既定の
+  30 分で 1,680 秒。ゲートウェイ側の上限はそれより長くしておく）。終わらないときは上限 + 30 秒で `timeout` が止める（ジョブの
+  timeout で cancelled にしない）。2026-12-08 に 840 → 1,680 秒にした（再開後 13 件中 6 件が
+  840 秒で AbortError。接続先 6 並列で 1 本約 23 tok/s）
 - `AI_REVIEW_REDACT_ERRORS=1` で動かし、失敗のメッセージに接続先・例外の本文・応答本文を出さない（送信の
   失敗は例外の名前とコード、非 2xx はステータスコードだけ。public の repo のログに残るため）
 

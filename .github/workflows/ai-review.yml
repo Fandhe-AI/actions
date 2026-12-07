@@ -1649,12 +1649,22 @@ jobs:
           fi
           # agy 自身の上限（既定は無制限）。timeout より先に切れて終了コード 3 で終わるようにする
           agy_print_timeout=$(( attempt_timeout - 60 ))
-          # 設定ファイル方式の 1 回の要求の上限。ゲートウェイ側の上限（900 秒）より先に切る
-          llm_request_timeout="${attempt_timeout}"
-          if [ "${llm_request_timeout}" -gt 840 ]; then llm_request_timeout=840; fi
+          # 設定ファイル方式の 1 回の要求の上限。ゲートウェイ側の上限（1,800 秒）より先に切る。
+          # 要求の前後の処理は合わせて 20 秒ほど（checkout〜入力の組み立てで約 15 秒、結果の検査〜後片付けで
+          # 約 4 秒）なので、ジョブの timeout から 120 秒を残し、既定の 30 分で 1,680 秒にする（attempt_timeout の
+          # 180 秒の余裕は使わない）。
+          # 2026-12-08 に 840 → 1,680 秒（再開後 13 件中 6 件が 840 秒で AbortError。接続先 6 並列で 1 本約 23 tok/s）
+          llm_request_timeout=$(( TIMEOUT_MINUTES * 60 - 120 ))
+          if [ "${llm_request_timeout}" -lt 120 ]; then llm_request_timeout=120; fi
+          if [ "${llm_request_timeout}" -gt 1680 ]; then llm_request_timeout=1680; fi
+          # 要求の上限で終わらないとき（応答の読み込み中など）の保険。上限 + 30 秒で止め、さらに 10 秒で kill する
+          # （既定の 30 分で最長 1,720 秒。ジョブの timeout で cancelled にせず、124/137 の失敗にする）
+          llm_kill_timeout=$(( llm_request_timeout + 30 ))
           with_timeout=()
+          with_llm_timeout=()
           if command -v timeout >/dev/null 2>&1; then
             with_timeout=(timeout --kill-after=30 "${attempt_timeout}")
+            with_llm_timeout=(timeout --kill-after=10 "${llm_kill_timeout}")
           fi
 
           effort_args=()
@@ -1766,7 +1776,7 @@ jobs:
                     AI_REVIEW_API_KEY="${llm_api_key}" \
                     AI_REVIEW_REDACT_ERRORS=1 \
                     AI_REVIEW_REQUEST_TIMEOUT_SECONDS="${llm_request_timeout}" \
-                    node "${bundle}/api-review.mjs" "${prompt_input}" "${input}" \
+                    "${with_llm_timeout[@]}" node "${bundle}/api-review.mjs" "${prompt_input}" "${input}" \
                     "$RUNNER_TEMP/review-schema.strict.json" "${raw}" >> "${log}" 2>&1
                   return
                 fi
@@ -1859,7 +1869,11 @@ jobs:
               break
             fi
             if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
-              echo "::error::AI レビューの実行がタイムアウトしました（${attempt_timeout}s）"
+              if [ "${AI_REVIEW_AUTH_MODE}" = fixed-file ]; then
+                echo "::error::AI レビューの実行がタイムアウトしました（${llm_kill_timeout}s）"
+              else
+                echo "::error::AI レビューの実行がタイムアウトしました（${attempt_timeout}s）"
+              fi
               exit 1
             fi
             # agy の終了コード 3 は --print-timeout 切れか、途中までの応答の後のモデルの失敗。
