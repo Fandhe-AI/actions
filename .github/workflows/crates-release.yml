@@ -54,12 +54,12 @@ on:
         required: false
         default: .
       cargo-config-sha256:
-        description: .cargo/config.toml の扱い（空は照合なし・absent は存在不可・64 桁の 16 進は sha256 の一致）
+        description: .cargo/config.toml の扱い（空は照合なし・absent は存在不可・64 桁の 16 進は sha256 の一致。祖先の複数ディレクトリは改行区切りで <checkout のルートからの相対パス>=<sha256> を並べる）
         type: string
         required: false
         default: ''
       rust-toolchain-sha256:
-        description: rust-toolchain.toml の扱い（値の意味は cargo-config-sha256 と同じ）
+        description: rust-toolchain.toml の扱い（値の意味は cargo-config-sha256 と同じ。複数ディレクトリも <dir>=<sha256> を改行区切りで並べる）
         type: string
         required: false
         default: ''
