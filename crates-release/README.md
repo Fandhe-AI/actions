@@ -27,6 +27,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 - publish ジョブは `environment`（既定 `crates-io-release`）で動く。呼び出し側のリポジトリに同名の
   environment を作り、required reviewers と deployment branch policy（default branch のみ）を設定する。
   共通側は environment の保護ルールを確かめない。呼び出し側の guard ジョブでの確認を推奨する（セットアップ 3 の後の節）。
+- `auth: oidc` の `mode: publish` では `crates-io-owners` が必須。Trusted Publishing は owner を確かめないため、publish の前（認証より前）に crates.io の owners API で対象の全 owner がこの集合に含まれることを照合する（含まれない・取得できない場合は失敗）。
 - 初回公開（crates.io にまだ無いクレート）は `auth: token` で行う。Trusted Publishing は既存のクレートにだけ登録できる。
 - 公開は取り消せない。認証の前にダイジェストを再照合し、公開の直前に作り直して照合し、公開後に index の
   `cksum` を照合する。index の照合は当該版の行がちょうど 1 件のときだけ行い、2 件以上なら失敗する。
@@ -133,6 +134,7 @@ guard ジョブと `scripts/release.sh` を元に、許可するブランチを 
 | `mode` | はい | - | `dry-run-only` または `publish`（`publish` は呼び出し側の default branch からだけ） |
 | `expected_sha` | いいえ | `''` | 承認したコミットの 40 桁の SHA（小文字）。`mode: publish` では必須 |
 | `auth` | はい | - | `oidc` または `token` |
+| `crates-io-owners` | 条件付き | `''` | 期待する crates.io の owner（空白・改行区切り、1〜10 件。user は GitHub login、team は `github:<org>:<team>`）。`mode: publish` かつ `auth: oidc` では必須。`auth: token` は任意（空なら照合を飛ばす） |
 | `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名 |
 | `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス） |
 | `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
@@ -180,6 +182,8 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
 - 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
 - `auth: oidc` のトークンは 30 分有効。`cargo publish` の直前に残りが足りなければ、スクリプトが ID トークンを要求して crates.io のトークンを取り直す（`id-token: write` の範囲内。追加の権限・secret は不要）。取り直せないとき（ID トークンを要求できない・要求や交換の失敗・取り直しの上限）だけ、公開を始めずに止まり、Re-run failed jobs で再開する。`auth: token` では取り直さない。設計は `docs/crates-release.md` §6.6。
+- owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は `auth: token`）。設計は `docs/crates-release.md` §7.7。
+- この入力を足す前の SHA から更新する呼び出し側（`auth: oidc`）は、SHA を上げる PR で `crates-io-owners` を足す必要がある（足さないと `mode: publish` が先頭で失敗する）。
 - 新規クレートの初回公開の 429 は、token 認証で起きやすい。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。
 

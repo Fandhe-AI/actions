@@ -110,6 +110,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `mode` | string | 必須 | - | `dry-run-only`（検証だけ）または `publish` |
 | `expected_sha` | string | - | `""` | 承認したコミットの 40 桁の SHA（小文字 16 進）。`mode: publish` では必須。`dry-run-only` でも指定すれば照合する |
 | `auth` | string | 必須 | - | `oidc` または `token`。既定を置かず、呼び出し側に明示させる |
+| `crates-io-owners` | string | - | `""` | 期待する crates.io の owner（空白・改行区切り、1〜10 件）。user は GitHub login、team は `github:<org>:<team>`。publish の前に、対象クレートの全 owner がこの集合に含まれることを照合する（§7.7）。`mode: publish` かつ `auth: oidc` では必須。実値は呼び出し側が決める |
 | `environment` | string | - | `crates-io-release` | publish ジョブの environment 名（呼び出し側リポジトリの environment として解決される。§7.4） |
 | `workspace-dir` | string | - | `.` | Cargo の workspace のルートのディレクトリ（checkout のルートからの相対パス）。cargo はこのディレクトリで実行する |
 | `cargo-config-sha256` | string | - | `""` | `.cargo/config.toml` の扱い。`""` は内容を照合しない、`absent` は存在してはならない、64 桁の 16 進はその sha256 と一致すること（§4.2） |
@@ -147,6 +148,7 @@ SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、�
 | `mode` | `dry-run-only` / `publish` の完全一致。`publish` は `github.event_name == workflow_dispatch` のときだけ許す（呼び出し側は workflow_dispatch のみ、の判断の機械的な強制。`dry-run-only` は #405 のテスト用ワークフローが `pull_request` から呼ぶため強制しない）。`publish` はさらに `github.ref` が `refs/heads/<github.event.repository.default_branch>` と完全一致することを要する（空・default branch が `^[A-Za-z0-9._/-]{1,255}$` に合わないときも失敗。`dry-run-only` では見ない。ref・branch 名の値はログに出さない。#480） |
 | `expected_sha` | 空か `^[0-9a-f]{40}$`。`mode: publish` で空なら失敗。空でなければ `github.sha`（呼び出し側の run が解決したコミット）と一致すること |
 | `auth` | `oidc` / `token` の完全一致。publish ジョブでは `auth: token` なのに secret が空なら失敗。`auth: oidc` で secret が渡されていれば notice を出す（失敗にはしない） |
+| `crates-io-owners` | 空白・改行区切りで 1〜10 件。各要素は user が `^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$`、team が `^github:[A-Za-z0-9-]{1,39}:[A-Za-z0-9_-]{1,100}$`。小文字にしたあとの重複は失敗。`mode: publish` かつ `auth: oidc` で空なら失敗。それ以外で空なら検査しない（`auth: token` は照合を飛ばし notice を出す）。不正な値そのものはログに出さない |
 | `environment` | `^[A-Za-z0-9._-]{1,255}$` |
 | `workspace-dir`・`build-setup-script`・`build-check-script` | `^[A-Za-z0-9._/-]+$`、先頭が `/` でも `-` でもない、`..` の区間を含まない。checkout の後に、各区間がシンボリックリンクでないこと、ディレクトリ／通常ファイルであることを確かめる。`workspace-dir` は `Cargo.toml` を持つこと。`guard-inputs.sh` は checkout 前なので形式だけを検査し、symlink・種別の検査は checkout 後に `config-guard.sh`（前段）と `run-caller-script.sh` で行う |
 | `cargo-config-sha256`・`rust-toolchain-sha256` | `""`・`absent`・`^[0-9a-f]{64}$` のいずれか |
@@ -262,7 +264,7 @@ index path は crates.io の規則（1〜2 文字は `<len>/<name>`、3 文字�
 | 4 | 設定の検査 | - | §4.1 の 4 |
 | 5 | Rust の準備 | 5 分 | §4.1 の 5 |
 | 6 | 対象の解決 | 2 分 | §4.1 の 6 |
-| 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのもの（当該版の行がちょうど 1 件）は、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。当該版の行が 2 件以上なら、cksum によらず失敗する。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる |
+| 7 | 公開状況とダイジェストの照合 | 10 分 | `publish.sh precheck`。`crates_json` を検証し、§4.4 と同じコマンドで作り直した .crate の sha256 を全件照合する。index で公開済みのもの（当該版の行がちょうど 1 件）は、index の `cksum` が package ジョブの値と一致すれば「済み」として飛ばす。一致しなければ失敗する（§6.4）。当該版の行が 2 件以上なら、cksum によらず失敗する。全件が済みなら失敗する。curl・jq・timeout の存在もここで確かめる。公開状況の確認より前に、全対象（index で公開済みのものも含む）の crates.io の owner を照合する（§7.7）。順は package-digest の照合 → owner の照合 → index の確認で、いずれも認証より前 |
 | 8 | 認証の時刻 | - | `auth: oidc` のとき、現在時刻を `${RUNNER_TEMP}/crates-release/auth-started` に書く |
 | 9 | 認証 | 2 分 | `auth: oidc` のときだけ `rust-lang/crates-io-auth-action`（SHA 固定）。トークンは `steps.auth.outputs.token`。post で失効する。30 分を超える公開では、公開のステップの中で `oidc-token.sh` が取り直す（§6.6） |
 | 10 | 公開 | なし | `publish.sh publish`。§6.2 の手順で公開し、index の cksum で事後照合する。`auth` ごとに 2 つのステップ（`Publish (oidc)`・`Publish (token)`）に分け、`if` で片方だけが動く。複数件は公開順に 1 件ずつ、公開済み（cksum 一致）は飛ばし、1 件ごとに package/ を消して作り直す。429 は `rate-limit-*` で有界に再試行する。`auth: oidc` で期限が近ければ `cargo publish` の直前にトークンを取り直す（§6.6） |
@@ -277,7 +279,7 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 
 | ファイル | サブコマンド | ジョブ | 役割 | 抽出元 |
 |---|---|---|---|---|
-| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
+| `lib.sh` | - | 全部 | 共通関数（`fail`（固定文で `::error::`）・`require_cmd`・`sha256_of`・`index_path`・`index_has_version`（index の参照。404 と当該版の行が 0 件を未公開とし、ちょうど 1 件のときだけその cksum を返す。2 件以上・他の失敗・解析不能は失敗）・`plan.json` の読み取り（`plan_load`）・`owners_parse`（`crates-io-owners` の検証）・`crates_io_owners_check`（owners API の照合。§7.7）。書くのは `resolve.sh`） | 各スクリプトの重複部分 |
 | `guard-inputs.sh` | - | 全部 | 入力の検証と承認 SHA の照合（§3.4。checkout より前に走る） | release.yml の inline の承認 SHA の検証・`release-verify.sh version-format` |
 | `id-token-guard.sh` | - | publish | `auth: oidc` で ID トークンを要求できないとき（呼び出し側のジョブに `id-token: write` が無い）、認証より前に固定文で失敗する（§7.5）。`auth: token` では何もしない | 新規 |
 | `config-guard.sh` | - | 全部 | `workspace-dir` から checkout のルートまでの Cargo と rustup の設定の検査（§4.2。先頭で `workspace-dir` の symlink・種別の検査も行う） | `release-config-guard.sh` |
@@ -426,6 +428,23 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 
 帰結として、crates.io から見ると呼び出し側の `release.yml` を書き換えられる者は誰でも公開できる。呼び出し側のリポジトリへの書き込み権限と environment の保護ルール（承認者・ブランチの制限）が防御で、本ワークフローの SHA 固定は本リポジトリ側の変更から守るためのもの。
 
+### 7.7 crates.io の owner の照合
+
+経路: Trusted Publishing は repository・`workflow_ref` のファイル名・environment しか見ず（§7.3）、owner を確かめない。こちらにまだ無いクレート名を第三者が先に取り、その自分のクレートへこちらの repository・`release.yml`・`crates-io-release` を Trusted Publisher として登録すると、こちらの `auth: oidc` の公開がそのクレートへ通ってしまう。`auth: token` なら owner でないクレートへの公開は crates.io が 403 で止める。
+
+防御（`publish.sh precheck`、`Authenticate` より前）:
+
+- 対象の全クレートについて `GET https://crates.io/api/v1/crates/<name>/owners` を認証なしで引く（`--proto '=https' --tlsv1.2`・リダイレクトを追わない・30 秒）。index で公開済みのクレートも照合する（`index_has_version` は「クレートが無い」と「当該版が無い」を区別せず、後者が通常のリリースなので、判定は index に頼らない）。
+- 応答の `users` が 1 件以上で、全員の `kind` と `login`（小文字）が `crates-io-owners` の集合に含まれるときだけ一致。期待の owner が 1 人いればよい、という判定にはしない（先取りしたクレートに共同 owner として足されるだけで通るため）。期待の一部が owner に居なくてもよい。
+- fail-closed: 取得の失敗・5xx・429 は 3 回まで（間に 2 秒）再試行して失敗。その他の 4xx・3xx・空の本文・形式不正・`users` が空は即失敗。クレート間は 1 秒空ける（最大 50 件で約 50 秒。ステップの上限 10 分に収まる）。
+- 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は `auth: token`。§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
+- `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
+- ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
+
+残留リスク: login の改名と再取得（期待値の login を別人が取る）・照合から公開までの間の owner の変更（precheck は認証の直前だが、公開ループの途中で再照合しない）・crates.io の API 自体を信頼していること（TLS が前提）。verify ジョブ（dry-run）での事前照合は将来の候補。
+
+保守: owner を追加・変更したら `crates-io-owners` も同じ PR で更新する。1 人でも外れると publish が止まる。
+
 ### 7.4 environment
 
 - `environment:` は呼ばれる側の publish ジョブに書く（呼び出し側のジョブは `environment` を書けない）。GitHub の文書: 「To use an environment secret in a reusable workflow, set `environment` on the job in the reusable workflow.」「The job that calls the reusable workflow can't use the `environment` keyword.」
@@ -477,6 +496,9 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 1 件の対象が公開済み | verify | 失敗 |
 | 全件が公開済み | verify / publish | 失敗 |
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
+| owner が `crates-io-owners` に含まれない | publish の照合 | 認証より前に失敗（件数だけ出す。§7.7） |
+| owners API の取得の失敗・形式不正・`users` が空 | publish の照合 | 認証より前に失敗（取得失敗は 3 回まで再試行） |
+| `auth: oidc` で対象が crates.io に無い（owners API が 404） | publish の照合 | 認証より前に失敗。初回公開は `auth: token` |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |
 | index に当該版の行が 2 件以上ある（cksum が同じでも） | verify / publish の照合・事後照合 | 待たずに失敗（「公開済み」とも「未公開」ともみなさない）。事後照合では「未確認。所有者が crates.io と index を確かめる」として残りを公開しない |
 | OIDC のトークンを取り直せない（変数が無い・要求や交換の失敗・形式の不正・取り直しの上限。§6.6） | publish | 公開を始めずに失敗（`the OIDC token could not be renewed` など）。応答の本文は出さない。済み・未着手を Step Summary に出し、再開を案内する |
@@ -510,6 +532,7 @@ Phase 2（#407）で各リポジトリが移る形。どのリポジトリも `r
 | `github.event.repository.default_branch` が、workflow_dispatch から呼ばれた reusable workflow の中で空でない | workflow_dispatch のイベントの payload には `repository` が入り、reusable workflow の `github.*` は呼び出し側のもの（§7.3 と同じ前提）。実機は未確認 | 最初の `mode: publish`。空なら認証より前に固定文（`could not determine the default branch`）で止まる（fail-closed）。`mode: dry-run-only` は見ないので影響しない |
 | `contents: read` だけの `GITHUB_TOKEN` で `GET /repos/{owner}/{repo}/environments/{name}` が読める | 文書の権限表では `actions: read` の欄。実機は未確認 | 公開しない使い捨てのジョブ（permissions は `contents: read` だけ、publish なし）で HTTP ステータスだけを出す |
 | `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
+| owners API（`/api/v1/crates/<name>/owners`）の応答が `users[].kind`（`user` / `team`）と `login` を持つ | 2026-12-07 に公開クレートへの 1 回の GET で形を見た記憶に基づく。この実装ではネットワーク確認をしていない（組織のクレート名は外へ出さない） | 公開の有名クレートで GET し、`kind`・`login` を確かめる |
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
 | 既存クレートの新しい版の公開のレート制限の値 | 新規クレートの値は fandhe-browser のコメントの引用だけ。新しい版の値は未調査 | crates.io の `rate_limiter.rs` の `PublishUpdate` 相当の既定値を読む（#404 の実装時に原典を確認できず、未確認のまま。Phase 2 の初回の複数件の公開で実測する） |
@@ -605,6 +628,9 @@ git -C "${repo}" rev-parse HEAD
 
 - 登録できるのは crates.io に既にあるクレートだけ。新規クレートの初回公開は API トークン（`auth: token`）で行い、その後に登録する（§6.5、`crates-release/README.md`）。
 - 登録する人は、そのクレートの owner（GitHub のチームではなくユーザーとしての owner）で、crates.io のアカウントのメールアドレスが確認済みであること。crates.io には GitHub でログインする（Repository owner の ID を GitHub から引くため）。
+
+- この前提（Trusted Publishing の登録は既存クレートにだけ）は、本変更の実装時に一次資料で再確認していない（未確認）。崩れていても §7.7 の防御は fail-closed のまま（oidc の 404 は失敗）。
+- 照合の対象は §7.7 の `crates-io-owners`。登録の前後で owner を変えたら、呼び出し側の入力も更新する。
 
 手順（クレートごとに繰り返す）:
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 公開（docs/crates-release.md §4.7・§6.2・§6.5）。作業ディレクトリは workspace-dir。
-#   precheck  認証の前。ダイジェストの再照合と公開状況の確認。トークンは持たない。
+#   precheck  認証の前。ダイジェストの再照合、crates.io の owner の照合（§7.7）、公開状況の確認。トークンは持たない。
 #   publish   公開順に 1 件ずつ、再確認 → 単独で作り直して照合 → 予算の確認 → cargo publish
 #             → index の cksum で事後照合（次の件へ進む前の index 反映待ちを兼ねる）。429 は有界に再試行する。
 # トークンは publish の開始直後にシェル変数へ移し、cargo publish の起動時だけ環境に渡す。
@@ -40,10 +40,39 @@ expected_sha() {
   printf '%s' "${CR_CRATES_JSON-}" | jq -r --arg n "$1" '.[] | select(.name == $n) | .sha256'
 }
 
+# owner の照合（§7.7）。index で公開済みのものも含め全件を、認証より前に照合する
+owners_precheck() {
+  local n first=1 rc
+  [ "${CR_AUTH-}" = "oidc" ] || [ "${CR_AUTH-}" = "token" ] || fail "auth must be oidc or token"
+  local owners="${CR_CRATES_IO_OWNERS-}"
+  if [ -z "${owners//[[:space:]]/}" ]; then
+    [ "${CR_AUTH}" = "token" ] || fail "crates-io-owners is required when auth is oidc"
+    echo "::notice::crates-release: crates-io-owners is empty; the owner check is skipped (crates.io checks ownership for token auth)"
+    return 0
+  fi
+  owners_parse "${CR_CRATES_IO_OWNERS}"
+  for n in "${PLAN_NAMES[@]}"; do
+    [ "${first}" -eq 1 ] || sleep 1
+    first=0
+    rc=0
+    crates_io_owners_check "${n}" || rc=$?
+    if [ "${rc}" -eq 1 ]; then
+      if [ "${CR_AUTH}" = "oidc" ]; then
+        echo "::error::crates-release: a target crate does not exist on crates.io; publish the first version with auth: token"
+        echo "crate: ${n}"
+        exit 1
+      fi
+      echo "::notice::crates-release: a target crate does not exist on crates.io yet; the owner check is skipped for it (token auth)"
+      echo "crate: ${n}"
+    fi
+  done
+}
+
 cmd_precheck() {
   local n sha tmp skipped=0 count=0
   plan_load
   bash "$(dirname "${BASH_SOURCE[0]}")/package-digest.sh" check
+  owners_precheck
   tmp="$(mktemp "${to_publish}.XXXXXX")" || fail "failed to create a temporary file"
   for n in "${PLAN_NAMES[@]}"; do
     sha="$(expected_sha "${n}")"
