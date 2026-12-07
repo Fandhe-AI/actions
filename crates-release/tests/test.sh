@@ -337,9 +337,9 @@ meta() {
     d="$(printf '%s' "${a}" | cut -d'|' -f5)"
     mkdir -p "${CWD}/${d:-${a%%|*}}"
   done
-  printf '%s\n' "$@" | jq -R -s --arg cwd "${CWD}" '
+  printf '%s\n' "$@" | jq -R -s --arg cwd "${CWD}" --arg root "${STUB_META_ROOT-}" '
     split("\n") | map(select(length > 0) | split("|")) as $r
-    | {workspace_members: [$r[] | "id:" + .[0]],
+    | {workspace_root: (if $root == "" then $cwd else $root end), workspace_members: [$r[] | "id:" + .[0]],
        packages: [$r[] | {id: ("id:" + .[0]), name: .[0], version: .[1], publish: (.[2] | fromjson),
          manifest_path: ($cwd + "/" + (if (.[4] // "") == "" then .[0] elif .[4] == "." then "" else .[4] end)
            | rtrimstr("/") + "/Cargo.toml"),

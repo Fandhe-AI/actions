@@ -92,7 +92,7 @@ m_cfg_root_pkg() { meta "root|${V}|null||."; mkdir -p "${CWD}/.cargo" "${CWD}/ta
 m_cfg_root_pkg_bad() { m_cfg_root_pkg; mkdir -p "${CWD}/docs/.cargo"; }
 m_cfg_outside() { meta "core|${V}|null||../outside"; }
 m_cfg_member_symlink() { m_basic; mkdir -p "${c}/real-apps" && rm -rf "${CWD}/apps" && ln -s ../real-apps "${CWD}/apps"; }
-m_cfg_bad_manifest() { printf '{"workspace_members":["id:core"],"packages":[{"id":"id:core","name":"core","version":"%s","publish":null,"dependencies":[]}]}\n' "${V}" > "${STUB_META}"; }
+m_cfg_bad_manifest() { printf '{"workspace_root":"%s","workspace_members":["id:core"],"packages":[{"id":"id:core","name":"core","version":"%s","publish":null,"dependencies":[]}]}\n' "${CWD}" "${V}" > "${STUB_META}"; }
 m_cfg_version_mismatch() { m_basic; mkdir -p "${CWD}/core/.cargo"; }
 
 rs_case "無関係なディレクトリの .cargo・rust-toolchain.toml は通る" ok m_cfg_unrelated CR_WORKSPACE=true
@@ -115,6 +115,19 @@ rs_case "workspace-dir の外のメンバー" "a workspace member is outside wor
 rs_case "外を指す symlink のメンバー" "a workspace member is outside workspace-dir" m_cfg_member_symlink CR_WORKSPACE=true
 rs_case "manifest_path が無い" "cargo metadata has an unexpected manifest_path" m_cfg_bad_manifest CR_WORKSPACE=true
 rs_case "設定の検査は版の照合より先" "${MEMBER_CFG}" m_cfg_version_mismatch CR_WORKSPACE=true CR_VERSION=1.0.1
+m_root_parent() { STUB_META_ROOT="${CWD%/*}" m_basic; }
+m_root_missing() { STUB_META_ROOT="${CWD}/nonexistent-dir" m_basic; }
+m_root_relative() { STUB_META_ROOT="relative/dir" m_basic; }
+m_root_newline() { STUB_META_ROOT="${CWD}"$'\n::error::x' m_basic; }
+m_root_symlink() { ln -s "${CWD}" "${c}/root-link" && STUB_META_ROOT="${c}/root-link" m_basic; }
+m_root_absent() { m_basic; jq 'del(.workspace_root)' "${STUB_META}" > "${STUB_META}.t" && mv "${STUB_META}.t" "${STUB_META}"; }
+ROOT_MSG="workspace-dir must be the root of the Cargo workspace"
+rs_case "workspace_root が workspace-dir の親" "${ROOT_MSG}" m_root_parent CR_WORKSPACE=true
+rs_case "workspace_root が存在しない" "${ROOT_MSG}" m_root_missing CR_WORKSPACE=true
+rs_case "workspace_root が相対パス" "${ROOT_MSG}" m_root_relative CR_WORKSPACE=true
+rs_case "workspace_root に改行" "${ROOT_MSG}" m_root_newline CR_WORKSPACE=true
+rs_case "workspace_root が無い" "${ROOT_MSG}" m_root_absent CR_WORKSPACE=true
+rs_case "workspace_root が workspace-dir への symlink 経由なら物理パスで一致" ok m_root_symlink CR_WORKSPACE=true
 (
   new_case
   export CR_WORKSPACE=true CR_CRATES="" CR_VERSION="${V}"

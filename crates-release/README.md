@@ -11,6 +11,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 ## 前提条件
 
 - 呼び出し側は `workflow_dispatch` だけで起動する。
+- `workspace-dir`（Cargo の workspace のルート）に `Cargo.lock` をコミットしておく。無いと各ジョブの設定の検査で固定文で失敗し、公開へ進まない（`Cargo.lock` をコミットしないリポジトリは非対応。`cargo generate-lockfile` で作ってコミットしてから移る。設計文書 §6.7）。
 - 呼び出し側は 40 桁のコミット SHA で固定して参照する（`@latest` は使わない。理由は設計文書 §7.2）。
 - `concurrency` は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 - `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
@@ -169,7 +170,7 @@ Trusted Publishing の登録（リポジトリ・`release.yml`・environment）�
 | `auth` | はい | - | `oidc` または `token` |
 | `crates-io-owners` | 条件付き | `''` | 期待する crates.io の owner（空白・改行区切り、1〜10 件。user は GitHub login、team は `github:<org>:<team>`）。`mode: publish` かつ `auth: oidc` では必須。`auth: token` は任意（空なら照合を飛ばす） |
 | `environment` | いいえ | `crates-io-release` | publish ジョブの environment 名 |
-| `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス） |
+| `workspace-dir` | いいえ | `.` | Cargo の workspace のルート（checkout のルートからの相対パス）。`Cargo.lock` を置く |
 | `cargo-config-sha256` | いいえ | `''` | `.cargo/config.toml` の扱い（空は照合なし・`absent` は存在不可・64 桁の 16 進は sha256 の一致） |
 | `rust-toolchain-sha256` | いいえ | `''` | `rust-toolchain.toml` の扱い（値の意味は `cargo-config-sha256` と同じ） |
 | `build-setup-script` | いいえ | `''` | 検証ビルドの前提を整える呼び出し側のスクリプト |
@@ -209,6 +210,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 
 - package ジョブは `ubuntu-latest` 固定（`runner-label` 入力はない。`docs/runner-policy.md` の例外を参照）。private リポジトリの self-hosted は対象外。
 - `auth: token` の Secret は呼び出し側のリポジトリの Settings > Secrets and variables > Actions に `CARGO_REGISTRY_TOKEN` として登録し、`secrets:` で渡す。
+- `workspace-dir` が祖先の workspace のメンバーなど、Cargo の workspace のルートでないと対象の解決で失敗する（Cargo は `Cargo.lock` を workspace のルートから読むため。設計文書 §6.7）。
 - 入力はすべて `env:` 経由でスクリプトへ渡し、検証してから使う。
 - `rust-toolchain`・`rust-toolchain.toml`・`.cargo` は、`workspace-dir` とその祖先（checkout のルートまで）にだけ置ける（pin は `cargo-config-sha256`・`rust-toolchain-sha256`）。workspace のメンバーのディレクトリとその配下、メンバーと `workspace-dir` の間にあれば失敗する。メンバーでも祖先でもないディレクトリ（スキルのサンプル、`exclude` した別 workspace など）は検査しない（cargo と rustup は実行ディレクトリとその祖先からしか設定を探さないため。`docs/crates-release.md` §4.2）。
 - スクリプトは `job.workflow_repository` / `job.workflow_sha` から取得する。
