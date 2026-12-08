@@ -181,9 +181,9 @@ sudo 検証・ツール実行のいずれも無いため、汎用プール・Git
 
 `ai-review-multi.yml` の local-llm ジョブ（`provider: openai-compatible`・`fixed-home-dir: true`・`runner: llm`）は、
 接続先とキーを GitHub 側ではなく、ランナーのコンテナ内の `/opt/llm/llm.json` から読む（仕様は
-[`../README.md`](../README.md)「openai-compatible の設定ファイル方式」）。Actions variable
-（`LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` / `AI_REVIEW_API_BASE_URLS`）と secret `API_KEY` は使わず、
-与えられていると `preflight` が失敗する。利用側 repo の設定は要らず、ランナーの管理者が設定ファイルを置く。
+[`../README.md`](../README.md)「openai-compatible の設定ファイル方式」）。`api-base-url` input・
+Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` は使わず、与えられていると `preflight` が失敗する
+（雛形の variable `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` は multi が参照しない）。利用側 repo の設定は要らず、ランナーの管理者が設定ファイルを置く。
 
 ### なぜゲートウェイ経由か
 
