@@ -2,14 +2,17 @@
 # 呼び出し側リポジトリの .github/workflows/ai-review.yml へコピーして使う。
 # 導入手順は Fandhe-AI/actions の ai-review/README.md「複数モデルでの同時レビュー」を参照。
 #
-# 呼ぶ provider（現在は codex と antigravity）と集約の判定（ai-review-gate）は ai-review-multi.yml が持つ。
+# 呼ぶ provider（現在は codex・antigravity・local-llm）と集約の判定（ai-review-gate）は ai-review-multi.yml が持つ。
 # provider の追加・削除は Fandhe-AI/actions 側の変更だけで済み、この wrapper は変えなくてよい。
 # 資格情報は各 provider のランナー内の決まったパスから読む（Actions variable / secret の設定は要らない）。
 #
 # 必須チェック（ruleset / branch protection）には `ai-review / ai-review-gate` の 1 本を登録する
 # （ジョブ ID `ai-review` が check 名の先頭になる。provider ごとの check は
-# `ai-review / codex / review` のように出る）。gate は fail-closed で、全 provider が
+# `ai-review / codex / review` のように出る）。gate は fail-closed で、codex・antigravity が
 # レビューを実行して通ったときだけ成功する（fork の PR と skip-branch-prefixes の一致は除く）。
+# local-llm は、最後までレビューして P0/P1 の指摘を出したときだけ gate を失敗させ、それ以外
+# （時間切れ・接続不可・未完了など）は未実施として通す。local-llm の check（`ai-review / local-llm / …`）は
+# 必須チェックに登録しない（判定は gate が代表する）。
 #
 # 既定では、イベント発生者が write 未満（許可 bot の dependabot[bot] を除く）だと各 provider の
 # preflight と ai-review-gate が失敗する。調整が要る場合は with: に追加する:

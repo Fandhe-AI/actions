@@ -3,9 +3,10 @@
 # 導入手順は Fandhe-AI/actions の ai-review/README.md「複数モデルでの同時レビュー」を参照。
 #
 # 通常は ai-review-multi.yml を 1 つ呼ぶテンプレート（ai-review.multi.yml）を使う。本テンプレートは、
-# multi が呼ばない provider（claude・grok・local LLM）を使う場合や、Actions variable / secret で
+# multi が呼ばない provider（claude・grok）や、multi と別の接続方式の local LLM（variable 方式）を使う場合や、Actions variable / secret で
 # provider ごとに有効化したい場合のためのもの（2026-12-05 までの ai-review.multi.yml の内容）。
-# provider を足すたびに wrapper の変更が要る。
+# provider を足すたびに wrapper の変更が要る。なお、下の local-llm ジョブは Actions variable で接続先を渡す
+# 直接の呼び出しの方式で、ai-review-multi.yml の local-llm（ランナー内の設定ファイル方式。ゲートウェイ経由）とは別。
 #
 # 同じ PR を複数の AI（codex / claude / gemini / antigravity / grok / local LLM）が並列にレビューし、
 # それぞれが別の PR レビューとして投稿する（見出し・インライン指摘に reviewer 名が付く）。

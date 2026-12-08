@@ -2,7 +2,8 @@
 
 `ai-review` の agentic provider（`codex` / `claude` / `gemini` / `antigravity`）と、`openai-compatible`
 provider を local LLM に向ける構成で使う self-hosted runner の構築手順。全体像・provider 別
-の要点・local LLM への接続を扱う。**IP アドレス・実ホスト名・トークン・メールアドレスは
+の要点・local LLM への接続（multi 用はランナー内の設定ファイル方式、直接の呼び出しは variable 方式）を
+扱う。**IP アドレス・実ホスト名・トークン・メールアドレスは
 記載しない**（ホスト名は `<llm-node>` 等のプレースホルダで表す）。
 
 ## 全体像
@@ -172,10 +173,72 @@ Antigravity CLI（`agy`）を個人のサブスク（Google AI Pro / Ultra）の
 ### API provider（grok / openai-compatible）
 
 sudo 検証・ツール実行のいずれも無いため、汎用プール・GitHub ホステッドでも成立する。
-ただし local LLM（`openai-compatible` を LAN 内サーバーへ向ける場合）は LLM サーバーへ
-到達できる LAN 内 runner が必要。
+ただし local LLM（`openai-compatible` を LAN 内のサーバーへ向ける場合）は、そのサーバーへ
+到達できる LAN 内 runner が必要。local LLM の接続方式は 2 つある（multi の local-llm は設定ファイル方式、
+直接の呼び出しは variable 方式）。次の 2 節で説明する。
 
-## local LLM（DGX Spark 上の vLLM）の接続
+## local LLM（設定ファイル方式。multi 用）
+
+`ai-review-multi.yml` の local-llm ジョブ（`provider: openai-compatible`・`fixed-home-dir: true`・`runner: llm`）は、
+接続先とキーを GitHub 側ではなく、ランナーのコンテナ内の `/opt/llm/llm.json` から読む（仕様は
+[`../README.md`](../README.md)「openai-compatible の設定ファイル方式」）。Actions variable
+（`LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` / `AI_REVIEW_API_BASE_URLS`）と secret `API_KEY` は使わず、
+与えられていると `preflight` が失敗する。利用側 repo の設定は要らず、ランナーの管理者が設定ファイルを置く。
+
+### なぜゲートウェイ経由か
+
+`base_url` には推論サーバー（vLLM 等）ではなく、**ゲートウェイ**（OpenAI 互換の入口）を指定する。
+
+- 推論サーバーは認証を持たない。直接開けると、到達できる誰でも使え、誰がいつ使ったかも、使う量の
+  上限も分からない。推論サーバーはゲートウェイからだけ届く構成にし、ランナーへ直接開けない
+- ゲートウェイは**仮想キー**で利用者・用途を分ける。AI レビュー用の仮想キーを発行し、ランナーの
+  `llm.json` に置く。要求のログと利用者ごとの上限はゲートウェイで持ち、キーの失効・差し替えも
+  ゲートウェイ側で行う
+- ランナーの設定ファイルに置くのは仮想キーだけ（推論サーバーの接続情報や、ゲートウェイが持つ外部サービスの
+  キーは置かない）。漏れても使えるのはゲートウェイ経由の推論に限られ、ゲートウェイ側で失効できる
+
+### ランナーの用意
+
+- **ホスト側**: 設定ファイルを置くディレクトリ（例 `/opt/llm-home`、`700`、所有者はジョブユーザーの uid）に
+  `llm.json` を置く（例 `400` / `600`、所有者はジョブユーザーの uid。group / other の権限があると失敗する）。
+  キーはパスワードと同じ扱いにする。書き込みは、ジョブから切り離した使い捨てのコンテナなど、ランナーの
+  管理者の手順で行い、キーをコマンドライン引数・環境変数・画面・ログに出さない
+
+  ```json
+  {"base_url": "http://<gateway>:<port>/v1", "api_key": "<キー>"}
+  ```
+
+  `base_url` は `http(s)://host[:port][/path]`（userinfo・クエリ・フラグメント不可）、`api_key` は英数字と
+  `. _ ~ + / = -` の 8〜512 文字
+- **mount**: コンテナの `/opt/llm` へ**読み取り専用（`:ro`）**で mount する（workflow が `findmnt` で `ro` を
+  確かめ、書けるときは失敗する）。mount するのはディレクトリで、ファイル単体ではない
+- **ラベル**: `llm`（1 ランナー 1 provider。codex・antigravity の資格情報と同じコンテナに置かない）
+- **有効化**: 設定ファイルの有無を skip の条件にしない（無ければ `review` が失敗する）ので、ランナーを登録することが
+  有効化になる。設定ファイルを置いたランナーだけを `llm` ラベルで登録する
+- **コマンド**: コンテナに `jq` と `findmnt` が要る（無ければ `review` が失敗する）
+- **外向きの通信**: `base_url` のゲートウェイへ到達できること。ゲートウェイ側でキーごとに利用者を分け、
+  送信元を制限する
+- 要求は再実行せず 1 回だけ、上限は既定で 1,680 秒（`min(timeout-minutes × 60 − 120, 1680)`。2026-12-08 に 840 秒から延長）。
+  ゲートウェイ側の上限はそれより長くしておく（非ストリーミングの要求で、ヘッダーを受け取るまで待つ）
+- **gate との関係**: local-llm の結果は multi の `ai-review-gate` の判定に入る。止めるのは、local-llm が最後まで
+  レビューして P0/P1 の指摘を出したときだけで、時間切れ・接続不可・未完了・失敗・取り消しなどは「未実施」として
+  通る（gate は同じ run の結果を最大 30 分待って読む。[`../README.md`](../README.md)「local-llm の判定」）。
+  `llm` のランナーが無い・埋まっていると `review` は割り当て待ちになるが、gate はそれに付き合わず上限で通る
+
+確認（ランナーのコンテナ内。キーは表示しない）:
+
+```bash
+test -r /opt/llm/llm.json && echo ok
+test -w /opt/llm || echo read-only            # 読み取り専用で mount されていること
+findmnt -n -o OPTIONS --target /opt/llm        # ro を含むこと
+jq -e '(.base_url | type) == "string" and (.api_key | type) == "string"' /opt/llm/llm.json >/dev/null && echo format-ok
+```
+
+## local LLM（直接の呼び出し。variable 方式）
+
+`fixed-home-dir` を付けずに `ai-review.yml` を直接呼ぶ構成（テンプレート `ai-review.single.yml` /
+`ai-review.per-provider.yml` の `local-llm`）で使う、従来の方式。接続先とモデルを Actions variable で渡す。
+**`ai-review-multi.yml` はこの方式を使わない**（multi の local-llm は上の設定ファイル方式）。
 
 vLLM は OpenAI 互換 `http://<llm-node>:8000/v1` を提供する（`--enable-auto-tool-choice` 等の
 既存設定はそのままでよい。ai-review はツールを一切使わず `response_format: json_schema` を
@@ -205,41 +268,8 @@ Actions variable `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` を設定する（テ�
 `normalize-output.mjs` が除去してから JSON を抽出する。
 
 **注意**: vLLM 直下が無認証の場合、到達できる LAN 内の誰でも使える状態になる。必要に応じて
-vLLM 側またはネットワーク側で制限すること。
-
-## local LLM（設定ファイル方式。multi 用）
-
-`ai-review-multi.yml` の local-llm ジョブ（`provider: openai-compatible`・`fixed-home-dir: true`・`runner: llm`）は、
-接続先とキーを GitHub 側ではなく、ランナーのコンテナ内の `/opt/llm/llm.json` から読む（仕様は
-[`../README.md`](../README.md)「openai-compatible の設定ファイル方式」）。
-
-- **ホスト側**: 設定ファイルを置くディレクトリ（例 `/opt/llm-home`、`700`、所有者はジョブユーザーの uid）に
-  `llm.json` を置く（`400`、所有者はジョブユーザーの uid。group / other の権限があると失敗する）。
-  キーはパスワードと同じ扱いにする
-
-  ```json
-  {"base_url": "http://<gateway>:<port>/v1", "api_key": "<キー>"}
-  ```
-
-  `base_url` は `http(s)://host[:port][/path]`（userinfo・クエリ・フラグメント不可）、`api_key` は英数字と
-  `. _ ~ + / = -` の 8〜512 文字
-- **mount**: コンテナの `/opt/llm` へ**読み取り専用（`:ro`）**で mount する（workflow が `findmnt` で `ro` を
-  確かめ、書けるときは失敗する）
-- **ラベル**: `llm`（1 ランナー 1 provider。codex・antigravity の資格情報と同じコンテナに置かない）
-- **コマンド**: コンテナに `jq` と `findmnt` が要る（無ければ `review` が失敗する）
-- **外向きの通信**: `base_url` のゲートウェイへ到達できること。ゲートウェイ側でキーごとに利用者を分け、
-  送信元を制限する
-- 要求は再実行せず 1 回だけ、上限は既定で 1,680 秒（`min(timeout-minutes × 60 − 120, 1680)`。2026-12-08 に 840 秒から延長）。
-  ゲートウェイ側の上限はそれより長くしておく（非ストリーミングの要求で、ヘッダーを受け取るまで待つ）
-
-確認（ランナーのコンテナ内。キーは表示しない）:
-
-```bash
-test -r /opt/llm/llm.json && echo ok
-test -w /opt/llm || echo read-only            # 読み取り専用で mount されていること
-findmnt -n -o OPTIONS --target /opt/llm        # ro を含むこと
-jq -e '(.base_url | type) == "string" and (.api_key | type) == "string"' /opt/llm/llm.json >/dev/null && echo format-ok
-```
+vLLM 側またはネットワーク側で制限すること（上のゲートウェイ経由にすると、仮想キーで利用者を分け、
+ログと上限をゲートウェイで持てる）。
 
 ## 動作確認コマンド
 
