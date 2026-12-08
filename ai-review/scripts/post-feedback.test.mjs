@@ -50,28 +50,34 @@ const THREADS = [
 ];
 const LAST_ID = Object.fromEntries(THREADS.map((t) => [t.id, t.lastComment.nodes[0].id]));
 
-async function post({ inlineComments, resolvedThreads = [] }) {
+async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-post-'));
   const calls = { createReview: [], createComment: [], listFiles: 0, failed: [], queries: 0, mutations: [], pullsGet: 0 };
   const savedEnv = { ...process.env };
   try {
     const file = join(dir, 'ai-review.json');
-    writeFileSync(file, JSON.stringify({ ...result, resolved_threads: resolvedThreads }));
+    if (artifact !== '') writeFileSync(file, JSON.stringify({ ...result, review_completed: completed, resolved_threads: resolvedThreads }));
     Object.assign(process.env, {
       AI_REVIEW_RESULT_FILE: file,
-      AI_REVIEW_RESULT_ARTIFACT: 'ai-review-result-local-llm-1',
+      AI_REVIEW_RESULT_ARTIFACT: artifact,
       // review ジョブが収集した版（人のスレッドだけ。モデルが「対応済み」と判定したときの照合に使う）
       AI_REVIEW_THREAD_VERSIONS: JSON.stringify({ T_human: 'C_human' }),
       AI_REVIEW_REVIEWER_ID: 'local-llm',
       AI_REVIEW_REVIEWER_NAME: 'Local LLM',
       AI_REVIEW_MODEL: 'deepseek-v4.1-flash',
       AI_REVIEW_INLINE_COMMENTS: inlineComments,
+      AI_REVIEW_BLOCKING_COUNT: blocking,
+      AI_REVIEW_RUN_ID: '123456',
+      AI_REVIEW_RUN_ATTEMPT: '2',
     });
     const github = {
       rest: {
         pulls: {
           listFiles: Symbol('listFiles'),
-          createReview: async (args) => { calls.createReview.push(args); },
+          createReview: async (args) => {
+            if (createReviewFails) throw new Error('422');
+            calls.createReview.push(args);
+          },
           get: async () => { calls.pullsGet += 1; return { data: { head: { sha: 'h' } } }; },
         },
         issues: { createComment: async (args) => { calls.createComment.push(args); } },
@@ -135,7 +141,8 @@ test('inline-comments: false: インラインコメントを作らず、全指�
   // path のバッククォートを除き、line が無ければ path だけ。モデル出力のマーカーは無害化する
   assert.match(body, /- ⬜ \*\*P3\*\* `README\.md` &lt;!-- ai-review-finding reviewer=codex --&gt;\n {2}d/);
   assert.match(body, /<!-- ai-review-summary reviewer=local-llm -->$/);
-  assert.equal(body.match(/<!-- ai-review-/g).length, 1);
+  // 状態マーカーと総括のマーカーの 2 つだけ（モデル出力のマーカーは無害化されて数えない）
+  assert.equal(body.match(/<!-- ai-review-/g).length, 2);
 });
 
 test('inline-comments 既定（true）: 自分の旧指摘と、モデルが対応済みと判定した人のスレッドを resolve する（今までどおり）', async () => {
@@ -157,4 +164,48 @@ test('inline-comments: false: モデルが対応済みと判定しても、ど�
     assert.equal(calls.queries, 0, 'スレッドを列挙している');
     assert.equal(calls.pullsGet, 0);
   }
+});
+
+// ---- 状態マーカー（ai-review-multi.yml の ai-review-gate が local-llm の結果を読む） ----
+
+const STATUS_RE = /<!-- ai-review-status reviewer=local-llm run=123456 attempt=2 completed=(true|false) blocking=([0-9]+|none) -->\n<!-- ai-review-summary reviewer=local-llm -->$/;
+
+test('状態マーカー: 完了したレビューは completed=true とブロック対象の指摘数を総括の末尾（総括マーカーの前）に付ける', async () => {
+  for (const [blocking, expected] of [['1', '1'], ['0', '0'], ['', 'none'], ['x1', 'none']]) {
+    const calls = await post({ inlineComments: 'false', blocking });
+    assert.deepEqual(calls.failed, []);
+    const m = STATUS_RE.exec(calls.createReview[0].body);
+    assert.ok(m, calls.createReview[0].body.slice(-300));
+    assert.deepEqual([m[1], m[2]], ['true', expected]);
+  }
+});
+
+test('状態マーカー: 未完了のレビューは、数が渡っても completed=false・blocking=none', async () => {
+  const calls = await post({ inlineComments: 'false', completed: false, blocking: '3' });
+  const m = STATUS_RE.exec(calls.createReview[0].body);
+  assert.ok(m);
+  assert.deepEqual([m[1], m[2]], ['false', 'none']);
+});
+
+test('状態マーカー: createReview の失敗で issue コメントへ退避しても、1 件目のコメントに付ける', async () => {
+  const calls = await post({ inlineComments: 'false', blocking: '1', createReviewFails: true });
+  assert.ok(calls.createComment.length >= 1);
+  const m = STATUS_RE.exec(calls.createComment[0].body);
+  assert.ok(m, calls.createComment[0].body.slice(-300));
+  assert.deepEqual([m[1], m[2]], ['true', '1']);
+  for (const c of calls.createComment.slice(1)) assert.doesNotMatch(c.body, /ai-review-status/);
+});
+
+test('結果の artifact が無い（review が結果を作る前に失敗した local-llm）: 固定文の未完了の総括を completed=false で投稿する', async () => {
+  const calls = await post({ inlineComments: 'false', artifact: '', blocking: '2' });
+  assert.deepEqual(calls.failed, []);
+  assert.equal(calls.createReview.length, 1);
+  const { body, comments } = calls.createReview[0];
+  assert.deepEqual(comments, []);
+  assert.match(body, /レビューを実行できませんでした/);
+  assert.match(body, /レビューが完了していません/);
+  const m = STATUS_RE.exec(body);
+  assert.ok(m);
+  assert.deepEqual([m[1], m[2]], ['false', 'none']);
+  assert.deepEqual(calls.mutations, []);
 });

@@ -17,15 +17,22 @@ name: AI PR review multi (reusable)
 #   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
 #   資格情報を読む。GitHub 側の Actions variable・secret で
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
-# - local-llm（openai-compatible。#368）は gate の外（観察中。2026-12-07 に一時停止し、2026-12-08 に再開〔入力 local-llm の既定 true。
+# - local-llm（openai-compatible。#368。2026-12-07 に一時停止し、2026-12-08 に再開〔入力 local-llm の既定 true。
 #   false を渡すと ai-review.yml の enabled: false で全ジョブを skipped にし、check は ai-review / local-llm / <子ジョブ名> で出す〕）。ai-review.yml の `fixed-home-dir: true` の
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
 #   variable・secret は使わない）。ランナーはラベル `llm`。指摘はまとめのコメントだけに載せ
 #   （inline-comments: false。スレッドを作らず触らない〔どのスレッドも resolve・unresolve しない〕）、
 #   ほかの provider と同じく P0/P1 の指摘で review ジョブを失敗させる（指摘で失敗させない入力は
 #   fail-closed の弱体化になるため設けない）。
-#   ai-review-gate の needs・PROVIDERS には入れず、gate は local-llm を待たない（失敗しても gate の
-#   判定は変わらない。local-llm の check は必須に登録しないので、赤でもマージは止まらない）。必須に入れるときは gate の 3 か所に足し、inline-comments を外す
+#   2026-12-08 から ai-review-gate の判定に入る（Phase 3「local-llm の必須化」）。ただしマージを止めるのは
+#   「local-llm が最後までレビューしてブロック対象の指摘を出した」ときだけで、それ以外（時間切れ・接続不可・
+#   未完了・失敗・取り消し・skipped・入力 local-llm: false・待ちの上限）は「未実施」として gate を通す。
+#   gate の needs・PROVIDERS には入れない（GitHub の割り当て待ちは timeout に数えられず、llm のランナーが
+#   止まると最大 24 時間 gate が止まるため）。gate の 2 つ目の step が、codex・antigravity の後に最大 30 分、
+#   同じ run の local-llm の結果（post_feedback が総括に付ける状態マーカー）を PR レビューから読む。
+#   inline-comments: false は外さない（スレッドを作ると、未実施の run で旧スレッドが残り、スレッドの全解決の
+#   条件でマージが止まるため）。local-llm の check（ai-review / local-llm / …）は赤になりうるので、利用側の
+#   必須チェックには登録しない（判定は gate が代表する）
 # - provider を足す・外すのは本ファイルの変更で行う。足すときは、その provider のランナー（ラベルは
 #   provider 名。local-llm は llm）を先に用意してからマージする（マージで latest が動いた時点で、
 #   本 workflow を使う全 repo のジョブがそのランナーへ並ぶ。ランナーが 1 台も無いとジョブは割り当て
@@ -40,9 +47,11 @@ name: AI PR review multi (reusable)
 # - 詳細と、ランナーグループのワークフロー制限との照合は ai-review/README.md「ai-review-multi.yml」
 #
 # 集約の判定（ai-review-gate。利用側の必須チェックはこの 1 本にできる）:
-# - needs に並べた provider（codex・antigravity）はすべて必須（local-llm は対象外）。各 provider の
+# - needs に並べた provider（codex・antigravity）はすべて必須。各 provider の
 #   ジョブ結果が success で、かつレビューを実行した（outputs.reviewed == true）ときだけ、その provider を
 #   合格とする
+# - local-llm は needs の外で、上が通ったときだけ最大 30 分待って読む。止めるのは最後までレビューして
+#   ブロック対象の指摘を出したときだけ（それ以外は「未実施」として通し、Summary に理由を出す）
 # - 例外は 2 つだけ: fork の PR（ai-review.yml が全ジョブを実行しない）と、skip-branch-prefixes に
 #   一致した PR（全 provider の skip-reason が branch-prefix で、かつ本ジョブ自身の接頭辞の判定も一致
 #   した場合に限る）。それ以外の skip（not-configured 等）・失敗・取り消し・判定不能は失敗にする
@@ -109,11 +118,12 @@ on:
         default: 30
       local-llm:
         description: >-
-          gate の外の local-llm のレビューを走らせる。既定は true（2026-12-07 に接続先の同時処理数の
+          local-llm のレビューを走らせる。既定は true（2026-12-07 に接続先の同時処理数の
           見直しのため既定を false にして一時停止し、見直しが済んだ 2026-12-08 に再開した。再び止めるときは
           既定を false にする）。
           false でも local-llm の呼び出しは行い、ai-review.yml の enabled: false で preflight・review・
-          post_feedback を skipped にする（llm のランナーは要求しない。check は子ジョブ名で出る）
+          post_feedback を skipped にする（llm のランナーは要求しない。check は子ジョブ名で出る）。
+          ai-review-gate は false のとき local-llm を待たず「未実施」として通す
         type: boolean
         required: false
         default: true
@@ -161,10 +171,10 @@ jobs:
       diff-context-lines: ${{ inputs.diff-context-lines }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
-  # local LLM（ゲートウェイ経由。#368）。gate の外（観察中）: ai-review-gate の needs・PROVIDERS に入れない。
-  # 接続先とキーはランナー内の設定ファイル（/opt/llm/llm.json）から読み、secret は渡さない
+  # local LLM（ゲートウェイ経由。#368）。ai-review-gate の needs・PROVIDERS には入れない（gate の 2 つ目の step が
+  # 状態マーカーを読む。上のヘッダー参照）。接続先とキーはランナー内の設定ファイル（/opt/llm/llm.json）から読み、secret は渡さない
   # 入力 local-llm（既定 true）で走らせるかを決める。2026-12-07 に既定を false にして一時停止し、2026-12-08 に
-  # 既定を true に戻して再開した。止めるときは既定を false にする（gate の外なので gate の判定は変わらない）。
+  # 既定を true に戻して再開した。止めるときは既定を false にする（gate は local-llm を「未実施」として通す）。
   # 止めるのは呼び出し側の if: ではなく ai-review.yml の enabled（呼び出し先の各ジョブの if）で行う。
   # 呼び出し側の if: で止めると子ジョブに展開されず、check が子ジョブ名の無い「ai-review / local-llm」
   # 1 件になって、利用側の「ai-review / local-llm / *」の宣言と一致しなくなるため。enabled: false では
@@ -196,16 +206,22 @@ jobs:
 
   # 集約の判定（fail-closed）。always() で、provider のジョブが失敗・取り消しでも必ず走らせる
   # （走らずに skipped になると、skipped は必須チェックを満たしてしまう）。
-  # needs と env の列挙は上の provider のジョブと揃えること（PROVIDERS も同じ。gate の外の local-llm は除く）
+  # needs と env の列挙は上の provider のジョブと揃えること（PROVIDERS も同じ。local-llm は needs に入れない）
+  # local-llm は needs に入れず、2 つ目の step が PR レビューの状態マーカーを最大 30 分待って読む（needs に
+  # 入れると、llm のランナーが空かない間の割り当て待ち〔timeout に数えられず最大 24 時間〕に gate が付き合うため）。
+  # timeout-minutes はその待ち（30 分）に余裕を足した値。permissions は待ちの step が PR レビューを読むための
+  # pull-requests: read だけ（利用側が multi に渡す pull-requests: write の範囲内。利用側の変更は要らない）
   ai-review-gate:
     name: ai-review-gate
     if: always()
     needs: [codex, antigravity]
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 40
+    permissions:
+      pull-requests: read
     steps:
       - name: Aggregate provider results
+        id: aggregate
         shell: bash
         env:
           PROVIDERS: "codex antigravity"
@@ -258,6 +274,7 @@ jobs:
               fi
             done
             echo "fork の PR のため AI レビューの対象外（集約 gate 通過）"
+            printf '\n- local-llm: 未実施（fork の PR）\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
 
@@ -302,6 +319,187 @@ jobs:
               exit 1
             fi
             echo "全 provider が skip-branch-prefixes に一致したためレビュー対象外（集約 gate 通過。受容済み残留リスク: ai-review/README.md）"
+            printf '\n- local-llm: 未実施（skip-branch-prefixes に一致）\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
-          echo "集約 gate 通過（全 ${#providers[@]} provider がレビューを実行し、失敗 0 件）"
+          echo "needs の provider の判定は通過（全 ${#providers[@]} provider がレビューを実行し、失敗 0 件）。続けて local-llm の結果を確かめる"
+          # 次の step（local-llm）はこの経路でだけ走る。fork・接頭辞の通過と、上の失敗のときは local-llm を待たない
+          echo "providers-passed=true" >> "${GITHUB_OUTPUT}"
+
+      # local-llm の判定（2026-12-08 決定）。止めるのは「同じ run の local-llm が最後までレビューし、ブロック対象
+      # （block-priorities。P0/P1 を含む）の指摘を出した」ときだけ。それ以外（入力 local-llm: false・時間切れ・
+      # 接続不可・差分超過などの未完了・実行失敗・待ちの上限・結果を読めない・判定不能）は「未実施」として通し、
+      # Summary に理由を出す。この step は上の step が通った経路でだけ走り、失敗を足すだけで、上の step の失敗を
+      # 通過に変えない（codex・antigravity の fail-closed の判定は上の step のまま）。
+      # 読むのは ai-review.yml の post_feedback が総括に付ける状態マーカー（同じ run_id・github-actions の投稿だけ）。
+      # 同じ attempt の結果を待ち、上限（WAIT_SECONDS。step の開始から数える）までに出なければ同じ run の前の
+      # attempt の結果（gate だけを re-run したとき）を使い、それも無ければ未実施で通す。上限の後に出た結果は見ない
+      - name: Wait for local-llm result
+        if: steps.aggregate.outputs.providers-passed == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+          WAIT_SECONDS: "1800"
+          POLL_SECONDS: "60"
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const num = (v, d) => {
+              const n = Number(v);
+              return v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : d;
+            };
+            const waitMs = num(process.env.WAIT_SECONDS, 1800) * 1000;
+            const pollMs = Math.max(num(process.env.POLL_SECONDS, 60) * 1000, 1);
+            const waitMinutes = Math.round(waitMs / 60000);
+            const note = async text => {
+              core.info(`local-llm: ${text}`);
+              await core.summary.addRaw(`\n- local-llm: ${text}\n`).write();
+            };
+
+            if (process.env.LOCAL_LLM_ENABLED !== 'true') {
+              await note('未実施（入力 local-llm: false）。集約 gate 通過');
+              return;
+            }
+            const runId = String(process.env.RUN_ID ?? '');
+            const attempt = Number(process.env.RUN_ATTEMPT);
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (!/^[0-9]{1,20}$/.test(runId) || !Number.isInteger(attempt) || attempt < 1 || !Number.isInteger(prNumber) || prNumber < 1) {
+              core.warning('run・attempt・PR 番号を特定できないため、local-llm の結果を読めません');
+              await note('未実施（判定不能: run・attempt・PR 番号を特定できない）。集約 gate 通過');
+              return;
+            }
+
+            // 状態マーカーは post_feedback が総括の 1 件目に付ける。github-actions の投稿だけを読む（public の repo
+            // では誰でもコメントできる）。モデル出力の <!-- は post_feedback が無害化するので、モデル出力から
+            // マーカーは作れない
+            const STATUS = /<!-- ai-review-status reviewer=local-llm run=([0-9]+) attempt=([0-9]+) completed=(true|false) blocking=([0-9]+|none) -->/g;
+            const byActions = n => n && (n.author?.login === 'github-actions' || n.author?.login === 'github-actions[bot]') && typeof n.body === 'string';
+            const parse = nodes => {
+              const out = [];
+              for (const n of nodes ?? []) {
+                if (!byActions(n)) continue;
+                for (const m of n.body.matchAll(STATUS)) {
+                  if (m[1] !== runId) continue;
+                  out.push({ attempt: Number(m[2]), completed: m[3] === 'true', blocking: m[4] === 'none' ? null : Number(m[4]) });
+                }
+              }
+              return out;
+            };
+            // 新しい順に 100 件ずつ遡り、この run のきっかけのイベント（PR の更新時刻。re-run でも同じ）より
+            // 10 分以上前の投稿に届いたら止める（通常は 1 リクエスト）。件数で区切らないのは、PR の参加者が
+            // 投稿を積んで本物のマーカーを読む範囲の外へ押し出せないようにするため。遡りの上限は 20 ページ
+            const MAX_PAGES = 20;
+            // 取得全体の締切（待ちの上限 + 2 分）。各リクエストの上限時間も締切までに収め、締切を過ぎたら遡りを
+            // 打ち切って、それまでに読めた分で判定する（gate の timeout-minutes に達して失敗しないため）
+            const start = Date.now();
+            const hardDeadline = start + waitMs + 120 * 1000;
+            const updatedAt = Date.parse(process.env.PR_UPDATED_AT ?? '');
+            const boundary = Number.isFinite(updatedAt) ? updatedAt - 10 * 60 * 1000 : null;
+            const read = async field => {
+              const out = [];
+              let cursor = null;
+              for (let page = 0; page < MAX_PAGES; page += 1) {
+                const left = hardDeadline - Date.now();
+                if (left <= 0) {
+                  core.warning(`PR の ${field} の取得を締切で打ち切りました`);
+                  return out;
+                }
+                const res = await github.graphql(
+                  `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) {
+                        ${field}(last: 100, before: $cursor) {
+                          pageInfo { hasPreviousPage startCursor }
+                          nodes { body createdAt author { login } }
+                        }
+                      }
+                    }
+                  }`,
+                  { owner: context.repo.owner, repo: context.repo.repo, number: prNumber, cursor, request: { signal: AbortSignal.timeout(Math.max(1000, Math.min(30000, left))) } },
+                );
+                const conn = res?.repository?.pullRequest?.[field];
+                const nodes = conn?.nodes ?? [];
+                out.push(...parse(nodes));
+                const reachedOld = boundary !== null && nodes.some(n => Date.parse(n?.createdAt ?? '') < boundary);
+                if (reachedOld || !conn?.pageInfo?.hasPreviousPage) return out;
+                cursor = conn.pageInfo.startCursor;
+              }
+              core.warning(`PR の ${field} を ${MAX_PAGES * 100} 件まで遡って打ち切りました`);
+              return out;
+            };
+
+            // 判定。同じ attempt の結果を使う。上限まで出なければ同じ run の前の attempt のうち最後の結果を使う。
+            // 完了し、ブロック対象の指摘が 1 件以上の結果が 1 つでもあれば止める（偽の「指摘なし」で本物を隠せない）
+            const judge = (entries, final) => {
+              let group = entries.filter(e => e.attempt === attempt);
+              let label = '';
+              if (group.length === 0) {
+                if (!final) return null;
+                const prev = entries.filter(e => e.attempt < attempt);
+                if (prev.length === 0) return null;
+                const last = Math.max(...prev.map(e => e.attempt));
+                group = prev.filter(e => e.attempt === last);
+                label = `（この attempt の結果は出ず、同じ run の attempt ${last} の結果を使った）`;
+              }
+              const blocked = group.filter(e => e.completed && e.blocking !== null && e.blocking > 0);
+              if (blocked.length > 0) return { block: Math.max(...blocked.map(e => e.blocking)), label };
+              if (group.some(e => e.completed && e.blocking === 0)) return { pass: `レビュー済み・ブロック対象の指摘なし${label}` };
+              if (group.some(e => e.completed)) return { pass: `未実施（判定不能: 完了したがブロック対象の指摘数が無い）${label}` };
+              return { pass: `未実施（レビュー未完了・実行失敗。理由は PR の Local LLM のレビューと local-llm の review ジョブ）${label}` };
+            };
+
+            // 権限・不存在は待っても直らないので打ち切る。rate limit（403 でも返る）は一時的な失敗として再試行する
+            const rateLimited = e =>
+              /rate limit/i.test(String(e?.message ?? '')) || String(e?.response?.headers?.['x-ratelimit-remaining'] ?? '') === '0'
+              || (Array.isArray(e?.errors) && e.errors.some(x => x?.type === 'RATE_LIMITED'));
+            const permanent = e =>
+              !rateLimited(e)
+              && ([401, 403, 404].includes(e?.status) || (Array.isArray(e?.errors) && e.errors.some(x => ['FORBIDDEN', 'NOT_FOUND'].includes(x?.type))));
+            let readable = false;
+            for (;;) {
+              const final = Date.now() - start >= waitMs;
+              let entries = null;
+              try {
+                entries = await read('reviews');
+                readable = true;
+                if (final) {
+                  // createReview が失敗したときの issue コメントへの退避は、上限のときにだけ読む（API の回数を抑える）
+                  try {
+                    entries.push(...await read('comments'));
+                  } catch (e) {
+                    core.warning(`PR のコメントを読めませんでした（レビューだけで判定します）: ${e.message}`);
+                  }
+                }
+              } catch (e) {
+                if (permanent(e)) {
+                  core.warning(`PR レビューを読めないため、local-llm の結果を判定できません: ${e.message}`);
+                  await note('未実施（判定不能: PR レビューを読めない）。集約 gate 通過');
+                  return;
+                }
+                core.warning(`PR レビューの取得に失敗しました（次の確認で再試行します）: ${e.message}`);
+              }
+              if (entries) {
+                const d = judge(entries, final);
+                if (d && d.block !== undefined) {
+                  await note(`ブロック対象の指摘 ${d.block} 件${d.label}。集約 gate 失敗`);
+                  core.setFailed(`local-llm が最後までレビューし、ブロック対象の指摘が ${d.block} 件あります（詳細は PR の Local LLM のレビュー）`);
+                  return;
+                }
+                if (d) {
+                  await note(`${d.pass}。集約 gate 通過`);
+                  return;
+                }
+              }
+              if (final) {
+                await note(readable
+                  ? `未実施（${waitMinutes} 分待っても結果が出ない。llm のランナー待ち・実行中など）。集約 gate 通過`
+                  : `未実施（判定不能: ${waitMinutes} 分の間 PR レビューを読めない）。集約 gate 通過`);
+                return;
+              }
+              const remaining = waitMs - (Date.now() - start);
+              await new Promise(r => setTimeout(r, Math.max(0, Math.min(pollMs, remaining))));
+            }

@@ -50,10 +50,12 @@ function gate(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-gate-'));
   try {
     const summary = join(dir, 'summary');
+    const output = join(dir, 'output');
     writeFileSync(summary, '');
-    const env = { PATH: process.env.PATH, ...BASE_ENV, ...overrides, GITHUB_STEP_SUMMARY: summary };
+    writeFileSync(output, '');
+    const env = { PATH: process.env.PATH, ...BASE_ENV, ...overrides, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output };
     const r = spawnSync('bash', ['-c', gateScript], { env, encoding: 'utf8' });
-    return { status: r.status, out: r.stdout + r.stderr, summary: readFileSync(summary, 'utf8') };
+    return { status: r.status, out: r.stdout + r.stderr, summary: readFileSync(summary, 'utf8'), output: readFileSync(output, 'utf8') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -105,10 +107,25 @@ test('各 provider のジョブは同名の provider を fixed-home-dir で呼�
   }
 });
 
-test('全 provider が success でレビューを実行したら通す', () => {
+test('全 provider が success でレビューを実行したら通し、local-llm の step へ進む（providers-passed=true）', () => {
   const r = gate();
   passes(r);
   assert.match(r.summary, /\| codex \| success \| true \|/);
+  assert.equal(r.output, 'providers-passed=true\n');
+});
+
+test('失敗・fork・接頭辞の通過では local-llm の step へ進まない（providers-passed を出さない）', () => {
+  const failed = gate({ R_CODEX: 'failure' });
+  fails(failed);
+  assert.equal(failed.output, '');
+  const fork = gate({ R_CODEX: 'skipped', D_CODEX: 'false', R_ANTIGRAVITY: 'skipped', D_ANTIGRAVITY: 'false', HEAD_REPO: 'someone/repo' });
+  passes(fork);
+  assert.equal(fork.output, '');
+  assert.match(fork.summary, /local-llm: 未実施（fork の PR）/);
+  const prefix = gate({ ...prefixSkipped, SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' });
+  passes(prefix);
+  assert.equal(prefix.output, '');
+  assert.match(prefix.summary, /local-llm: 未実施（skip-branch-prefixes に一致）/);
 });
 
 test('どれか 1 つでも success 以外（失敗・取り消し・skipped・空）なら失敗', () => {
@@ -150,7 +167,7 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
   fails(gate({ HEAD_REPO: '' }));
 });
 
-// ---- local-llm（gate の外。観察中。#368） ----
+// ---- local-llm（#368。2026-12-08 から gate の判定に入る。needs には入れない） ----
 
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
@@ -179,12 +196,29 @@ test('local-llm は設定ファイル方式の openai-compatible を呼び、ま
   assert.deepEqual(perms.sort(), ['contents: read', 'pull-requests: write']);
 });
 
-test('local-llm は gate の needs・PROVIDERS・env に無い（gate は local-llm を待たない）', () => {
+test('local-llm は gate の needs・PROVIDERS・needs の env に無い（割り当て待ちに gate を付き合わせない）', () => {
   const gateJob = jobBlock('ai-review-gate').join('\n');
-  assert.doesNotMatch(gateJob, /local-llm|LOCAL_LLM/);
+  assert.doesNotMatch(gateJob, /needs\.local-llm|_LOCAL_LLM:/);
   const needs = gateJob.match(/^\s+needs: \[([^\]]*)\]$/m)[1].split(',').map((s) => s.trim());
   assert.ok(!needs.includes('local-llm'));
   assert.ok(!PROVIDERS.includes('local-llm'));
+});
+
+test('gate の権限は pull-requests: read だけ・timeout は 30 分の待ちが入る 40 分・待ちの step は上の step の通過時だけ', () => {
+  const b = jobBlock('ai-review-gate');
+  const at = b.indexOf('    permissions:');
+  assert.ok(at >= 0, 'gate に permissions が無い');
+  const perms = [];
+  for (let i = at + 1; i < b.length && /^ {6}\S/.test(b[i]); i += 1) perms.push(b[i].trim());
+  assert.deepEqual(perms, ['pull-requests: read']);
+  assert.ok(b.includes('    timeout-minutes: 40'));
+  const text = b.join('\n');
+  assert.match(text, /- name: Wait for local-llm result\n\s+if: steps\.aggregate\.outputs\.providers-passed == 'true'\n\s+uses: actions\/github-script@[0-9a-f]{40} # v7/);
+  for (const l of ['LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}', 'RUN_ID: ${{ github.run_id }}', 'RUN_ATTEMPT: ${{ github.run_attempt }}',
+    'PR_NUMBER: ${{ github.event.pull_request.number }}', 'PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}',
+    'WAIT_SECONDS: "1800"', 'POLL_SECONDS: "60"']) {
+    assert.ok(b.includes(`          ${l}`), `gate の待ちの step に ${l} が無い`);
+  }
 });
 
 // ---- 停止しても check を子ジョブ名で出す（呼び出し側の if: ではなく ai-review.yml の enabled で止める） ----
@@ -293,6 +327,27 @@ test('ai-review.yml の preflight は local-llm の構成でだけ enabled: fals
   }
 });
 
+// 式を括弧の外の && で分ける
+function topLevelAnd(expr) {
+  const terms = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < expr.length; i += 1) {
+    const c = expr[i];
+    if (c === '(') depth += 1;
+    if (c === ')') depth -= 1;
+    if (depth === 0 && expr.startsWith('&&', i)) {
+      terms.push(cur.trim());
+      cur = '';
+      i += 1;
+      continue;
+    }
+    cur += c;
+  }
+  terms.push(cur.trim());
+  return terms;
+}
+
 test('ai-review.yml の review・post_feedback の if: が inputs.enabled を条件に含む（止めたらどのジョブもランナーを要求しない）', () => {
   const jobs = reviewJobIfs();
   assert.deepEqual([...jobs.keys()].sort(), ['post_feedback', 'preflight', 'review']);
@@ -300,8 +355,238 @@ test('ai-review.yml の review・post_feedback の if: が inputs.enabled を条
   for (const [name, cond] of jobs) {
     assert.ok(cond, `${name}: if: が無い`);
     const expr = cond.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
-    // inputs.enabled を && の 1 項として持つ（|| で他の条件と並べると止まらない）
-    assert.doesNotMatch(expr, /\|\|/, `${name}: if: に || がある`);
-    assert.ok(expr.split('&&').map((t) => t.trim()).includes('inputs.enabled'), `${name}: if: に inputs.enabled が無い: ${cond}`);
+    // inputs.enabled を括弧の外の && の 1 項として持つ（括弧の外の || で他の条件と並べると止まらない）
+    const terms = topLevelAnd(expr);
+    assert.ok(terms.includes('inputs.enabled'), `${name}: if: に inputs.enabled が無い: ${cond}`);
+    assert.ok(terms.every((t) => !/\|\|/.test(t) || /^\(.*\)$/.test(t)), `${name}: if: の括弧の外に || がある: ${cond}`);
+  }
+});
+
+test('post_feedback は結果があるときと、local-llm の構成で review が失敗したときだけ走る', () => {
+  assert.equal(
+    reviewJobIfs().get('post_feedback'),
+    "${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}",
+  );
+  const at = reviewWorkflow.findIndex((l) => l.trim() === '- name: Download review result');
+  assert.equal(reviewWorkflow[at + 1].trim(), "if: needs.review.outputs.result_artifact != ''");
+});
+
+// ---- gate の 2 つ目の step（local-llm の結果を待って読む） ----
+
+// `- name: <stepName>` の step の `script: |` ブロックを、インデントを外して返す
+function scriptBlock(stepName) {
+  const start = workflow.findIndex((l) => l.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `step が見つからない: ${stepName}`);
+  const at = workflow.findIndex((l, i) => i > start && /^\s+script: \|$/.test(l));
+  assert.notEqual(at, -1, `script: | が見つからない: ${stepName}`);
+  const indent0 = workflow[at].search(/\S/);
+  const body = [];
+  for (let i = at + 1; i < workflow.length; i += 1) {
+    const l = workflow[i];
+    if (l.trim() !== '' && l.search(/\S/) <= indent0) break;
+    body.push(l);
+  }
+  const indent = Math.min(...body.filter((l) => l.trim() !== '').map((l) => l.search(/\S/)));
+  return body.map((l) => l.slice(indent)).join('\n');
+}
+
+const waitScript = scriptBlock('Wait for local-llm result');
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+
+const marker = (o = {}) => {
+  const v = { reviewer: 'local-llm', run: '777', attempt: '1', completed: 'true', blocking: '0', ...o };
+  return `## Local LLM PR レビュー\n\n本文\n\n<!-- ai-review-status reviewer=${v.reviewer} run=${v.run} attempt=${v.attempt} completed=${v.completed} blocking=${v.blocking} -->\n<!-- ai-review-summary reviewer=${v.reviewer} -->`;
+};
+const bot = (body, createdAt = '2026-12-08T00:05:00Z') => ({ body, createdAt, author: { login: 'github-actions' } });
+
+// reviews: 取得ごとの PR レビューの列（配列の配列。最後の要素を以降も返す）。Error を入れるとその回は例外
+async function wait({ reviews = [[]], comments = [], env = {}, pages = null, delayMs = 0 } = {}) {
+  const calls = { reviews: 0, comments: 0, failed: [], summary: '', warnings: [] };
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, {
+      LOCAL_LLM_ENABLED: 'true', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', PR_UPDATED_AT: '2026-12-08T00:00:00Z', WAIT_SECONDS: '0', POLL_SECONDS: '0', ...env,
+    });
+    const github = {
+      graphql: async (query, vars) => {
+        assert.equal(vars.number, 5);
+        assert.ok(vars.request?.signal, 'request の上限時間が無い');
+        if (/comments\(last: 100, before: \$cursor\)/.test(query)) {
+          calls.comments += 1;
+          return { repository: { pullRequest: { comments: { pageInfo: { hasPreviousPage: false }, nodes: comments } } } };
+        }
+        assert.match(query, /reviews\(last: 100, before: \$cursor\)/);
+        if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+        if (pages) {
+          // pages: 新しい順のページの列（cursor は次に返すページの番号）
+          const i = vars.cursor === null ? 0 : Number(vars.cursor);
+          calls.reviews += 1;
+          return { repository: { pullRequest: { reviews: { pageInfo: { hasPreviousPage: i + 1 < pages.length, startCursor: String(i + 1) }, nodes: pages[i] } } } };
+        }
+        const r = reviews[Math.min(calls.reviews, reviews.length - 1)];
+        calls.reviews += 1;
+        if (r instanceof Error) throw r;
+        return { repository: { pullRequest: { reviews: { pageInfo: { hasPreviousPage: false }, nodes: r } } } };
+      },
+    };
+    const summary = { addRaw: (t) => { calls.summary += t; return summary; }, write: async () => summary };
+    const core = { info: () => {}, warning: (m) => calls.warnings.push(m), setFailed: (m) => calls.failed.push(m), summary };
+    const context = { repo: { owner: 'o', repo: 'r' } };
+    await new AsyncFunction('github', 'context', 'core', waitScript)(github, context, core);
+    return calls;
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+}
+const ok = (c) => assert.deepEqual(c.failed, [], c.summary);
+const blocked = (c) => assert.equal(c.failed.length, 1, c.summary);
+
+test('待ち: 入力 local-llm: false なら読まずに未実施で通す', async () => {
+  const c = await wait({ env: { LOCAL_LLM_ENABLED: 'false' }, reviews: [[bot(marker({ blocking: '3' }))]] });
+  ok(c);
+  assert.equal(c.reviews, 0);
+  assert.match(c.summary, /未実施（入力 local-llm: false）/);
+});
+
+test('待ち: 同じ run・attempt で完了しブロック対象の指摘が 1 件以上なら失敗', async () => {
+  const c = await wait({ reviews: [[bot(marker({ blocking: '2' }))]] });
+  blocked(c);
+  assert.match(c.failed[0], /ブロック対象の指摘が 2 件/);
+});
+
+test('待ち: 完了しブロック対象の指摘 0 件なら通す', async () => {
+  const c = await wait({ reviews: [[bot(marker())]] });
+  ok(c);
+  assert.match(c.summary, /レビュー済み・ブロック対象の指摘なし/);
+});
+
+test('待ち: 未完了（completed=false）・完了でも数が無い（none）は未実施で通す（P0/P1 と誤認しない）', async () => {
+  for (const o of [{ completed: 'false', blocking: 'none' }, { completed: 'false', blocking: '4' }, { completed: 'true', blocking: 'none' }]) {
+    const c = await wait({ reviews: [[bot(marker(o))]] });
+    ok(c);
+    assert.match(c.summary, /未実施/);
+  }
+});
+
+test('待ち: 結果が出るまで確認を続け、出たところで判定する', async () => {
+  const c = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [[], [], [bot(marker({ blocking: '1' }))]] });
+  blocked(c);
+  assert.equal(c.reviews, 3);
+  assert.equal(c.comments, 0, '上限の前にコメントを読んでいる');
+});
+
+test('待ち: 上限までに結果が出なければ未実施で通す（上限ではコメントも 1 回だけ読む）', async () => {
+  const c = await wait({ env: { WAIT_SECONDS: '0.05', POLL_SECONDS: '0.01' }, reviews: [[]] });
+  ok(c);
+  assert.ok(c.reviews >= 2);
+  assert.equal(c.comments, 1);
+  assert.match(c.summary, /未実施（0 分待っても結果が出ない/);
+});
+
+test('待ち: createReview の失敗で issue コメントへ退避した結果も、上限のときに読んで判定する', async () => {
+  const c = await wait({ comments: [bot(marker({ blocking: '1' }))] });
+  blocked(c);
+});
+
+test('待ち: 別の run・別の reviewer・github-actions 以外の投稿・壊れたマーカーは読まない', async () => {
+  const c = await wait({
+    reviews: [[
+      bot(marker({ run: '778', blocking: '5' })),
+      bot(marker({ reviewer: 'codex', blocking: '5' })),
+      { body: marker({ blocking: '5' }), author: { login: 'someone' } },
+      { body: marker({ blocking: '5' }), author: null },
+      bot(marker({ blocking: '5' }).replace('completed=true', 'completed=yes')),
+    ]],
+  });
+  ok(c);
+  assert.match(c.summary, /未実施/);
+});
+
+test('待ち: 同じ run・attempt に「指摘なし」と「指摘あり」が並んだら止める（偽の指摘なしで隠せない）', async () => {
+  const c = await wait({ reviews: [[bot(marker({ blocking: '0' })), bot(marker({ blocking: '1' }))]] });
+  blocked(c);
+});
+
+test('待ち: 今の attempt の結果を優先する（前の attempt の指摘では止めない）', async () => {
+  const c = await wait({ env: { RUN_ATTEMPT: '2' }, reviews: [[bot(marker({ attempt: '1', blocking: '3' })), bot(marker({ attempt: '2', blocking: '0' }))]] });
+  ok(c);
+});
+
+test('待ち: gate だけを re-run した（今の attempt の結果が上限まで出ない）ときは、同じ run の前の attempt の最後の結果を使う', async () => {
+  const c = await wait({ env: { RUN_ATTEMPT: '3' }, reviews: [[bot(marker({ attempt: '1', blocking: '0' })), bot(marker({ attempt: '2', blocking: '1' }))]] });
+  blocked(c);
+  const c2 = await wait({ env: { RUN_ATTEMPT: '3' }, reviews: [[bot(marker({ attempt: '1', blocking: '4' })), bot(marker({ attempt: '2', blocking: '0' }))]] });
+  ok(c2);
+  // 後の attempt の結果は使わない
+  const c3 = await wait({ env: { RUN_ATTEMPT: '1' }, reviews: [[bot(marker({ attempt: '2', blocking: '1' }))]] });
+  ok(c3);
+});
+
+test('待ち: 一時的な取得の失敗は再試行し、権限・不存在の失敗は待たずに未実施で通す', async () => {
+  const transient = Object.assign(new Error('502'), { status: 502 });
+  const c = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [transient, [bot(marker({ blocking: '1' }))]] });
+  blocked(c);
+  for (const e of [Object.assign(new Error('403'), { status: 403 }), Object.assign(new Error('gql'), { errors: [{ type: 'FORBIDDEN' }] })]) {
+    const c2 = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [e] });
+    ok(c2);
+    assert.equal(c2.reviews, 1);
+    assert.match(c2.summary, /判定不能: PR レビューを読めない/);
+  }
+  // 上限まで読めなければ判定不能で通す
+  const c3 = await wait({ env: { WAIT_SECONDS: '0.03', POLL_SECONDS: '0.01' }, reviews: [transient] });
+  ok(c3);
+  assert.match(c3.summary, /判定不能/);
+});
+
+test('待ち: run・attempt・PR 番号が不正なら読まずに未実施で通す', async () => {
+  for (const env of [{ RUN_ID: '' }, { RUN_ID: '7a' }, { RUN_ATTEMPT: '0' }, { PR_NUMBER: '' }]) {
+    const c = await wait({ env, reviews: [[bot(marker({ blocking: '1' }))]] });
+    ok(c);
+    assert.equal(c.reviews, 0);
+  }
+});
+
+test('待ち: 投稿が積まれても、PR の更新時刻より前に届くまで遡って読む（押し出しで本物を隠せない）', async () => {
+  const spam = (n) => Array.from({ length: n }, () => ({ body: 'x', createdAt: '2026-12-08T00:10:00Z', author: { login: 'someone' } }));
+  const c = await wait({ pages: [spam(100), spam(100), [...spam(50), bot(marker({ blocking: '1' }))]] });
+  blocked(c);
+  assert.equal(c.reviews, 3);
+  // 更新時刻より 10 分以上前の投稿に届いたら、それより前は読まない
+  const old = { body: 'old', createdAt: '2026-12-07T00:00:00Z', author: { login: 'someone' } };
+  const c2 = await wait({ pages: [[bot(marker()), old], [bot(marker({ blocking: '9' }))]] });
+  ok(c2);
+  assert.equal(c2.reviews, 1);
+});
+
+test('待ち: rate limit の 403 は一時的な失敗として再試行する', async () => {
+  const limited = Object.assign(new Error('API rate limit exceeded'), { status: 403 });
+  const c = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [limited, [bot(marker({ blocking: '1' }))]] });
+  blocked(c);
+  const gqlLimited = Object.assign(new Error('gql'), { errors: [{ type: 'RATE_LIMITED' }] });
+  const c2 = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [gqlLimited, [bot(marker())]] });
+  ok(c2);
+  assert.equal(c2.reviews, 2);
+});
+
+test('待ち: 遡りの取得にも締切（上限 + 2 分）を掛け、締切を過ぎたら打ち切って判定する', async () => {
+  // 上限 0 秒・締切 120 秒。1 ページ 0.05 秒 × 20 ページなら締切内なので全部読む
+  const spam = (n) => Array.from({ length: n }, () => ({ body: 'x', createdAt: '2026-12-08T00:10:00Z', author: { login: 'someone' } }));
+  const many = Array.from({ length: 25 }, () => spam(100));
+  const c = await wait({ pages: many, delayMs: 1 });
+  ok(c);
+  assert.equal(c.reviews, 20, '遡りの上限（20 ページ）で止まらない');
+  // 締切を過ぎていれば 1 ページも読まずに打ち切る（WAIT_SECONDS を負の締切になる値にはできないので、上限 + 2 分を待てない代わりに
+  // Date.now を進めて確かめる）
+  const realNow = Date.now;
+  let calls = 0;
+  Date.now = () => { calls += 1; return realNow() + (calls > 1 ? 10 * 60 * 1000 : 0); };
+  try {
+    const c2 = await wait({ pages: [[bot(marker({ blocking: '1' }))]] });
+    ok(c2);
+    assert.equal(c2.reviews, 0);
+    assert.ok(c2.warnings.some((w) => /締切で打ち切りました/.test(w)), c2.warnings.join('\n'));
+  } finally {
+    Date.now = realNow;
   }
 });
