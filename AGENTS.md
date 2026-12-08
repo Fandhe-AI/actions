@@ -166,6 +166,19 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
   に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。同節の
   「受容の範囲外」に当たる変更は従来どおり P0/P1
+- **受容済み残留リスク: ai-review の local-llm の結果が出ないときは「未実施」として gate を通す設計**:
+  `ai-review-multi.yml` の `ai-review-gate` が、local-llm を `needs` に入れず、gate のステップが同じ run の
+  local-llm の結果を最大 30 分だけ待ち、未完了・失敗・時間切れ・取り消し・skipped・入力 `local-llm: false`・
+  結果が読めない・codex と antigravity の終了後 30 分以内に結果が出ないときは「未実施」として通し、
+  30 分を過ぎてから出た P0/P1 では止めない設計（local-llm だけが見つけた P0/P1 が、完走しなかった・
+  30 分を過ぎた PR でマージ候補まで届く残留リスクを含む）は、`ai-review/README.md`
+  「[local-llm の判定の受容済み残留リスク](ai-review/README.md#local-llm-の判定の受容済み残留リスク2026-12-08-オーナー決定)」節
+  （2026-12-08 判断）で受容済み。
+  同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
+  に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。
+  **条件 2 の例外（この項に限る）**: 判定不能時に通す local-llm の扱いは、fail-open 化ではなくこの受容に含まれる。
+  同節の「受容範囲外」に当たる変更（codex・antigravity を `needs` から外す・「未実施」で通す、local-llm 以外の
+  provider に同じ扱いを広げる、local-llm が 30 分以内に完走して出した P0/P1 を通す）は従来どおり P0
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意
