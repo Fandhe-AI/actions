@@ -208,13 +208,19 @@ Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` は使わず、与
   {"base_url": "http://<gateway>:<port>/v1", "api_key": "<キー>"}
   ```
 
+  例の `http` は LAN 内のゲートウェイへの平文の通信で、仮想キーが平文で流れる。ゲートウェイを LAN 内に置き、
+  届く範囲（送信元）を絞る前提の例外で、LAN の外のゲートウェイには `https` を使う
+
   `base_url` は `http(s)://host[:port][/path]`（userinfo・クエリ・フラグメント不可）、`api_key` は英数字と
   `. _ ~ + / = -` の 8〜512 文字
 - **mount**: コンテナの `/opt/llm` へ**読み取り専用（`:ro`）**で mount する（workflow が `findmnt` で `ro` を
   確かめ、書けるときは失敗する）。mount するのはディレクトリで、ファイル単体ではない
 - **ラベル**: `llm`（1 ランナー 1 provider。codex・antigravity の資格情報と同じコンテナに置かない）
 - **有効化**: 設定ファイルの有無を skip の条件にしない（無ければ `review` が失敗する）ので、ランナーを登録することが
-  有効化になる。設定ファイルを置いたランナーだけを `llm` ラベルで登録する
+  有効化になる。設定ファイルを置いたランナーだけを `llm` ラベルで登録する。設定ファイルが無い・不正な
+  ランナーが受けると、local-llm の `review` は失敗（赤）になるが、gate は「未実施」として通る（下の
+  「gate との関係」）。つまり、設定ファイルが無くても gate は緑になり、有効になっているかは gate では分からない。
+  `review` の結果（`ai-review / local-llm / review`）と上の確認で見る
 - **コマンド**: コンテナに `jq` と `findmnt` が要る（無ければ `review` が失敗する）
 - **外向きの通信**: `base_url` のゲートウェイへ到達できること。ゲートウェイ側でキーごとに利用者を分け、
   送信元を制限する
