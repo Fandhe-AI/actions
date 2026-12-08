@@ -28,7 +28,9 @@ provider は 2 方式に分かれる。
 `max-diff-bytes` 超過時に API を呼ばず fail-closed で未完了扱いにする（部分レビューを完了扱いに
 しない）。`openai-compatible` で `auth: api-key` を明示した場合は secret `API_KEY` を必須とする
 （未設定なら skip。無認証送信へ黙って倒さない）。`openai-compatible` に `fixed-home-dir: true` を付けると
-設定ファイル方式になる（後述「openai-compatible の設定ファイル方式」）。
+設定ファイル方式になる（後述「openai-compatible の設定ファイル方式」）。`api-base-url` と variable
+`AI_REVIEW_API_BASE_URLS`・secret `API_KEY` による従来の方式は、`fixed-home-dir` を付けない直接の呼び出し用として
+残してあり、`ai-review-multi.yml` は使わない。
 
 ## 仕組み
 
@@ -201,7 +203,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   workflow は導入の前に確かめて失敗にする。[`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)）
 - API provider（`grok` / `openai-compatible`）は GitHub ホステッド runner でも実行できる
   （ツールを持たないため read-only sandbox 等の要件が無い）。ただし local LLM は
-  LAN 内の runner が LLM サーバーへ到達できることが必要
+  LAN 内の runner が接続先（multi の local-llm と設定ファイル方式ではゲートウェイ、直接の呼び出しでは
+  LLM サーバー）へ到達できることが必要
 
 ## セットアップ
 
@@ -220,10 +223,14 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
    # API キー方式
    gh secret set XAI_API_KEY --repo Fandhe-AI/<repo> --body "<xai api key>"
 
-   # openai-compatible（local LLM）: 送信先 URL と、その許可リスト（完全一致・カンマ区切り）
+   # openai-compatible（local LLM）の直接の呼び出し（fixed-home-dir なし）: 送信先 URL と、その許可リスト（完全一致・カンマ区切り）
    gh variable set LOCAL_LLM_BASE_URL --repo Fandhe-AI/<repo> --body http://<llm-node>:8000/v1
    gh variable set AI_REVIEW_API_BASE_URLS --repo Fandhe-AI/<repo> --body http://<llm-node>:8000/v1
    ```
+
+   **local LLM の variable（`LOCAL_LLM_BASE_URL` / `AI_REVIEW_API_BASE_URLS`）は、`ai-review.yml` を直接呼ぶ
+   構成（`fixed-home-dir` なし）の方式。`ai-review-multi.yml` の local-llm は使わず**、ランナー内の設定ファイルから
+   接続先とキーを読む（後述「openai-compatible の設定ファイル方式」。利用側 repo の variable・secret は要らない）。
 
    **資格情報・送信先は Actions variable / secret からのみ解決する**（例外は `fixed-home-dir: true`
    の決まったパスで、パスは workflow に固定。openai-compatible ではランナー内の設定ファイルから接続先と
@@ -305,6 +312,15 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 `api-base-url`・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY`）ではなく、ランナーのコンテナ内の
 決まったパスの設定ファイルから読む（`ai-review-multi.yml` の local-llm 用。パスは workflow に固定）。
 接続先を決められるのは設定ファイルを置けるランナーの管理者だけなので、GitHub 側の許可リストとの照合はしない。
+従来の方式（input `api-base-url`・variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY`。雛形の variable
+`LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` もこの方式）は `fixed-home-dir` を付けない直接の呼び出し用に残してあり、
+`ai-review-multi.yml` では使わない（設定ファイル方式と混ぜると `preflight` が失敗する。下記）。
+
+**ゲートウェイ経由にする理由**: `base_url` には推論サーバー（vLLM 等）ではなくゲートウェイを指定する。
+推論サーバーは認証を持たないので、直接開けると、到達できる誰でも使え、利用元の区別・ログ・上限が効かない。
+ゲートウェイは仮想キーで利用者・用途を分け、要求のログと利用者ごとの上限をゲートウェイで持ち、キーの失効・
+差し替えもゲートウェイ側で行う。ランナーに置くのは仮想キーだけで、推論サーバーは直接開けない
+（構築は [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)「local LLM（設定ファイル方式。multi 用）」）。
 
 設定ファイル `/opt/llm/llm.json`（ホスト側のディレクトリを `/opt/llm` へ**読み取り専用**で mount する）:
 
@@ -338,7 +354,7 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - `api-base-url` input・Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` のいずれかがある
 - `auth` を `auto` 以外にした
 
-`inline-comments: false`（観察用の reviewer の動き）は、この方式でだけ使える
+`inline-comments: false`（指摘をまとめのコメントだけに載せ、スレッドを作らず触らない動き。multi の local-llm が使う）は、この方式でだけ使える
 （ほかの組み合わせで `false` にすると `preflight` が失敗する。Inputs 参照）。P0/P1 の指摘で `review` を
 失敗させるのは、ほかの方式と同じ（指摘で失敗させない入力は fail-closed の弱体化になるため設けない）。`fixed-home-dir` を付けない
 直接の呼び出しの挙動は変わらない。ランナーの用意は [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)
@@ -424,7 +440,7 @@ JSON 配列はラベルの AND 条件になる（すべてを持つ runner に�
 
 テンプレートの扱い（2026-12-05）: `ai-review.multi.yml` は `ai-review-multi.yml` を 1 つ呼ぶ形に置き換えた。
 それまでの provider ごとのジョブを並べる内容は `ai-review.per-provider.yml` へ移して残す（multi が呼ばない
-claude・grok・local LLM を使う場合や、variable / secret で provider ごとに有効化したい場合のため）。
+claude・grok や、multi と別の接続方式の local LLM〔variable 方式〕を使う場合や、variable / secret で provider ごとに有効化したい場合のため）。
 コピー済みの wrapper はそのまま動く（テンプレートの変更は利用側の wrapper に影響しない）。
 
 ### multi を 1 つ呼ぶ構成

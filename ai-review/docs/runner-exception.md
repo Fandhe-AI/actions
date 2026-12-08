@@ -8,8 +8,8 @@
 にある。本ドキュメントは根拠を再掲せず、**適用の実務**だけを扱う。
 
 要約: public リポジトリでも、**ai-review の agentic reviewer（`codex` / `claude` /
-`gemini`）の review ジョブ、および local LLM（`openai-compatible` を LAN 内 runner へ向ける
-構成）の review ジョブに限り**、self-hosted な sudo なし専用 runner を使ってよい。API
+`gemini`）の review ジョブ、および local LLM（`openai-compatible` を LAN 内 runner から LAN 内の
+接続先〔multi の local-llm はゲートウェイ〕へ向ける構成）の review ジョブに限り**、self-hosted な sudo なし専用 runner を使ってよい。API
 provider（`grok` / クラウドの OpenAI 互換 endpoint）は GitHub ホステッドで成立するため
 例外は不要。それ以外のジョブ・それ以外の workflow は、可視性どおり GitHub ホステッドを使う。
 
