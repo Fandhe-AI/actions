@@ -2,7 +2,8 @@ name: main full check
 
 # main への push で、本リポジトリの自己テストの workflow を全部実行する（Fandhe-AI/actions#227）。
 # 各 *-test.yml は workflow_call だけを持つ。PR では ci.yml が変更パスで判定して関係する分だけ呼び、
-# main への push はこの workflow が全部を呼ぶ。
+# main への push はこの workflow が全部を呼ぶ。macOS の matrix（bash 3.2）は main への push だけで走る
+# （各 *-test.yml が github.event_name で切り替える。PR では ubuntu だけ）。
 # この workflow が workflow_call で全部を呼ぶので、触っていない部分の回帰も main で検出できる。
 # manifest の検証（validate-manifests.yml）も呼ぶ。main への push では main の HEAD を検証器と
 # 対象の両方に使うので、検証器を変えた PR のマージ後に、新しい検証器が main を通すことを確かめられる。
@@ -23,9 +24,11 @@ on:
 permissions:
   contents: read
 
+# cancel-in-progress: false（実行中 1 本 + 最新 1 本の待機）。新しい push で実行中の run を取り消さない。
+# macOS は main への push だけで走るので、途中で取り消すと macOS の結果が残らない push が出る（2026-12-08 の組織の CI 方針）
 concurrency:
   group: main-full-check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   ai-review-scripts-test:

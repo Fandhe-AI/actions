@@ -1,7 +1,7 @@
 name: lint-docs test
 
 # lint-docs.yml の changed-only と linter の実行の失敗の判定（lint-docs/tests/test.sh）を、workflow から取り出した run と
-# 実物の markdownlint-cli・yamllint（workflow の既定の版）で検査する回帰テスト。ubuntu（bash 5）と macOS（/bin/bash 3.2）で動かす。
+# 実物の markdownlint-cli・yamllint（workflow の既定の版）で検査する回帰テスト。ubuntu（bash 5）と macOS（/bin/bash 3.2。main への push だけ）で動かす。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
 # この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
@@ -20,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

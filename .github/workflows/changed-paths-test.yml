@@ -2,7 +2,7 @@ name: changed-paths test
 
 # changed-paths の判定を、実際の git 履歴で作ったリポジトリに対して検査する回帰テスト
 # （changed-paths/tests/test.sh）。run=false は消費側の必須チェック内の処理を省略させるので、
-# 誤って false を返す回帰を ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。
+# 誤って false を返す回帰を ubuntu（bash 5）と macOS（/bin/bash 3.2。main への push だけ）で止める。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # Windows の Git Bash はテストの前提（chmod による読み取り失敗の再現など）が成り立たないため、
 # 対象外とする（Windows での動作は PR ごとの実機確認で見る）。
@@ -23,7 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

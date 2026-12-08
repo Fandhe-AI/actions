@@ -175,8 +175,8 @@ main の古い run を cancel する設定を入れるときは、先にこの�
 ## テスト
 
 `main-red-issue/tests/test.sh` が `gh` を差し替えて検査します（`jq` が要ります）。`main-red-issue/` を変更した PR では
-`.github/workflows/main-red-issue-test.yml` が、main への push では `.github/workflows/main-full-check.yml` が、
-ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行します。
+`.github/workflows/main-red-issue-test.yml` が ubuntu（bash 5）で、main への push では `.github/workflows/main-full-check.yml` が
+ubuntu と macOS（`/bin/bash` 3.2）で実行します。
 
 ```bash
 bash main-red-issue/tests/test.sh "$(command -v bash)" main-red-issue/main-red-issue.sh
