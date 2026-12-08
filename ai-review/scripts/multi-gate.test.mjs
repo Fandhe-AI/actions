@@ -400,7 +400,7 @@ const marker = (o = {}) => {
 const bot = (body, createdAt = '2026-12-08T00:05:00Z') => ({ body, createdAt, author: { login: 'github-actions' } });
 
 // reviews: 取得ごとの PR レビューの列（配列の配列。最後の要素を以降も返す）。Error を入れるとその回は例外
-async function wait({ reviews = [[]], comments = [], env = {}, pages = null } = {}) {
+async function wait({ reviews = [[]], comments = [], env = {}, pages = null, delayMs = 0 } = {}) {
   const calls = { reviews: 0, comments: 0, failed: [], summary: '', warnings: [] };
   const saved = { ...process.env };
   try {
@@ -416,6 +416,7 @@ async function wait({ reviews = [[]], comments = [], env = {}, pages = null } = 
           return { repository: { pullRequest: { comments: { pageInfo: { hasPreviousPage: false }, nodes: comments } } } };
         }
         assert.match(query, /reviews\(last: 100, before: \$cursor\)/);
+        if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
         if (pages) {
           // pages: 新しい順のページの列（cursor は次に返すページの番号）
           const i = vars.cursor === null ? 0 : Number(vars.cursor);
@@ -566,4 +567,26 @@ test('待ち: rate limit の 403 は一時的な失敗として再試行する',
   const c2 = await wait({ env: { WAIT_SECONDS: '5', POLL_SECONDS: '0.01' }, reviews: [gqlLimited, [bot(marker())]] });
   ok(c2);
   assert.equal(c2.reviews, 2);
+});
+
+test('待ち: 遡りの取得にも締切（上限 + 2 分）を掛け、締切を過ぎたら打ち切って判定する', async () => {
+  // 上限 0 秒・締切 120 秒。1 ページ 0.05 秒 × 20 ページなら締切内なので全部読む
+  const spam = (n) => Array.from({ length: n }, () => ({ body: 'x', createdAt: '2026-12-08T00:10:00Z', author: { login: 'someone' } }));
+  const many = Array.from({ length: 25 }, () => spam(100));
+  const c = await wait({ pages: many, delayMs: 1 });
+  ok(c);
+  assert.equal(c.reviews, 20, '遡りの上限（20 ページ）で止まらない');
+  // 締切を過ぎていれば 1 ページも読まずに打ち切る（WAIT_SECONDS を負の締切になる値にはできないので、上限 + 2 分を待てない代わりに
+  // Date.now を進めて確かめる）
+  const realNow = Date.now;
+  let calls = 0;
+  Date.now = () => { calls += 1; return realNow() + (calls > 1 ? 10 * 60 * 1000 : 0); };
+  try {
+    const c2 = await wait({ pages: [[bot(marker({ blocking: '1' }))]] });
+    ok(c2);
+    assert.equal(c2.reviews, 0);
+    assert.ok(c2.warnings.some((w) => /締切で打ち切りました/.test(w)), c2.warnings.join('\n'));
+  } finally {
+    Date.now = realNow;
+  }
 });

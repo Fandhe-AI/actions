@@ -393,12 +393,21 @@ jobs:
             // 10 分以上前の投稿に届いたら止める（通常は 1 リクエスト）。件数で区切らないのは、PR の参加者が
             // 投稿を積んで本物のマーカーを読む範囲の外へ押し出せないようにするため。遡りの上限は 20 ページ
             const MAX_PAGES = 20;
+            // 取得全体の締切（待ちの上限 + 2 分）。各リクエストの上限時間も締切までに収め、締切を過ぎたら遡りを
+            // 打ち切って、それまでに読めた分で判定する（gate の timeout-minutes に達して失敗しないため）
+            const start = Date.now();
+            const hardDeadline = start + waitMs + 120 * 1000;
             const updatedAt = Date.parse(process.env.PR_UPDATED_AT ?? '');
             const boundary = Number.isFinite(updatedAt) ? updatedAt - 10 * 60 * 1000 : null;
             const read = async field => {
               const out = [];
               let cursor = null;
               for (let page = 0; page < MAX_PAGES; page += 1) {
+                const left = hardDeadline - Date.now();
+                if (left <= 0) {
+                  core.warning(`PR の ${field} の取得を締切で打ち切りました`);
+                  return out;
+                }
                 const res = await github.graphql(
                   `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
                     repository(owner: $owner, name: $repo) {
@@ -410,7 +419,7 @@ jobs:
                       }
                     }
                   }`,
-                  { owner: context.repo.owner, repo: context.repo.repo, number: prNumber, cursor, request: { signal: AbortSignal.timeout(30000) } },
+                  { owner: context.repo.owner, repo: context.repo.repo, number: prNumber, cursor, request: { signal: AbortSignal.timeout(Math.max(1000, Math.min(30000, left))) } },
                 );
                 const conn = res?.repository?.pullRequest?.[field];
                 const nodes = conn?.nodes ?? [];
@@ -450,7 +459,6 @@ jobs:
             const permanent = e =>
               !rateLimited(e)
               && ([401, 403, 404].includes(e?.status) || (Array.isArray(e?.errors) && e.errors.some(x => ['FORBIDDEN', 'NOT_FOUND'].includes(x?.type))));
-            const start = Date.now();
             let readable = false;
             for (;;) {
               const final = Date.now() - start >= waitMs;

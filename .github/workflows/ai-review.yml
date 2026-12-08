@@ -2031,8 +2031,11 @@ jobs:
   # 指摘数）を付ける。ai-review-multi.yml の ai-review-gate は local-llm を needs に入れず、このマーカーを
   # PR レビューから読んで判定する。
   # local-llm の構成（openai-compatible・fixed-home-dir: true・inline-comments: false）に限り、review が結果を
-  # 作る前に失敗した（時間切れ・接続不可など。needs.review.result == 'failure' で結果なし）ときも、「未完了」の
-  # 総括を投稿する（gate が 30 分の待ちの上限まで待たずに「未実施」と判定できるようにするため）。
+  # 作る前に失敗した（要求の上限〔api-review.mjs〕での時間切れ・接続不可など。needs.review.result == 'failure' で
+  # 結果なし）ときも、「未完了」の総括を投稿する（gate が 30 分の待ちの上限まで待たずに「未実施」と判定できるように
+  # するため）。review ジョブ自体の timeout-minutes 超過・取り消し（cancelled）では投稿しない（取り消しは新しい
+  # push による run の取り消しと区別できず、取り消された run へ投稿しないため。要求の上限はジョブの timeout より
+  # 短いので、通常の時間切れは failure になる）。gate はその場合 30 分の上限まで待って「未実施」として通す。
   # ほかの構成は従来どおり結果があるときだけ投稿する
   post_feedback:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}

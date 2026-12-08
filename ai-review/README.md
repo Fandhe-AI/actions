@@ -562,10 +562,12 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 - 権限: gate は `pull-requests: read` だけ。利用側が multi に渡す `pull-requests: write` の範囲内なので、
   利用側の `permissions:` の変更は要らない（ジョブ一覧 API の `actions: read`・check-runs の `checks: read` は
   利用側が渡していないため使わない）
-- 待ち: step の開始から最大 30 分（`WAIT_SECONDS`）、60 秒ごと（`POLL_SECONDS`）に確かめる（通常 1 リクエスト。rate limit は再試行する）。gate の
+- 待ち: step の開始から最大 30 分（`WAIT_SECONDS`）、60 秒ごと（`POLL_SECONDS`）に確かめる（通常 1 リクエスト。rate limit は再試行する）。遡りの取得にも締切（上限 + 2 分）を掛け、締切を過ぎたら取得を打ち切って判定する。gate の
   `timeout-minutes` は 40。`createReview` が失敗して issue コメントへ退避した結果は、上限のときにだけ読む
-- local-llm が結果を作る前に失敗した（時間切れ・接続不可など）ときは、`post_feedback` が「未完了」の総括を
-  `completed=false` で投稿するので、gate は上限まで待たずに「未実施」と判定する
+- local-llm が結果を作る前に失敗した（要求の上限〔`api-review.mjs`〕での時間切れ・接続不可など。`review` の結果が
+  `failure`）ときは、`post_feedback` が「未完了」の総括を `completed=false` で投稿するので、gate は上限まで待たずに
+  「未実施」と判定する。`review` ジョブ自体の `timeout-minutes` 超過・取り消し（`cancelled`）では投稿しないので、gate は
+  上限まで待って「未実施」として通す（要求の上限はジョブの timeout より短いので、通常の時間切れは `failure` になる）
 
 | local-llm の結果（同じ run・attempt） | gate |
 |---|---|
