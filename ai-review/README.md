@@ -822,7 +822,9 @@ multi の `ai-review-gate` は、local-llm の結果を判定に含めるが、�
 （「local-llm の判定」節の表）。codex・antigravity のように「実行して通ったときだけ成功」とはしない。
 
 - 受容する設計: local-llm が未完了・失敗・時間切れのとき、または codex と antigravity の終了後 30 分以内に
-  結果が出ないときは、「未実施」として gate が緑になる。30 分を過ぎてから出た P0/P1 では止めない
+  結果が出ないときは、「未実施」として gate が緑になる。30 分を過ぎてから出た P0/P1 では止めない。
+  「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・取り消し・skipped・
+  入力 `local-llm: false`・完了だが指摘の数が無い〔`blocking=none`〕・PR レビューを読めない・run 等を特定できない）
 - 根拠: オーナー決定 2026-12-08（マージが止まるのを避ける。Fandhe-AI/actions#512）。local-llm は
   `needs` に入れず、`llm` のランナーや接続先が止まっても gate を最大 24 時間止めない
 - 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは
