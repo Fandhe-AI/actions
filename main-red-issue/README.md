@@ -74,6 +74,10 @@ cancel していても、新しい push に置き換えられた run では通�
 
 - `gh` CLI が runner に導入済み（GitHub ホステッド runner は導入済み。self-hosted runner は要確認）。Linux と macOS で
   検証している（Windows は検証していない）
+- runner はリポジトリの可視性で選ぶ（[`docs/runner-policy.md`](../docs/runner-policy.md)）。public リポジトリは
+  `ubuntu-latest`、private リポジトリは汎用のセルフホストランナーのプール `[self-hosted, gha-pool]`（下の「セットアップ」の例の
+  `runs-on` を書き換える）。`self-hosted` 単独や `[self-hosted, linux, x64]` は書かない（drain で `gha-pool` を外した
+  runner にも割り当たる）
 - 対象リポジトリで Issues が有効であること
 - ジョブに `actions: read`・`contents: read`・`issues: write` の permissions があること（`github.token` だけを使う。PAT は
   不要）。`contents: read` は、監視するブランチの ref を読み、同じ名前のタグが無いことを確かめるため（観測の「タグ」。
@@ -128,7 +132,10 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest # 監視する workflow と同じ値にする
+    # runner はリポジトリの可視性で決める（docs/runner-policy.md）
+    #   public リポジトリ : ubuntu-latest
+    #   private リポジトリ: [self-hosted, gha-pool]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
