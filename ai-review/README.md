@@ -826,7 +826,7 @@ multi の `ai-review-gate` は、local-llm の結果を判定に含めるが、�
   「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・取り消し・skipped・
   入力 `local-llm: false`・完了だが指摘の数が無い〔`blocking=none`〕・PR レビューを読めない・run 等を特定できない）
 - 根拠: オーナー決定 2026-12-08（マージが止まるのを避ける。Fandhe-AI/actions#512）。local-llm は
-  `needs` に入れず、`llm` のランナーや接続先が止まっても gate を最大 24 時間止めない
+  `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように割り当て待ちで gate が最大 24 時間止まることはない
 - 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは
   fork の PR と `skip-branch-prefixes` の一致だけ）。local-llm はこの 2 つに加えて見る補助の層
 - **残留リスク**: local-llm だけが見つけた P0/P1 は、local-llm が完走しなかった・30 分を過ぎた PR では
