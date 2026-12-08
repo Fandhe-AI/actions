@@ -450,7 +450,9 @@ claude・grok や、multi と別の接続方式の local LLM〔variable 方式�
 - gate の対象の provider（現在は codex と antigravity。2026-12-06 に gemini から置き換え）はすべて必須。
   `ai-review-gate` はそれらがレビューを実行して通ったときだけ成功し、skip を認めるのは fork の PR と
   `skip-branch-prefixes` の一致だけ（fail-closed）
-- local-llm（`openai-compatible`。#368）は 2026-12-08 から gate の判定に入る（Phase 3「local-llm の必須化」）。
+- local-llm（`openai-compatible`。#368）は 2026-12-08 から gate の判定に含める。codex・antigravity のような
+  必須の provider とは違い、完走して P0/P1 を出したときだけ止める形で、未実施は通す（決定時の呼び名
+  「Phase 3: local-llm の必須化」の「必須」は、この意味で読む。受容した点は「local-llm の判定の受容済み残留リスク」節）。
   マージを止めるのは、local-llm が最後までレビューしてブロック対象（P0/P1 など）の指摘を出したときだけで、
   時間切れ・接続不可・未完了・失敗・取り消し・skipped・入力 `local-llm: false`・待ちの上限は「未実施」として
   gate を通す（gate の Summary に理由を出す）。gate の `needs` には入れず、codex・antigravity の後に最大 30 分
@@ -813,6 +815,22 @@ signal は無い。したがってこの入力を指定したリポジトリで�
 指定しないリポジトリ（既定は空）ではこの経路は存在しない。判定不能時に skip 側へ倒す
 fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベル等）による **skip** の新設は
 受容範囲外である（fail-closed な制限である `collaborators-only` は除く。次節）。
+
+### local-llm の判定の受容済み残留リスク（2026-12-08 オーナー決定）
+
+multi の `ai-review-gate` は、local-llm の結果を判定に含めるが、結果が出なかったときは「未実施」として通す
+（「local-llm の判定」節の表）。codex・antigravity のように「実行して通ったときだけ成功」とはしない。
+
+- 受容する設計: local-llm が未完了・失敗・時間切れのとき、または codex と antigravity の終了後 30 分以内に
+  結果が出ないときは、「未実施」として gate が緑になる。30 分を過ぎてから出た P0/P1 では止めない
+- 根拠: オーナー決定 2026-12-08（マージが止まるのを避ける。Fandhe-AI/actions#512）。local-llm は
+  `needs` に入れず、`llm` のランナーや接続先が止まっても gate を最大 24 時間止めない
+- 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは
+  fork の PR と `skip-branch-prefixes` の一致だけ）。local-llm はこの 2 つに加えて見る補助の層
+- **残留リスク**: local-llm だけが見つけた P0/P1 は、local-llm が完走しなかった・30 分を過ぎた PR では
+  マージ候補まで届く。これを承知のうえで受容している
+- 受容範囲外: codex・antigravity を `needs` から外す・「未実施」で通す、local-llm 以外の provider に同じ扱いを広げる、
+  local-llm が 30 分以内に完走して出した P0/P1 を通す変更
 
 ### actor 判定（`collaborators-only`）の導入（2026-10-14 オーナー判断）
 
