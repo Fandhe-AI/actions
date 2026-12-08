@@ -283,7 +283,7 @@ workspace の外の path 依存を持つ member は、その先が変わった�
 `rust-affected/tests/test.sh` で、判定（`affected.sh`）を偽の cargo の固定の JSON と実際の cargo workspace に対して、
 action の本体（`action.sh`）を偽の判定と実際の判定に対して検査します。`rust-affected/` か `changed-paths/changed-paths.sh` を
 変更した PR では `.github/workflows/rust-affected-test.yml` が、main への push では
-`.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行します。手元では次のように実行します（cargo の無い環境では `RUST_AFFECTED_TEST_NO_CARGO=1` で cargo を使う検査を省けます）。
+`.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2。macOS は main への push だけで、PR では ubuntu だけ）で実行します。手元では次のように実行します（cargo の無い環境では `RUST_AFFECTED_TEST_NO_CARGO=1` で cargo を使う検査を省けます）。
 
 ```bash
 bash rust-affected/tests/test.sh "$(command -v bash)" rust-affected/affected.sh

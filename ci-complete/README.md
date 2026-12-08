@@ -61,7 +61,7 @@ uses: Fandhe-AI/actions/ci-complete@latest
 
 判定は `ci-complete/tests/test.sh` で検査する。`.github/workflows/ci-complete-test.yml` が、PR では
 `ci.yml` から（変更パスで判定して）、main への push では `main-full-check.yml` から呼ばれ、
-ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行される。手元では次で実行できる。
+ubuntu（bash 5）と macOS（`/bin/bash` 3.2。macOS は main への push だけで、PR では ubuntu だけ）で実行される。手元では次で実行できる。
 
 ```bash
 bash ci-complete/tests/test.sh "$(command -v bash)" ci-complete/ci-complete.sh

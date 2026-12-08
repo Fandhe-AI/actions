@@ -162,7 +162,7 @@ glob の書式:
 
 判定は `changed-paths/tests/test.sh` で、実際の git 履歴を使った一時リポジトリに対して検査します。
 `changed-paths/` を変更した PR では、`.github/workflows/changed-paths-test.yml` が、main への push では
-`.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行します。手元では次のように実行します。
+`.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2。macOS は main への push だけで、PR では ubuntu だけ）で実行します。手元では次のように実行します。
 
 ```bash
 bash changed-paths/tests/test.sh "$(command -v bash)" changed-paths/changed-paths.sh
