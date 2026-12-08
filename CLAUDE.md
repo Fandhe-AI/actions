@@ -64,6 +64,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 - PR では `ci.yml` の `changes` が `.github/ci/select-tests.sh` の MAP で走らせるテストを選んで呼ぶ。main への push では `main-full-check.yml` が全部を呼ぶ
 - 部品のテストを足すときは 4 か所を揃える: MAP・`changes` の outputs・呼び出しジョブ・`ci-complete` の needs
 - `validate-manifests.yml` は `ci.yml` から呼ばない（check 名が変わり、必須の `validate manifests` が出なくなる）
+- PR では ubuntu だけで走らせる。macOS の matrix は `os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}` で切り替え、main への push（`main-full-check.yml`）だけで走らせる（2026-12-08 の組織の CI 方針。赤は `main-red-notify.yml` が Issue にする）。`main-full-check.yml` の `cancel-in-progress` は false
 
 ### implement-issue-tree の args（aggregateChecks）
 

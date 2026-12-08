@@ -3,7 +3,7 @@ name: rust-base-ci test
 # rust-base-ci.yml の skip-globs / affected-mode（rust-base-ci/tests/test.sh）を、workflow から取り出した step の
 # 定義と run で検査する回帰テスト。新しい step が既定の input で動かない形か、既存の step に足した条件が既定で
 # 真になる形か、範囲を絞った cargo test のコマンドと affected-mode の検証を確かめる。ubuntu（bash 5）と
-# macOS（/bin/bash 3.2）で動かす。式の評価と、step の skip でジョブが success になることは、GitHub の上で
+# macOS（/bin/bash 3.2。main への push だけ）で動かす。式の評価と、step の skip でジョブが success になることは、GitHub の上で
 # 呼び出し側から動かして確かめる（このテストの対象外）。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
@@ -23,7 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

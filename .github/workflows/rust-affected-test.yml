@@ -2,7 +2,7 @@ name: rust-affected test
 
 # rust-affected の依存グラフの計算を、実際の cargo workspace と固定の JSON で検査する回帰テスト
 # （rust-affected/tests/test.sh）。再テストする crate を落とすと消費側の必須チェックのテストが漏れるので、
-# ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。cargo は runner に入っているものを使い、外部の crate は使わない。
+# ubuntu（bash 5）と macOS（/bin/bash 3.2。main への push だけ）で止める。cargo は runner に入っているものを使い、外部の crate は使わない。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
 # この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
@@ -22,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

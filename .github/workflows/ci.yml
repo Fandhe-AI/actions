@@ -9,6 +9,8 @@ name: ci
 # （job ID は対応表と一致させる。ci-complete は needs に無い ID を不合格にする）。
 # validate-manifests.yml は呼ばない（呼ぶと check 名が変わり、必須の `validate manifests` が報告されなくなる）。
 # main への push は main-full-check.yml が全部を実行するので、この workflow は pull_request だけで起動する。
+# 呼ばれる *-test.yml の macOS の matrix は PR では走らない（github.event_name で ubuntu だけにする）。macOS は
+# main への push の main-full-check.yml だけで走り、赤は main-red-notify が Issue にする。
 
 # base が main の PR だけで起動する（branches: [main]）。skip 判定は base との差分に依存するので、別の base で
 # 出した ci-complete を main 向けの判定に使わせないため。main 以外の base の PR には ci-complete が付かず、

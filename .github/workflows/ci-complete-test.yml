@@ -1,7 +1,7 @@
 name: ci-complete test
 
 # ci-complete の判定の回帰テスト（ci-complete/tests/test.sh）。skip を誤って合格にすると
-# 必須チェックが fail-open になるので、ubuntu（bash 5）と macOS（/bin/bash 3.2）で止める。
+# 必須チェックが fail-open になるので、ubuntu（bash 5）と macOS（/bin/bash 3.2。main への push だけ）で止める。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # on.pull_request は付けない。PR では ci.yml が変更パスで判定して workflow_call で呼び、
 # main への push では main-full-check.yml が呼ぶ。
@@ -18,7 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

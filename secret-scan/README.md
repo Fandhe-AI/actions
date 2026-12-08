@@ -120,7 +120,7 @@ Secrets・Outputs は無い。ジョブの permissions は `contents: read`。
 
 ## テスト
 
-`secret-scan/tests/test.sh` が、一時ディレクトリに作ったリポジトリで検出・非検出・除外・ログに値やパスが出ないこと・取得の失敗の exit 2・陰性対照を検査する。`secret-scan-test.yml` が `secret-scan/` の変更を含む PR で ubuntu（bash 5）と macOS（`/bin/bash` 3.2）で実行し、`main-full-check.yml` が main への push で実行する。
+`secret-scan/tests/test.sh` が、一時ディレクトリに作ったリポジトリで検出・非検出・除外・ログに値やパスが出ないこと・取得の失敗の exit 2・陰性対照を検査する。`secret-scan-test.yml` が `secret-scan/` の変更を含む PR で ubuntu（bash 5）で実行し、`main-full-check.yml` が main への push で ubuntu と macOS（`/bin/bash` 3.2）で実行する。
 
 ```bash
 bash secret-scan/tests/test.sh "$(command -v bash)" secret-scan/scripts

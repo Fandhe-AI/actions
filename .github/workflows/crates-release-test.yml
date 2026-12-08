@@ -1,7 +1,8 @@
 name: crates-release test
 
 # crates-release のスクリプトと reusable workflow の回帰テスト。
-#   scripts-test  crates-release/tests/test.sh（cargo・curl 等はスタブ）。ubuntu（bash 5）と macOS（/bin/bash 3.2）
+#   scripts-test  crates-release/tests/test.sh（cargo・curl 等はスタブ）。ubuntu（bash 5）と macOS（/bin/bash 3.2）。
+#                 macOS は main への push だけ（PR では ubuntu だけ。dry-run の build-runners も同じ）
 #   dry-run       crates-release/tests/fixture（2 クレート）に対し、本体を mode: dry-run-only で実際に呼ぶ。
 #                 package・build・verify が実 cargo で通ることを確かめる。publish ジョブは if で skipped になり、
 #                 OIDC の取得・environment への接触は起きない。secrets は渡さず、fixture は公開しない名前を使う。
@@ -25,7 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # PR（ci.yml から呼ぶ）では ubuntu だけ、main への push（main-full-check.yml から呼ぶ）では macOS も。
+        # github は呼び出し元の context。pull_request 以外の event では両方にする（安全側）
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -57,4 +60,5 @@ jobs:
       workspace-dir: crates-release/tests/fixture
       cargo-config-sha256: absent
       rust-toolchain-sha256: ebc5360fd3b6b35d0578ec1607d2a671e74fa5c3527a7fee576e15e57eed175d
-      build-runners: '["ubuntu-latest","macos-latest"]'
+      # PR では ubuntu だけ、main への push（main-full-check.yml）では macOS も（scripts-test の matrix と同じ切り替え）
+      build-runners: ${{ github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]' }}
