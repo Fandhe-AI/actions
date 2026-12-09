@@ -272,13 +272,12 @@ function reviewJobIfs() {
 // multi の provider のジョブ（ai-review.yml を呼ぶもの）
 const callerJobs = [...PROVIDERS, 'local-llm'];
 
-test('gate の runs-on は gate-runner → post-feedback-runner → 可視性の既定の順・gate-runner は provider へ渡さない', () => {
+test('gate の runs-on は gate-runner → 可視性の既定（private は ai-review-light）の順・gate-runner は provider へ渡さない', () => {
   const b = jobBlock('ai-review-gate');
   const runsOn = b.filter((l) => /^ {4}runs-on: /.test(l));
   assert.deepEqual(runsOn, [
     "    runs-on: ${{ inputs.gate-runner != '' && (startsWith(inputs.gate-runner, '[') && fromJSON(inputs.gate-runner) || inputs.gate-runner)"
-      + " || inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner)"
-      + " || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}",
+      + " || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}",
   ]);
   // gate-runner は gate だけの input（preflight / post_feedback は post-feedback-runner のまま）
   for (const p of [...PROVIDERS, 'local-llm']) {
@@ -293,10 +292,24 @@ test('gate の runs-on は gate-runner → post-feedback-runner → 可視性の
   assert.ok(def.includes('required: false'), 'gate-runner が required');
   assert.ok(def.includes('default: ""'), 'gate-runner の既定が空でない');
   // gate の step は input を run: へ埋め込まない（runs-on が呼び出し側の値で決まるため。env 経由だけ）
-  const gate = b.join('\n');
-  const runs = gate.split(/^ {8}run: \|$/m).slice(1).map((r) => r.split(/^ {6}- /m)[0]);
+  // run: はブロック（| / >）でもインラインでも拾う（インラインは同じ行、ブロックは続く深い字下げの行）
+  const runs = [];
+  for (let i = 0; i < b.length; i += 1) {
+    const m = b[i].match(/^ {8}run:(.*)$/);
+    if (!m) continue;
+    const body = [m[1]];
+    if (/^\s*[|>][-+]?\s*$/.test(m[1])) {
+      for (let j = i + 1; j < b.length && (/^ {10}/.test(b[j]) || b[j].trim() === ''); j += 1) body.push(b[j]);
+    }
+    runs.push(body.join('\n'));
+  }
   assert.ok(runs.length >= 1, 'gate の run: が見つからない');
   for (const r of runs) assert.doesNotMatch(r, /\$\{\{/, 'gate の run: に式を埋め込んでいる');
+  // gate は PR のコードを取得しない: step の uses は actions/github-script だけ（actions/checkout などを使わない）
+  const uses = b.filter((l) => /^ {6}(- )? {0,2}uses: /.test(l)).map((l) => l.replace(/^.*uses: /, '').split('@')[0]);
+  assert.ok(uses.length >= 1, 'gate の uses が見つからない');
+  for (const u of uses) assert.equal(u, 'actions/github-script', `gate が ${u} を使っている（PR のコードを取得しない前提）`);
+  assert.ok(!b.some((l) => /git (clone|fetch|checkout)|gh pr checkout/.test(l)), 'gate が git で PR のコードを取得している');
 });
 
 test('multi の provider のジョブは呼び出し側に if: を持たない（止めても check が子ジョブ名で出る）', () => {
@@ -615,5 +628,17 @@ test('待ち: 遡りの取得にも締切（上限 + 2 分）を掛け、締切�
     assert.ok(c2.warnings.some((w) => /締切で打ち切りました/.test(w)), c2.warnings.join('\n'));
   } finally {
     Date.now = realNow;
+  }
+});
+
+test('ai-review.yml の preflight / post_feedback の既定は private が ai-review-light・public が ubuntu-latest', () => {
+  const single = readFileSync(join(dirname(workflowPath), 'ai-review.yml'), 'utf8').split('\n');
+  const expected = "    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner)"
+    + " || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}";
+  for (const job of ['preflight', 'post_feedback']) {
+    const at = single.indexOf(`  ${job}:`);
+    assert.ok(at >= 0, `ai-review.yml に ${job} が無い`);
+    const runsOn = single.slice(at + 1).find((l) => /^ {4}runs-on: /.test(l));
+    assert.equal(runsOn, expected, `${job} の runs-on が想定と違う`);
   }
 });

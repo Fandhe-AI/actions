@@ -413,8 +413,14 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
 - `runner` の既定値: agentic provider は provider 名と同名の用途ラベル（`codex` / `claude`
   / `gemini` / `antigravity`）、API provider は private リポジトリなら `gha-pool`、public なら
   `ubuntu-latest`
-- `post-feedback-runner` の既定値: private なら `gha-pool`、public なら `ubuntu-latest`
-- `gha-pool` は汎用のセルフホストランナーのプール用ラベル。private リポジトリで既定のまま使うなら、
+- `post-feedback-runner` の既定値: private なら `ai-review-light`、public なら `ubuntu-latest`。multi の
+  `ai-review-gate` の既定（`gate-runner`）も同じ（`post-feedback-runner` には従わない）
+- `ai-review-light` は資格情報を持たない軽量のセルフホストランナーのラベル（preflight・post_feedback・gate は
+  資格情報に触れず、PR のコードを checkout・実行しない）。private リポジトリで既定のまま使うなら、そのランナーに
+  `ai-review-light` を付けておく（ワークフロー制限付きのグループに置くなら、`ai-review.yml` と `ai-review-multi.yml` の
+  行が要る。下記「ワークフロー制限」）。付けない org では `post-feedback-runner` / `gate-runner` で別のラベルを渡す。
+  既定のまま `ai-review-light` の付いたランナーが 1 台も無い org で使うと、これらのジョブは割り当て先がなく待ち続ける
+- `gha-pool` は汎用のセルフホストランナーのプール用ラベル（API provider の review の private の既定）。private リポジトリで既定のまま使うなら、
   セルフホストランナーに `gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を
   付けるか、`runner` / `post-feedback-runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
 
@@ -601,8 +607,8 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
   本物を隠せない）
 - 今の attempt の結果が上限までに出ないときは、同じ run の前の attempt のうち最後の結果を使う（gate だけを
   re-run したときに、前の attempt で出た指摘を素通りさせないため）。今の attempt の結果があればそちらを使う
-- 待ちの間、gate は資格情報に触れないジョブ用の runner（既定: private は `gha-pool`、public は `ubuntu-latest`。
-  `gate-runner` で gate だけ別の runner へ分けられる）を 1 本占有する。`gha-pool` が待ちの gate で埋まると local-llm の `post_feedback` も同じプールで待つが、gate は
+- 待ちの間、gate は資格情報に触れないジョブ用の runner（`gate-runner`。既定: private は `ai-review-light`、public は
+  `ubuntu-latest`）を 1 本占有する。そのランナーが待ちの gate で埋まると local-llm の `post_feedback` も同じラベルで待つが、gate は
   上限で「未実施」として通る（止まり続けはしない）。その間に local-llm が出した P0/P1 は gate に届かない
   （「上限の後に出た P0/P1 では止めない」の 1 つ）
 - `ai-review-multi.yml` を SHA で固定して呼ぶ repo は、SHA を上げるまで旧挙動（gate は local-llm を見ない）
@@ -617,8 +623,8 @@ workflow が決め、利用側からは変えない。
 | `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り）。`ai-review.yml` の同名 input と同じ（受容済み残留リスク） |
 | `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
-| `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner。`gate-runner` を渡したときは gate にはそちらが優先する |
-| `gate-runner` | - | （空 → `post-feedback-runner` と同じ） | `ai-review-gate` だけの runner。単一ラベルまたは JSON 配列。gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有するので、待つだけの用途の runner へ分けるときに使う。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
+| `post-feedback-runner` | - | （空 → private: `ai-review-light` / public: `ubuntu-latest`） | 資格情報に触れないジョブのうち、各 provider の `preflight` / `post_feedback` の runner（`ai-review-gate` には効かない） |
+| `gate-runner` | - | （空 → private: `ai-review-light` / public: `ubuntu-latest`） | `ai-review-gate` の runner。単一ラベルまたは JSON 配列。gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有する。`post-feedback-runner` には従わない。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
 | `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する） |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
@@ -651,9 +657,9 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
   照合されるのはジョブを**直接定義している** workflow。`review` ジョブは `ai-review.yml` に定義されて
   いるので、入れ子でも照合の対象は `ai-review.yml` の行になる。`ai-review-multi.yml` の行は要らない
 - 本 workflow の `ai-review-gate` は `ai-review-multi.yml` に定義されるので、`ai-review.yml` だけを許可した
-  グループでは動かない。gate と各 provider の `preflight` / `post_feedback` は `post-feedback-runner`
-  （既定 `gha-pool` / `ubuntu-latest`）で動き、資格情報を持つランナーのグループを使わない
-- `gate-runner`（または `post-feedback-runner`）で gate をワークフロー制限付きのグループのランナーへ向けるときは、
+  グループでは動かない。各 provider の `preflight` / `post_feedback` は `post-feedback-runner`、gate は `gate-runner`
+  （どちらも既定は private が `ai-review-light`・public が `ubuntu-latest`）で動き、資格情報を持つランナーは使わない
+- gate をワークフロー制限付きのグループのランナー（既定の `ai-review-light` を含む）へ向けるときは、
   そのグループの「Selected workflows」に `ai-review-multi.yml` の行（`@refs/tags/latest` など、呼び出しと同じ ref）を
   足す。無いと gate は割り当て待ちのまま進まない。gate の step は本 workflow の bash と actions のスクリプトだけで、
   PR のコードを checkout・実行せず、input を `run:` へ埋め込まない（runs-on は呼び出し側の値で決まり、fork の PR からも
@@ -681,7 +687,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `reviewer-id` | - | （空。provider 名。`openai-compatible` は `llm`） | インライン指摘の識別マーカーに使う reviewer 識別子（英小文字・数字・ハイフン、32 文字以内）。同一 provider を複数ジョブで使う場合は必ず分ける |
 | `reviewer-name` | - | （空。Codex/Claude/Gemini/Antigravity/Grok/LLM） | PR レビュー見出しの表示名 |
 | `runner` | - | （空 → 既定ロジック） | review ジョブの runner。単一ラベルまたは JSON 配列（既定は「runner の切り替え」節。API provider の private は `gha-pool`） |
-| `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `gha-pool` / public: `ubuntu-latest`。`gha-pool` の付いたランナーが無いと待ち続ける） |
+| `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `ai-review-light` / public: `ubuntu-latest`。`ai-review-light` の付いたランナーが無いと待ち続ける） |
 | `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-medium`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex・claude は `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini・antigravity は非対応（antigravity は `model` の slug の末尾で選ぶ） |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。codex は 0.131.0 以上（`--ephemeral` のため）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
@@ -884,7 +890,7 @@ review ジョブが write 権限の無いイベント発生者で動くのを防
 |---|---|---|
 | review ジョブが `skipped`（PR コメントも出ない） | 資格情報未設定、または fork からの PR。`preflight` 失敗による連鎖 skip（actor 判定等）の場合は次行を参照 | 「セットアップ」3 で variable/secret を設定する。fork PR は仕様上実行しない |
 | `preflight` が「write 以上の権限を持たない」で失敗 | write 未満のユーザー、または `allowed-bot-actors` にない bot が起こしたイベント | write 以上の collaborator が追加 push するか close→reopen する（re-run では actor が変わらず通らない）。bot を恒常的に許可するなら `allowed-bot-actors` に追加する |
-| ジョブが `Waiting for a runner` のまま進まない | runner が未登録・runner group 未許可、または既定の用途ラベル（`codex` / `claude` / `gemini` / `antigravity`）を持つ runner が無い。`preflight` / `post_feedback`（private）・API provider の review（private）なら `gha-pool` を持つ runner が無い | runner group 設定を確認し、runner にラベルを追加するか `runner` / `post-feedback-runner` 入力で既存ラベルを指定する（`docs/self-hosted-runner.md`） |
+| ジョブが `Waiting for a runner` のまま進まない | runner が未登録・runner group 未許可、または既定の用途ラベル（`codex` / `claude` / `gemini` / `antigravity`）を持つ runner が無い。`preflight` / `post_feedback` / multi の gate（private）なら `ai-review-light`、API provider の review（private）なら `gha-pool` を持つ runner が無い。ワークフロー制限付きのグループのランナーなら、gate のために `ai-review-multi.yml` の行も要る | runner group 設定を確認し、runner にラベルを追加するか `runner` / `post-feedback-runner` / `gate-runner` 入力で既存ラベルを指定する（`docs/self-hosted-runner.md`） |
 | `sudo -n true` の fail-closed 検証で失敗する | ジョブ実行ユーザーが passwordless sudo を持っている | runner のジョブユーザーを sudoers から外す |
 | `bwrap: No permissions to create a new namespace`（codex のみ） | unprivileged user namespace が禁止されている | seccomp / AppArmor プロファイルで userns 作成を許可する |
 | CLI インストールに失敗する | runner から `registry.npmjs.org` へ到達できない | runner のネットワーク・プロキシ設定を確認する |

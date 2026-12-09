@@ -56,7 +56,7 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 
 ## 2. public リポジトリ向け wrapper
 
-ai-review の `preflight` / `post_feedback` の既定 runner は、private なら `gha-pool`（汎用のセルフホストランナーのプール用ラベル）・
+ai-review の `preflight` / `post_feedback`（と multi の `ai-review-gate`）の既定 runner は、private なら `ai-review-light`（資格情報を持たない軽量のセルフホストランナーのラベル）・
 public なら `ubuntu-latest` に自動で切り替わる（`github.event.repository.private` を見て
 分岐する）。したがって **public リポジトリでも
 `post-feedback-runner` の明示指定は不要**。`runner`（review ジョブ）だけが provider 名と
@@ -102,7 +102,7 @@ self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` 
 |---|---|---|
 | `review`（`runner`） | self-hosted な sudo なし専用ラベル（既定は provider 名） | **例外の対象**。agentic の home-dir 認証・local LLM の LAN 到達性はホステッドでは成立しない |
 | `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`） | 資格情報に触れないため例外の対象外。既定値のままで方針に合致する |
-| `ai-review-gate`（multi の集約の判定。`gate-runner`、空なら `post-feedback-runner`） | 同上 | 資格情報に触れないため例外の対象外 |
+| `ai-review-gate`（multi の集約の判定。`gate-runner`） | 同上 | 資格情報に触れないため例外の対象外 |
 
 ## 3. 例外が及ばない範囲
 

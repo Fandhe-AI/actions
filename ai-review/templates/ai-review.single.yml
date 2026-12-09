@@ -7,9 +7,10 @@
 #   - codex / claude / gemini / antigravity（agentic）: provider と同名の用途ラベル（codex / claude / gemini /
 #     antigravity。antigravity は fixed-home-dir: true が要る）
 #   - grok / openai-compatible（API）: private リポジトリは gha-pool、public は ubuntu-latest
-#   - preflight / post_feedback（資格情報に触れない）: private は gha-pool、public は ubuntu-latest
-#   （gha-pool は汎用のセルフホストランナーのプール用ラベル。付いたランナーが 1 台も無いと
-#   ジョブは待ち続けるので、その場合は runner: / post-feedback-runner: で別のラベルを渡す）
+#   - preflight / post_feedback（資格情報に触れない）: private は ai-review-light、public は ubuntu-latest
+#   （gha-pool は汎用のセルフホストランナーのプール用ラベル、ai-review-light は資格情報を持たない軽量の
+#   セルフホストランナーのラベル。付いたランナーが 1 台も無いとジョブは待ち続けるので、その場合は
+#   runner: / post-feedback-runner: で別のラベルを渡す）
 # 別のラベルを使う場合は runner: に単一ラベルか JSON 配列を渡す（例: '["self-hosted","no-sudo"]'）。
 name: AI PR review
 

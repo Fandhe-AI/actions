@@ -118,7 +118,7 @@ reusable workflow ごとの runner 既定値:
 | reusable workflow | 入力 | 既定値 | 可視性での自動切替 |
 |---|---|---|---|
 | `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `gha-pool` / public: `ubuntu-latest` | あり（API provider のみ） |
-| `ai-review` | `post-feedback-runner`（preflight/post_feedback） | private: `gha-pool` / public: `ubuntu-latest` | あり |
+| `ai-review` | `post-feedback-runner`（preflight/post_feedback）・`gate-runner`（multi の gate） | private: `ai-review-light`（資格情報を持たない軽量のセルフホストランナー）/ public: `ubuntu-latest` | あり |
 | `pages-deploy` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `rust-base-ci` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `lint-docs` | `runner-label` | `ubuntu-latest` | なし（private は `gha-pool` を明示） |
