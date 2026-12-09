@@ -32,12 +32,44 @@ reusable 化により、下流が持つのは wrapper 1 ファイルだけにな
    既定でよい行は削除してよい。
    `schedule` の `cron` はテンプレートの例のまま使わず、repo ごとに時刻を変える（0 分ちょうどを
    避け、既存の repo と重ならない分にする。全 repo の一斉起動で GitHub ホステッドの同時実行枠を
-   埋めないため。2026-12-09 に分散した）
+   埋めないため。2026-12-09 に分散した）。選び方と使用中の時刻は下の「起動時刻の割り当て」を見る
 4. 書き込み権限付き PAT を Secrets へ登録する（`SUBMODULE_PAT` / `SKILLS_PAT`。
    組織シークレットが visibility: all で登録済みならリポジトリ側の作業は不要）
 5. `dependencies` / `automated` ラベルを作成する（無いと `gh pr create --label` が
    exit 1 になり同期 PR が作られない）
 6. `workflow_dispatch` で 1 回手動実行し、PR が作成されることを確認する
+
+### 起動時刻の割り当て
+
+public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で起動する。重い CI の repo
+どうしを約 40 分離し、間に軽い repo を挟んである。private repo は GitHub ホステッドの同時実行枠を
+使わないため 00:00 UTC のまま分散していない。
+
+| UTC | repo | UTC | repo | UTC | repo |
+|---|---|---|---|---|---|
+| 00:07 | fandhe-db | 01:27 | fandhe-workshop | 03:27 | fandhe-frontend |
+| 00:17 | template-skills | 01:47 | fandhe-auth | 03:47 | template-dev |
+| 00:27 | fandhe-backend | 01:57 | template-ideas | 04:07 | fandhe-silicon |
+| 00:37 | agent-util-skills | 02:07 | fandhe-ai | 04:27 | agent-specialist-skills |
+| 00:47 | fandhe-container | 02:27 | actions（`update-external-self.yml`） | 04:47 | fandhe-multi-platform |
+| 00:57 | template-articles | 02:47 | fandhe-browser | 05:07 | template-frontend-react_router |
+| 01:07 | fandhe-edge-model | 03:07 | agent-reference-skills | | |
+| 01:17 | agent-cli-skills | | | | |
+
+新しい public repo を足すときは次の順で選ぶ。
+
+1. 表に無い時刻を選ぶ。0 分ちょうどは避け、`7`・`17`・`27`…の 10 分刻みにそろえる（空きの例:
+   01:37・02:17・02:37・02:57 と、05:17 以降）。
+2. CI が重い repo（全体実行で数十 job になるもの）は、表の重い repo（fandhe-db・fandhe-container・
+   fandhe-workshop・fandhe-ai・fandhe-browser・fandhe-frontend・fandhe-silicon・
+   fandhe-multi-platform）から 30 分以上離す。05:17 以降なら空いている。
+3. Fandhe-AI/agent-cli-skills の乖離検知（`update-external-drift.yml`、08:37 UTC）は最も遅い
+   wrapper の 3 時間以上後に走る前提なので、05:37 UTC より後にする場合は乖離検知の時刻も動かす。
+4. wrapper の cron を決めたら、Fandhe-AI/actions へ別の PR を出してこの表に 1 行足す（wrapper は
+   対象の repo、この表は本 repo にあるため同じ PR にはできない）。
+
+使用中の時刻は、表のほかに各 repo の wrapper で確かめられる（例:
+`gh api repos/Fandhe-AI/<repo>/contents/.github/workflows/update-external.yml --jq .content | base64 -d | grep cron`）。
 
 ## inputs
 

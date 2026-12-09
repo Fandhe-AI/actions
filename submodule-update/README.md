@@ -24,15 +24,16 @@ git submodule を最新に追従させ、変更があれば PR を自動作成�
 
 ### 2. ワークフローファイルを作成
 
-#### 例1: 毎日 09:17 JST に submodule を更新
+#### 例1: 毎日 09:47 JST に submodule を更新
 
 ```yaml
 name: Update submodules
 
 on:
   schedule:
-    # 時刻は repo ごとにずらす（0 分ちょうどの混雑帯と、複数 repo の一斉起動を避ける）
-    - cron: '17 0 * * *'   # 00:17 UTC = 09:17 JST
+    # 時刻は repo ごとにずらす（0 分ちょうどの混雑帯と、複数 repo の一斉起動を避ける）。
+    # skills-update と併用するときは分も分ける
+    - cron: '47 0 * * *'   # 00:47 UTC = 09:47 JST
   workflow_dispatch:
 
 jobs:
