@@ -601,8 +601,8 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
   本物を隠せない）
 - 今の attempt の結果が上限までに出ないときは、同じ run の前の attempt のうち最後の結果を使う（gate だけを
   re-run したときに、前の attempt で出た指摘を素通りさせないため）。今の attempt の結果があればそちらを使う
-- 待ちの間、gate は資格情報に触れないジョブ用の runner（既定: private は `gha-pool`、public は `ubuntu-latest`）を
-  1 本占有する。`gha-pool` が待ちの gate で埋まると local-llm の `post_feedback` も同じプールで待つが、gate は
+- 待ちの間、gate は資格情報に触れないジョブ用の runner（既定: private は `gha-pool`、public は `ubuntu-latest`。
+  `gate-runner` で gate だけ別の runner へ分けられる）を 1 本占有する。`gha-pool` が待ちの gate で埋まると local-llm の `post_feedback` も同じプールで待つが、gate は
   上限で「未実施」として通る（止まり続けはしない）。その間に local-llm が出した P0/P1 は gate に届かない
   （「上限の後に出た P0/P1 では止めない」の 1 つ）
 - `ai-review-multi.yml` を SHA で固定して呼ぶ repo は、SHA を上げるまで旧挙動（gate は local-llm を見ない）
@@ -617,7 +617,8 @@ workflow が決め、利用側からは変えない。
 | `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り）。`ai-review.yml` の同名 input と同じ（受容済み残留リスク） |
 | `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
-| `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner |
+| `post-feedback-runner` | - | （空 → private: `gha-pool` / public: `ubuntu-latest`） | 資格情報に触れないジョブ（各 provider の `preflight` / `post_feedback` と `ai-review-gate`）の runner。`gate-runner` を渡したときは gate にはそちらが優先する |
+| `gate-runner` | - | （空 → `post-feedback-runner` と同じ） | `ai-review-gate` だけの runner。単一ラベルまたは JSON 配列。gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有するので、待つだけの用途の runner へ分けるときに使う。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
 | `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する） |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
@@ -652,6 +653,11 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 - 本 workflow の `ai-review-gate` は `ai-review-multi.yml` に定義されるので、`ai-review.yml` だけを許可した
   グループでは動かない。gate と各 provider の `preflight` / `post_feedback` は `post-feedback-runner`
   （既定 `gha-pool` / `ubuntu-latest`）で動き、資格情報を持つランナーのグループを使わない
+- `gate-runner`（または `post-feedback-runner`）で gate をワークフロー制限付きのグループのランナーへ向けるときは、
+  そのグループの「Selected workflows」に `ai-review-multi.yml` の行（`@refs/tags/latest` など、呼び出しと同じ ref）を
+  足す。無いと gate は割り当て待ちのまま進まない。gate の step は本 workflow の bash と actions のスクリプトだけで、
+  PR のコードを checkout・実行せず、input を `run:` へ埋め込まない（runs-on は呼び出し側の値で決まり、fork の PR からも
+  変えられるため、この前提を崩さない。`multi-gate.test.mjs` で確かめる）
 - 再利用 workflow はブランチ・タグ・完全な SHA で固定でき、曖昧な ref は完全な形（`refs/heads/main` など）で
   書くのがよいとされる。例は `@refs/tags/v2` と `@v2` の両方の書き方が載っている
 

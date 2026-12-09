@@ -272,6 +272,33 @@ function reviewJobIfs() {
 // multi の provider のジョブ（ai-review.yml を呼ぶもの）
 const callerJobs = [...PROVIDERS, 'local-llm'];
 
+test('gate の runs-on は gate-runner → post-feedback-runner → 可視性の既定の順・gate-runner は provider へ渡さない', () => {
+  const b = jobBlock('ai-review-gate');
+  const runsOn = b.filter((l) => /^ {4}runs-on: /.test(l));
+  assert.deepEqual(runsOn, [
+    "    runs-on: ${{ inputs.gate-runner != '' && (startsWith(inputs.gate-runner, '[') && fromJSON(inputs.gate-runner) || inputs.gate-runner)"
+      + " || inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner)"
+      + " || (github.event.repository.private && 'gha-pool' || 'ubuntu-latest') }}",
+  ]);
+  // gate-runner は gate だけの input（preflight / post_feedback は post-feedback-runner のまま）
+  for (const p of [...PROVIDERS, 'local-llm']) {
+    assert.ok(!jobBlock(p).some((l) => /gate-runner/.test(l)), `${p}: gate-runner を渡している`);
+  }
+  // multi の input として string・既定空で定義する（空なら従来どおり）
+  const at = workflow.indexOf('      gate-runner:');
+  assert.ok(at >= 0, 'multi の inputs に gate-runner が無い');
+  const def = [];
+  for (let i = at + 1; i < workflow.length && /^ {8}/.test(workflow[i]); i += 1) def.push(workflow[i].trim());
+  assert.ok(def.includes('type: string'), 'gate-runner が string でない');
+  assert.ok(def.includes('required: false'), 'gate-runner が required');
+  assert.ok(def.includes('default: ""'), 'gate-runner の既定が空でない');
+  // gate の step は input を run: へ埋め込まない（runs-on が呼び出し側の値で決まるため。env 経由だけ）
+  const gate = b.join('\n');
+  const runs = gate.split(/^ {8}run: \|$/m).slice(1).map((r) => r.split(/^ {6}- /m)[0]);
+  assert.ok(runs.length >= 1, 'gate の run: が見つからない');
+  for (const r of runs) assert.doesNotMatch(r, /\$\{\{/, 'gate の run: に式を埋め込んでいる');
+});
+
 test('multi の provider のジョブは呼び出し側に if: を持たない（止めても check が子ジョブ名で出る）', () => {
   for (const p of callerJobs) {
     assert.ok(!jobBlock(p).some((l) => /^ {4}if:/.test(l)), `${p}: 呼び出し側に if: がある`);
