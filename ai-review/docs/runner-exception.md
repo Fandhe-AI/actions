@@ -49,7 +49,9 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 
 - `post-feedback-runner` を明示的に渡すか、既定値（public では `ubuntu-latest`）のまま
   使う（public リポジトリの既定値が最初から `ubuntu-latest` になるため、
-  **明示指定は不要**）
+  **明示指定は不要**）。本 org では、`post-feedback-runner`（と multi の `gate-runner`）に
+  `gha-light-public`（public リポジトリ専用・ワークフロー制限付きのグループの軽量のセルフホストランナー）を
+  渡してもよい（条件: 呼び出しが `@latest`（SHA 固定の呼び出しはグループに割り当てられず待ち続けるので渡さない）・リポジトリの PR の作成が `collaborators_only`・リポジトリがグループの許可リストに入っていること。`docs/runner-policy.md` §3）
 - 資格情報（home-dir 用の Actions variable、または secret `API_KEY`）を設定する（`ai-review-multi.yml` を
   呼ぶ構成では不要。資格情報はランナー内の決まったパスから読む）
 - `uses:` は `@latest` で参照する（`latest` は main へ自動追従する）
@@ -101,7 +103,7 @@ self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` 
 | ジョブ | runner | 理由 |
 |---|---|---|
 | `review`（`runner`） | self-hosted な sudo なし専用ラベル（既定は provider 名） | **例外の対象**。agentic の home-dir 認証・local LLM の LAN 到達性はホステッドでは成立しない |
-| `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`） | 資格情報に触れないため例外の対象外。既定値のままで方針に合致する |
+| `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`。本 org では `gha-light-public` を明示してよい） | 資格情報に触れないため例外の対象外。既定値のままで方針に合致する |
 | `ai-review-gate`（multi の集約の判定。`gate-runner`） | 同上 | 資格情報に触れないため例外の対象外 |
 
 ## 3. 例外が及ばない範囲

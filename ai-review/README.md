@@ -434,6 +434,10 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   `gha-light` を付けておく（ワークフロー制限付きのグループに置くなら、`ai-review.yml` と `ai-review-multi.yml` の
   行が要る。下記「ワークフロー制限」）。付けない org では `post-feedback-runner` / `gate-runner` で別のラベルを渡す。
   既定のまま `gha-light` の付いたランナーが 1 台も無い org で使うと、これらのジョブは割り当て先がなく待ち続ける
+- `gha-light-public` は `gha-light` の public 用のラベル（本 org。public リポジトリだけを許可し、ワークフロー制限で
+  `ai-review.yml` と `ai-review-multi.yml` の `@refs/tags/latest` だけが載るグループ）。既定にはしない。public リポジトリの
+  wrapper が `post-feedback-runner`（multi では加えて `gate-runner`）に明示で渡す（`docs/runner-policy.md` §3）。
+  SHA 固定で呼ぶ repo は割り当てられず待ち続けるので渡さない
 - `gha-pool` は汎用のセルフホストランナーのプール用ラベル（API provider の review の private の既定）。private リポジトリで既定のまま使うなら、
   セルフホストランナーに `gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を
   付けるか、`runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
