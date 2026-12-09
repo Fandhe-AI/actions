@@ -65,7 +65,8 @@ public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で
    fandhe-multi-platform）から 30 分以上離す。05:17 以降なら空いている。
 3. Fandhe-AI/agent-cli-skills の乖離検知（`update-external-drift.yml`、08:37 UTC）は最も遅い
    wrapper の 3 時間以上後に走る前提なので、05:37 UTC より後にする場合は乖離検知の時刻も動かす。
-4. wrapper の cron と同じ PR でこの表に 1 行足す。
+4. wrapper の cron を決めたら、Fandhe-AI/actions へ別の PR を出してこの表に 1 行足す（wrapper は
+   対象の repo、この表は本 repo にあるため同じ PR にはできない）。
 
 使用中の時刻は、表のほかに各 repo の wrapper で確かめられる（例:
 `gh api repos/Fandhe-AI/<repo>/contents/.github/workflows/update-external.yml --jq .content | base64 -d | grep cron`）。
