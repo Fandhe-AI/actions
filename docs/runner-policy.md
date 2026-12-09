@@ -95,8 +95,9 @@ jobs:
 
 この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る。
 `preflight` / `post_feedback`（資格情報に触れない）は、呼び出し側の可視性に応じて
-**private なら `gha-pool`・public なら `ubuntu-latest` へ自動で切り替わる**（既定値の
-まま呼び出せば方針に合致し、明示指定は不要）。
+**private なら `ai-review-light`（資格情報を持たない軽量のセルフホストランナー）・public なら `ubuntu-latest`
+へ自動で切り替わる**（既定値のまま呼び出せば方針に合致し、明示指定は不要）。multi の `ai-review-gate`
+（`gate-runner`）も同じ。
 
 複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は
 中で呼ぶ各 provider の review ジョブだけ（資格情報は self-hosted runner のコンテナ内の決まったパスから

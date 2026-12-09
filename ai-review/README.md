@@ -415,6 +415,11 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   `ubuntu-latest`
 - `post-feedback-runner` の既定値: private なら `ai-review-light`、public なら `ubuntu-latest`。multi の
   `ai-review-gate` の既定（`gate-runner`）も同じ（`post-feedback-runner` には従わない）
+- 既定の変更（2026-12-09）: private の `preflight` / `post_feedback` の既定を `gha-pool` から `ai-review-light` へ、
+  multi の gate を `post-feedback-runner` への追随から `gate-runner`（既定 `ai-review-light`）へ変えた。
+  `post-feedback-runner` を渡している repo では preflight / post_feedback はその値のまま、gate だけが
+  `ai-review-light` へ移る。元の動きに戻すなら `gate-runner` に同じ値を渡す。`ai-review-light` を用意しない
+  org では両方の input にラベルを渡す
 - `ai-review-light` は資格情報を持たない軽量のセルフホストランナーのラベル（preflight・post_feedback・gate は
   資格情報に触れず、PR のコードを checkout・実行しない）。private リポジトリで既定のまま使うなら、そのランナーに
   `ai-review-light` を付けておく（ワークフロー制限付きのグループに置くなら、`ai-review.yml` と `ai-review-multi.yml` の
@@ -422,7 +427,7 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   既定のまま `ai-review-light` の付いたランナーが 1 台も無い org で使うと、これらのジョブは割り当て先がなく待ち続ける
 - `gha-pool` は汎用のセルフホストランナーのプール用ラベル（API provider の review の private の既定）。private リポジトリで既定のまま使うなら、
   セルフホストランナーに `gha-pool` を付けておく。Free の org で使う場合も、ランナーに `gha-pool` を
-  付けるか、`runner` / `post-feedback-runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
+  付けるか、`runner` で別のラベルを渡す。既定のまま、`gha-pool` の付いたランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける（すぐには失敗にならず、24 時間を超えると失敗する）。
 
 ```yaml
 with:
