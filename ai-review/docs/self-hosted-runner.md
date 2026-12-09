@@ -12,9 +12,14 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
 を前提とする。ホストへ直接インストールする構成でも要件（sudo なし・home-dir 等）は同じ。
 
 - **汎用プール**: root・sudo あり、ラベル例 `fandhe-server/self-hosted`。通常の CI ジョブ用。
-  private リポジトリの `preflight` / `post_feedback`（と API provider の review）の既定 runner は
-  プール用ラベル `gha-pool` で選ぶので、汎用プールのランナーに `gha-pool` を付ける（付いたランナーが
-  1 台も無いと、これらのジョブは割り当て先がなく待ち続ける）
+  private リポジトリの API provider の review の既定 runner はプール用ラベル `gha-pool` で選ぶので、
+  汎用プールのランナーに `gha-pool` を付ける（付いたランナーが 1 台も無いと、そのジョブは割り当て先が
+  なく待ち続ける）
+- **軽量ランナー**: 資格情報を持たない・非 root・sudo なし・`docker.sock` を mount しない、ラベル
+  `gha-light`。private リポジトリの `preflight` / `post_feedback` と multi の `ai-review-gate` の既定
+  runner（これらは資格情報に触れず、PR のコードを checkout・実行しない）。付いたランナーが 1 台も無いと、
+  これらのジョブは割り当て先がなく待ち続ける。ワークフロー制限付きのグループに置くなら、`ai-review.yml` と
+  `ai-review-multi.yml` の行が要る（[README](../README.md)「ランナーグループのワークフロー制限との照合」）
 - **AI レビュー専用プール**: 非 root（uid 1001 等）・sudo 完全剥奪、`NO_DEFAULT_LABELS=true`
   で `self-hosted` ラベルを付けない、ラベル例 `fandhe-server,no-sudo,codex`。**この専用プール
   に他ジョブを混ぜない**（ai-review が読み取り専用を前提にしているため、他ジョブの副作用で
