@@ -11,7 +11,8 @@
 `gemini`）の review ジョブ、および local LLM（`openai-compatible` を LAN 内 runner から LAN 内の
 接続先〔multi の local-llm はゲートウェイ〕へ向ける構成）の review ジョブに限り**、self-hosted な sudo なし専用 runner を使ってよい。API
 provider（`grok` / クラウドの OpenAI 互換 endpoint）は GitHub ホステッドで成立するため
-例外は不要。それ以外のジョブ・それ以外の workflow は、可視性どおり GitHub ホステッドを使う。
+例外は不要。それ以外のジョブ・それ以外の workflow は、可視性どおり GitHub ホステッドを使う
+（ai-review の `preflight` / `post_feedback` / `ai-review-gate` だけは、本 org の `gha-light-public`（public 専用・ワークフロー制限付きの軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）。
 
 ## 1. 適用条件（誰が担保するか）
 
@@ -103,8 +104,8 @@ self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` 
 | ジョブ | runner | 理由 |
 |---|---|---|
 | `review`（`runner`） | self-hosted な sudo なし専用ラベル（既定は provider 名） | **例外の対象**。agentic の home-dir 認証・local LLM の LAN 到達性はホステッドでは成立しない |
-| `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`。本 org では `gha-light-public` を明示してよい） | 資格情報に触れないため例外の対象外。既定値のままで方針に合致する |
-| `ai-review-gate`（multi の集約の判定。`gate-runner`） | 同上 | 資格情報に触れないため例外の対象外 |
+| `preflight` / `post_feedback`（`post-feedback-runner`） | 既定で可視性どおり自動切替（public は `ubuntu-latest`。本 org では `gha-light-public` を明示してよい） | 資格情報に触れないため上記の例外の対象外。既定値のままで方針に合致する（`gha-light-public` の明示は別の限定的な許可。`docs/runner-policy.md` §3） |
+| `ai-review-gate`（multi の集約の判定。`gate-runner`） | 同上 | 同上 |
 
 ## 3. 例外が及ばない範囲
 
@@ -116,6 +117,7 @@ self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` 
 - `pages-deploy` をはじめ、本リポジトリの他の reusable workflow を public リポジトリで
   self-hosted にすること
 - ai-review の `preflight` / `post_feedback` ジョブ、multi の `ai-review-gate` を self-hosted にすること
+  （本 org の `gha-light-public`（public 専用・ワークフロー制限付きの軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）
 - 「ai-review が self-hosted なのだから他の CI も揃えたい」という同一化
 - 例外を根拠に、専用プールへレビュー以外のジョブを流すこと
 
