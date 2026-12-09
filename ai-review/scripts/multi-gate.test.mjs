@@ -292,10 +292,10 @@ test('gate の runs-on は gate-runner → 可視性の既定（private は ai-r
   assert.ok(def.includes('required: false'), 'gate-runner が required');
   assert.ok(def.includes('default: ""'), 'gate-runner の既定が空でない');
   // gate の step は input を run: へ埋め込まない（runs-on が呼び出し側の値で決まるため。env 経由だけ）
-  // run: はブロック（| / >）でもインラインでも拾う（インラインは同じ行、ブロックは続く深い字下げの行）
+  // run: はブロック（| / >）でもインラインでも、`- run:`（step の先頭）でも拾う（インラインは同じ行、ブロックは続く深い字下げの行）
   const runs = [];
   for (let i = 0; i < b.length; i += 1) {
-    const m = b[i].match(/^ {8}run:(.*)$/);
+    const m = b[i].match(/^ {6}(?:- | {2})run:(.*)$/);
     if (!m) continue;
     const body = [m[1]];
     if (/^\s*[|>][-+]?\s*$/.test(m[1])) {
