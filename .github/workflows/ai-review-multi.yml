@@ -86,7 +86,7 @@ on:
       post-feedback-runner:
         description: >-
           資格情報に触れないジョブのうち、各 provider の preflight / post_feedback の runner。
-          単一ラベルまたは JSON 配列。既定は private なら ai-review-light・public なら ubuntu-latest。
+          単一ラベルまたは JSON 配列。既定は private なら gha-light・public なら ubuntu-latest。
           ai-review-gate には効かない（gate は gate-runner）
         type: string
         required: false
@@ -94,7 +94,7 @@ on:
       gate-runner:
         description: >-
           ai-review-gate の runner（gate は local-llm の結果を最大 30 分待ち、その間 runner を 1 本占有する）。
-          単一ラベルまたは JSON 配列。空（既定）なら private は ai-review-light・public は ubuntu-latest
+          単一ラベルまたは JSON 配列。空（既定）なら private は gha-light・public は ubuntu-latest
           （post-feedback-runner には従わない）。gate は資格情報に触れず、PR のコードを checkout・実行しない
         type: string
         required: false
@@ -220,7 +220,7 @@ jobs:
   # 入れると、llm のランナーが空かない間の割り当て待ち〔timeout に数えられず最大 24 時間〕に gate が付き合うため）。
   # timeout-minutes はその待ち（30 分）に余裕を足した値。permissions は待ちの step が PR レビューを読むための
   # pull-requests: read だけ（利用側が multi に渡す pull-requests: write の範囲内。利用側の変更は要らない）
-  # runs-on は gate-runner → 可視性の既定（private は ai-review-light）の順。post-feedback-runner には従わない
+  # runs-on は gate-runner → 可視性の既定（private は gha-light）の順。post-feedback-runner には従わない
   # （post-feedback-runner を汎用プールへ向けている repo でも、gate は待つだけの用途の軽量ランナーで受ける。gate の step は本 workflow の bash と actions のスクリプトだけで、PR のコードを checkout・実行せず、
   # input を run: へ埋め込まない。runs-on が呼び出し側の値で決まるため、この前提を崩さない）
   # 2026-12-09 の既定の変更（旧: post-feedback-runner に追随・private は gha-pool）の消費側ごとの影響と追随は
@@ -229,7 +229,7 @@ jobs:
     name: ai-review-gate
     if: always()
     needs: [codex, antigravity]
-    runs-on: ${{ inputs.gate-runner != '' && (startsWith(inputs.gate-runner, '[') && fromJSON(inputs.gate-runner) || inputs.gate-runner) || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.gate-runner != '' && (startsWith(inputs.gate-runner, '[') && fromJSON(inputs.gate-runner) || inputs.gate-runner) || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}
     timeout-minutes: 40
     permissions:
       pull-requests: read

@@ -95,7 +95,7 @@ jobs:
 
 この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る。
 `preflight` / `post_feedback`（資格情報に触れない）は、呼び出し側の可視性に応じて
-**private なら `ai-review-light`（資格情報を持たない軽量のセルフホストランナー）・public なら `ubuntu-latest`
+**private なら `gha-light`（資格情報を持たない軽量のセルフホストランナー）・public なら `ubuntu-latest`
 へ自動で切り替わる**（既定値のまま呼び出せば方針に合致し、明示指定は不要）。multi の `ai-review-gate`
 （`gate-runner`）も同じ。
 
@@ -119,7 +119,7 @@ reusable workflow ごとの runner 既定値:
 | reusable workflow | 入力 | 既定値 | 可視性での自動切替 |
 |---|---|---|---|
 | `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `gha-pool` / public: `ubuntu-latest` | あり（API provider のみ） |
-| `ai-review` | `post-feedback-runner`（preflight/post_feedback）・`gate-runner`（multi の gate） | private: `ai-review-light`（資格情報を持たない軽量のセルフホストランナー）/ public: `ubuntu-latest` | あり |
+| `ai-review` | `post-feedback-runner`（preflight/post_feedback）・`gate-runner`（multi の gate） | private: `gha-light`（資格情報を持たない軽量のセルフホストランナー）/ public: `ubuntu-latest` | あり |
 | `pages-deploy` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `rust-base-ci` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `lint-docs` | `runner-label` | `ubuntu-latest` | なし（private は `gha-pool` を明示） |

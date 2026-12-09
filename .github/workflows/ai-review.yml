@@ -114,9 +114,9 @@ on:
       post-feedback-runner:
         description: >-
           資格情報に触れないジョブ（preflight / post_feedback）の runner。単一ラベルまたは
-          JSON 配列。既定は private リポジトリなら ai-review-light・public なら ubuntu-latest。
-          ai-review-light は資格情報を持たない軽量のセルフホストランナーのラベルで、ランナーに付けておく
-          （Free の org を含め、付けない場合は別のラベルを渡す）。既定のまま ai-review-light の付いた
+          JSON 配列。既定は private リポジトリなら gha-light・public なら ubuntu-latest。
+          gha-light は資格情報を持たない軽量のセルフホストランナーのラベルで、ランナーに付けておく
+          （Free の org を含め、付けない場合は別のラベルを渡す）。既定のまま gha-light の付いた
           ランナーが 1 台も無い org で使うと、ジョブは割り当て先がなく待ち続ける
         type: string
         required: false
@@ -320,7 +320,7 @@ jobs:
   # ここが失敗すると後続は実行されないが、本ジョブの失敗として check に現れる
   # （静かに消える fail-open にはならない）
   preflight:
-    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}
     timeout-minutes: 5
     if: (inputs.enabled || !(inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) && github.event.pull_request.head.repo.full_name == github.repository
     permissions: {}
@@ -2038,7 +2038,7 @@ jobs:
   # 短いので、通常の時間切れは failure になる）。gate はその場合 30 分の上限まで待って「未実施」として通す。
   # ほかの構成は従来どおり結果があるときだけ投稿する
   post_feedback:
-    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}
     timeout-minutes: 10
     needs: [preflight, review]
     if: ${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}

@@ -272,12 +272,12 @@ function reviewJobIfs() {
 // multi の provider のジョブ（ai-review.yml を呼ぶもの）
 const callerJobs = [...PROVIDERS, 'local-llm'];
 
-test('gate の runs-on は gate-runner → 可視性の既定（private は ai-review-light）の順・gate-runner は provider へ渡さない', () => {
+test('gate の runs-on は gate-runner → 可視性の既定（private は gha-light）の順・gate-runner は provider へ渡さない', () => {
   const b = jobBlock('ai-review-gate');
   const runsOn = b.filter((l) => /^ {4}runs-on: /.test(l));
   assert.deepEqual(runsOn, [
     "    runs-on: ${{ inputs.gate-runner != '' && (startsWith(inputs.gate-runner, '[') && fromJSON(inputs.gate-runner) || inputs.gate-runner)"
-      + " || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}",
+      + " || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}",
   ]);
   // gate-runner は gate だけの input（preflight / post_feedback は post-feedback-runner のまま）
   for (const p of [...PROVIDERS, 'local-llm']) {
@@ -631,10 +631,10 @@ test('待ち: 遡りの取得にも締切（上限 + 2 分）を掛け、締切�
   }
 });
 
-test('ai-review.yml の preflight / post_feedback の既定は private が ai-review-light・public が ubuntu-latest', () => {
+test('ai-review.yml の preflight / post_feedback の既定は private が gha-light・public が ubuntu-latest', () => {
   const single = readFileSync(join(dirname(workflowPath), 'ai-review.yml'), 'utf8').split('\n');
   const expected = "    runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner)"
-    + " || (github.event.repository.private && 'ai-review-light' || 'ubuntu-latest') }}";
+    + " || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}";
   for (const job of ['preflight', 'post_feedback']) {
     const at = single.indexOf(`  ${job}:`);
     assert.ok(at >= 0, `ai-review.yml に ${job} が無い`);

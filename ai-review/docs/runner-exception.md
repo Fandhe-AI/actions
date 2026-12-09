@@ -56,7 +56,7 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 
 ## 2. public リポジトリ向け wrapper
 
-ai-review の `preflight` / `post_feedback`（と multi の `ai-review-gate`）の既定 runner は、private なら `ai-review-light`（資格情報を持たない軽量のセルフホストランナーのラベル）・
+ai-review の `preflight` / `post_feedback`（と multi の `ai-review-gate`）の既定 runner は、private なら `gha-light`（資格情報を持たない軽量のセルフホストランナーのラベル）・
 public なら `ubuntu-latest` に自動で切り替わる（`github.event.repository.private` を見て
 分岐する）。したがって **public リポジトリでも
 `post-feedback-runner` の明示指定は不要**。`runner`（review ジョブ）だけが provider 名と

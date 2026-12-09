@@ -16,7 +16,7 @@ Proxmox VM 上の Docker コンテナ型永続 runner（`myoung34/github-runner:
   汎用プールのランナーに `gha-pool` を付ける（付いたランナーが 1 台も無いと、そのジョブは割り当て先が
   なく待ち続ける）
 - **軽量ランナー**: 資格情報を持たない・非 root・sudo なし・`docker.sock` を mount しない、ラベル
-  `ai-review-light`。private リポジトリの `preflight` / `post_feedback` と multi の `ai-review-gate` の既定
+  `gha-light`。private リポジトリの `preflight` / `post_feedback` と multi の `ai-review-gate` の既定
   runner（これらは資格情報に触れず、PR のコードを checkout・実行しない）。付いたランナーが 1 台も無いと、
   これらのジョブは割り当て先がなく待ち続ける。ワークフロー制限付きのグループに置くなら、`ai-review.yml` と
   `ai-review-multi.yml` の行が要る（[README](../README.md)「ランナーグループのワークフロー制限との照合」）
