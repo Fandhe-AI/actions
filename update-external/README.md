@@ -29,7 +29,10 @@ reusable 化により、下流が持つのは wrapper 1 ファイルだけにな
    `.github/workflows/update-external.yml` へコピーする
 2. 参照は `@latest` のまま使う（`latest` は main へ自動追従するため差し替え不要）
 3. リポジトリ固有の設定（`runner-json`・`enable-submodule`・`enable-skills`）を調整する。
-   既定でよい行は削除してよい
+   既定でよい行は削除してよい。
+   `schedule` の `cron` はテンプレートの例のまま使わず、repo ごとに時刻を変える（0 分ちょうどを
+   避け、既存の repo と重ならない分にする。全 repo の一斉起動で GitHub ホステッドの同時実行枠を
+   埋めないため。2026-12-09 に分散した）
 4. 書き込み権限付き PAT を Secrets へ登録する（`SUBMODULE_PAT` / `SKILLS_PAT`。
    組織シークレットが visibility: all で登録済みならリポジトリ側の作業は不要）
 5. `dependencies` / `automated` ラベルを作成する（無いと `gh pr create --label` が

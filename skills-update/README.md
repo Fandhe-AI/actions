@@ -28,14 +28,15 @@
 
 ### 2. ワークフローファイルを作成
 
-#### 例1: 毎週月曜 09:00 JST にスキルを更新
+#### 例1: 毎週月曜 09:17 JST にスキルを更新
 
 ```yaml
 name: Update skills
 
 on:
   schedule:
-    - cron: '0 0 * * 1'   # 毎週月曜 00:00 UTC = 09:00 JST
+    # 時刻は repo ごとにずらす（0 分ちょうどの混雑帯と、複数 repo の一斉起動を避ける）
+    - cron: '17 0 * * 1'   # 毎週月曜 00:17 UTC = 09:17 JST
   workflow_dispatch:
 
 jobs:

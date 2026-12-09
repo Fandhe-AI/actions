@@ -10,7 +10,11 @@ name: Update external sources
 
 on:
   schedule:
-    - cron: '0 0 * * *'   # 00:00 UTC = 09:00 JST
+    # 時刻は repo ごとに変える（下の値は例。そのまま使わない）。全 repo が同時刻に起動すると
+    # 更新 PR の CI が GitHub ホステッドの同時実行枠を一斉に埋めるため、2026-12-09 に
+    # 00:00 UTC の一斉起動から repo ごとの時刻へ分散した。0 分ちょうど（GitHub 側の混雑で
+    # 遅れやすい）を避け、既存の repo の wrapper の時刻と重ならない分を選ぶ。
+    - cron: '13 6 * * *'   # 例: 06:13 UTC = 15:13 JST
   workflow_dispatch:
     inputs:
       target:
