@@ -416,10 +416,18 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
 - `post-feedback-runner` の既定値: private なら `ai-review-light`、public なら `ubuntu-latest`。multi の
   `ai-review-gate` の既定（`gate-runner`）も同じ（`post-feedback-runner` には従わない）
 - 既定の変更（2026-12-09）: private の `preflight` / `post_feedback` の既定を `gha-pool` から `ai-review-light` へ、
-  multi の gate を `post-feedback-runner` への追随から `gate-runner`（既定 `ai-review-light`）へ変えた。
-  `post-feedback-runner` を渡している repo では preflight / post_feedback はその値のまま、gate だけが
-  `ai-review-light` へ移る。元の動きに戻すなら `gate-runner` に同じ値を渡す。`ai-review-light` を用意しない
-  org では両方の input にラベルを渡す
+  multi の gate を `post-feedback-runner` への追随から `gate-runner`（既定 `ai-review-light`）へ変えた（input の
+  改名・削除は無く、既定値の意味の変更。`@latest` の消費側へマージ直後に効く）。資格情報に触れないジョブを、
+  資格情報を持たない軽量ランナーへ寄せるため。消費側ごとの影響と追随:
+  - private で input を渡さない repo: 3 つとも `ai-review-light` へ移る。本 org では切り替えの前に
+    `ai-review-light` のランナーを登録し、ランナーグループのワークフロー制限に `ai-review.yml` と
+    `ai-review-multi.yml` の行を足してある。追随は不要
+  - private で `post-feedback-runner` だけを渡す repo: preflight / post_feedback は渡した値のまま、gate だけが
+    `ai-review-light` へ移る（この変更の目的）。追随は不要。元の動きに戻すなら `gate-runner` に同じ値を渡す
+  - public の repo: 変化なし（`ubuntu-latest`）
+  - SHA で固定して呼ぶ repo: SHA を上げるまで変化なし（上げるときは上の行と同じ）
+  - `ai-review-light` のランナーが無い org（Free の org を含む）: private ではジョブが割り当て待ちになるので、
+    `post-feedback-runner` と `gate-runner` に既存のラベル（`ubuntu-latest` など）を渡す
 - `ai-review-light` は資格情報を持たない軽量のセルフホストランナーのラベル（preflight・post_feedback・gate は
   資格情報に触れず、PR のコードを checkout・実行しない）。private リポジトリで既定のまま使うなら、そのランナーに
   `ai-review-light` を付けておく（ワークフロー制限付きのグループに置くなら、`ai-review.yml` と `ai-review-multi.yml` の

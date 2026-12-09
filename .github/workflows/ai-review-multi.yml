@@ -223,6 +223,8 @@ jobs:
   # runs-on は gate-runner → 可視性の既定（private は ai-review-light）の順。post-feedback-runner には従わない
   # （post-feedback-runner を汎用プールへ向けている repo でも、gate は待つだけの用途の軽量ランナーで受ける。gate の step は本 workflow の bash と actions のスクリプトだけで、PR のコードを checkout・実行せず、
   # input を run: へ埋め込まない。runs-on が呼び出し側の値で決まるため、この前提を崩さない）
+  # 2026-12-09 の既定の変更（旧: post-feedback-runner に追随・private は gha-pool）の消費側ごとの影響と追随は
+  # ai-review/README.md「runner の切り替え」。元の動きに戻すなら gate-runner に post-feedback-runner と同じ値を渡す
   ai-review-gate:
     name: ai-review-gate
     if: always()
