@@ -423,10 +423,12 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
     `gha-light` のランナー（private リポジトリ専用・ワークフロー制限なしのランナーグループ）を登録してある。追随は不要
   - private で `post-feedback-runner` だけを渡す repo: preflight / post_feedback は渡した値のまま、gate だけが
     `gha-light` へ移る（この変更の目的）。追随は不要。元の動きに戻すなら `gate-runner` に同じ値を渡す
-  - public の repo: 変化なし（`ubuntu-latest`）
+  - public で input を渡さない repo: 変化なし（`ubuntu-latest`）
+  - public で `post-feedback-runner` だけを渡す repo: gate だけが渡した値から `ubuntu-latest` へ移る
+    （preflight / post_feedback は渡した値のまま）。元の動きに戻すなら `gate-runner` に同じ値を渡す
   - SHA で固定して呼ぶ repo: SHA を上げるまで変化なし（上げるときは上の行と同じ）
   - `gha-light` のランナーが無い org（Free の org を含む）: private ではジョブが割り当て待ちになるので、
-    `post-feedback-runner` と `gate-runner` に既存のラベル（`ubuntu-latest` など）を渡す
+    `post-feedback-runner`（multi では加えて `gate-runner`）に既存のラベル（`ubuntu-latest` など）を渡す
 - `gha-light` は資格情報を持たない軽量のセルフホストランナーのラベル（preflight・post_feedback・gate は
   資格情報に触れず、PR のコードを checkout・実行しない）。private リポジトリで既定のまま使うなら、そのランナーに
   `gha-light` を付けておく（ワークフロー制限付きのグループに置くなら、`ai-review.yml` と `ai-review-multi.yml` の
