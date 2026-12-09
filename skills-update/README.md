@@ -35,7 +35,8 @@ name: Update skills
 
 on:
   schedule:
-    # 時刻は repo ごとにずらす（0 分ちょうどの混雑帯と、複数 repo の一斉起動を避ける）
+    # 時刻は repo ごとにずらす（0 分ちょうどの混雑帯と、複数 repo の一斉起動を避ける）。
+    # submodule-update と併用するときは分も分ける
     - cron: '17 0 * * 1'   # 毎週月曜 00:17 UTC = 09:17 JST
   workflow_dispatch:
 
