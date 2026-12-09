@@ -93,16 +93,18 @@ jobs:
 例外が及ばない範囲は [`ai-review/docs/runner-exception.md`](../ai-review/docs/runner-exception.md)
 にまとめている。
 
-この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る。
+この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る（下記の `gha-light-public` は、これとは別の限定的な許可）。
 `preflight` / `post_feedback`（資格情報に触れない）は、呼び出し側の可視性に応じて
 **private なら `gha-light`（資格情報を持たない軽量のセルフホストランナー）・public なら `ubuntu-latest`
 へ自動で切り替わる**（既定値のまま呼び出せば方針に合致し、明示指定は不要）。multi の `ai-review-gate`
 （`gate-runner`）も同じ。
 
+**本 org の public リポジトリでの任意の指定（2026-12-09）**: GitHub ホステッドの同時実行の枠を空けるため、本 org の public リポジトリ（本リポジトリを含む）は、wrapper で `post-feedback-runner`（と multi の `gate-runner`）に`gha-light-public` を渡してよい。`gha-light-public` は資格情報を持たない軽量のセルフホストランナーの public 用のラベルで、そのランナーグループは public リポジトリだけを許可し、ワークフロー制限で `ai-review.yml` と `ai-review-multi.yml` の`@refs/tags/latest` のジョブだけが載る（PR のコードを checkout・実行しない固定のジョブ）。条件: 呼び出しが `@latest`（SHA 固定の呼び出しはグループに割り当てられず待ち続けるので渡さない）・リポジトリの PR の作成が `collaborators_only`・リポジトリがグループの許可リストに入っていること。既定値（public は `ubuntu-latest`）は変えない。このランナーの無い org（Free の org を含む）では渡さずに既定のまま使う。
+
 複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は
 中で呼ぶ各 provider の review ジョブだけ（資格情報は self-hosted runner のコンテナ内の決まったパスから
 読む。1 ランナー 1 provider）。集約の判定ジョブ `ai-review-gate` は資格情報に触れず、`preflight` /
-`post_feedback` と同じく可視性どおりの runner（public は `ubuntu-latest`）で動く。
+`post_feedback` と同じく既定では可視性どおりの runner（public は `ubuntu-latest`）で動く（本 org の public リポジトリでは上記の `gha-light-public` を明示してよい）。
 
 ## 4. 本リポジトリの reusable workflow との関係
 
@@ -119,7 +121,7 @@ reusable workflow ごとの runner 既定値:
 | reusable workflow | 入力 | 既定値 | 可視性での自動切替 |
 |---|---|---|---|
 | `ai-review` | `runner`（review ジョブ） | agentic は provider 名と同名ラベル、API は private: `gha-pool` / public: `ubuntu-latest` | あり（API provider のみ） |
-| `ai-review` | `post-feedback-runner`（preflight/post_feedback）・`gate-runner`（multi の gate） | private: `gha-light`（資格情報を持たない軽量のセルフホストランナー）/ public: `ubuntu-latest` | あり |
+| `ai-review` | `post-feedback-runner`（preflight/post_feedback）・`gate-runner`（multi の gate） | private: `gha-light`（資格情報を持たない軽量のセルフホストランナー）/ public: `ubuntu-latest`（本 org の public は `gha-light-public` を明示してよい。§3） | あり |
 | `pages-deploy` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `rust-base-ci` | `runner-label` | `gha-pool` | なし（public は明示指定が必須） |
 | `lint-docs` | `runner-label` | `ubuntu-latest` | なし（private は `gha-pool` を明示） |
