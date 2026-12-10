@@ -2,7 +2,7 @@
 // 要求の送り方（#459: fetch の 300 秒のヘッダー待ちを避けるため node:http(s) で送る）を確かめる。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -340,6 +340,119 @@ test('usage のトークン数は 0 以上の整数だけを出し、それ以�
       assert.doesNotMatch(r.stdout + r.stderr, /llmhost01/);
       assert.doesNotMatch(r.stdout, /cached_input=|reasoning=|input=|output=/);
     }
+  } finally {
+    await srv.close();
+  }
+});
+
+// ---- finish_reason（stop 以外は本文が JSON として読めても未完了） ----
+
+const normalizeScript = join(dirname(fileURLToPath(import.meta.url)), 'normalize-output.mjs');
+
+// 結果を normalize-output.mjs に通す（workflow と同じ順。未完了のまま残ることを確かめる）
+function normalize(raw) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-norm-'));
+  try {
+    const rawPath = join(dir, 'raw.txt');
+    const outPath = join(dir, 'out.json');
+    writeFileSync(rawPath, raw);
+    const r = spawnSync(process.execPath, [normalizeScript, 'openai-compatible', rawPath, outPath], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(readFileSync(outPath, 'utf8'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const completeJson = JSON.stringify({ summary: 'MODEL-OUTPUT', review_completed: true, findings: [], resolved_threads: [] });
+
+test('finish_reason=length は本文が JSON として読めても未完了の結果を書き、本文を書き出さない', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        model: 'test-model',
+        choices: [{ finish_reason: 'length', message: { content: completeJson } }],
+        usage: { prompt_tokens: 10, completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 15 } },
+      }),
+    );
+  });
+  try {
+    for (const extra of [{ AI_REVIEW_REDACT_ERRORS: '1' }, {}]) {
+      const r = await run(srv.url, extra);
+      assert.equal(r.status, 0, r.stderr);
+      const result = JSON.parse(r.out);
+      assert.equal(result.review_completed, false);
+      assert.deepEqual(result.findings, []);
+      assert.match(result.summary, /finish_reason=length/);
+      assert.doesNotMatch(r.out, /MODEL-OUTPUT/);
+      assert.match(r.stderr, /::warning::API 応答が完了していません（finish_reason=length）/);
+      // 途中で終わった応答でも usage は出す（reasoning を含む。finish_reason は REDACT_ERRORS=1 なら既知の値、無ければ JSON の文字列）
+      assert.match(r.stdout, /API 応答を受信しました（model="test-model" finish_reason=("length"|length) prompt_tokens=10 completion_tokens=20）/);
+      assert.match(r.stdout, /AI レビューのトークン: provider=openai-compatible input=10 output=20 reasoning=15 turns=1/);
+      // workflow と同じく normalize-output.mjs に通しても未完了のまま
+      assert.equal(normalize(r.out).review_completed, false);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('finish_reason が stop 以外・無い応答は未完了にし、summary には既知の値だけを入れる', async () => {
+  let reason;
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const choice = { message: { content: completeJson } };
+    if (reason !== undefined) choice.finish_reason = reason;
+    res.end(JSON.stringify({ choices: [choice], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  });
+  try {
+    for (const [value, shown] of [
+      ['content_filter', 'content_filter'],
+      ['tool_calls', 'tool_calls'],
+      [null, 'unknown'],
+      [undefined, 'unknown'],
+      ['llmhost01<!-- x -->', 'unknown'],
+      [{ host: 'llmhost01' }, 'unknown'],
+    ]) {
+      reason = value;
+      // REDACT_ERRORS が無くても、PR コメントに出る summary には未知の値を入れない
+      const r = await run(srv.url);
+      assert.equal(r.status, 0, r.stderr);
+      const result = JSON.parse(r.out);
+      assert.equal(result.review_completed, false, String(value));
+      assert.ok(result.summary.includes(`finish_reason=${shown}）`), result.summary);
+      assert.doesNotMatch(r.out, /MODEL-OUTPUT|llmhost01/);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('finish_reason=stop は本文を書き出し、受信の行に finish_reason・トークンの行に reasoning を出す', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        model: 'test-model',
+        choices: [{ finish_reason: 'stop', message: { content: completeJson } }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 30,
+          prompt_tokens_details: { cached_tokens: 40 },
+          completion_tokens_details: { reasoning_tokens: 25 },
+        },
+      }),
+    );
+  });
+  try {
+    const r = await run(srv.url, { AI_REVIEW_REDACT_ERRORS: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.out, completeJson);
+    assert.doesNotMatch(r.stderr, /::warning::/);
+    assert.match(r.stdout, /API 応答を受信しました（model="test-model" finish_reason=stop prompt_tokens=100 completion_tokens=30）/);
+    assert.match(r.stdout, /AI レビューのトークン: provider=openai-compatible input=100 cached_input=40 output=30 reasoning=25 turns=1/);
+    assert.equal(normalize(r.out).review_completed, true);
   } finally {
     await srv.close();
   }
