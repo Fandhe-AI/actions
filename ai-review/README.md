@@ -575,6 +575,12 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   要求しない）。gate の失敗が決まっているのに `llm` の割り当て待ち・実行で run が終わらず、PR の CI が実行中に
   見え続けるのを避けるため。gate の判定（「local-llm の判定」節）は変えない。呼び出し側は `if: ${{ !cancelled() }}`
   で必ず呼ぶ（`needs` の失敗で呼び出しごと skipped にすると子ジョブ名の check が出ない）
+- local-llm には結果の締切 `result-deadline-minutes: 30`（gate の待ちの上限と同じ。`preflight` の開始から数える）を渡す
+  （2026-12-10）。`llm` のランナーの割り当て待ちで締切の 3 分前を過ぎてから始まった `review` は要求を送らずに失敗し
+  （`post_feedback` は投稿しない。gate はすでに「未実施」として通しているか、締切で通す）、始まった要求は締切の
+  60 秒前に打ち切る。gate が読まない結果のために `llm` のランナー・接続先を使い続けず、割り当て待ちを早く空けるため。
+  割り当て待ちのままの `review` は GitHub の仕様で run の中から取り消せない（利用側が `actions: write` を渡していない）ので、
+  ランナーが空いて始まった時点ですぐ終わる
 
 ### 集約の判定（`ai-review-gate`）
 
@@ -729,6 +735,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `collaborators-only` | - | `true` | イベント発生者（`github.actor`）が対象リポジトリに write 以上（admin / maintain / write）の権限を持つ場合、または `allowed-bot-actors` に一致する場合だけレビューする。満たさない場合・判定不能時は `preflight` を失敗させる（fail-closed）。`false` で無効化 |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `collaborators-only` 有効時に権限によらず許可する bot の login（カンマ区切り、完全一致）。各要素は `<name>[bot]` 形式必須で、満たさなければ fail-closed で拒否する（人間のアカウントは入れられない）。空にすると bot も権限判定に回す |
 | `enabled` | - | `true` | `ai-review-multi.yml` の local-llm の一時停止用。`false` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけで、そのときは全ジョブ（`preflight`・`review`・`post_feedback`）を実行しない（各ジョブの `if` で skipped になり、ランナーを要求しない。outputs は fork の PR と同じく `reviewed` が `"false"`・`skip-reason` が空）。呼び出し側のジョブに `if:` を付けて止めると子ジョブに展開されず、check が子ジョブ名（`<ジョブ ID> / preflight` 等）で出ないため、check 名を保ったまま止めるときに使う。ほかの構成で `false` にすると `preflight` が失敗する（skipped は必須チェックを満たすため、必須チェックの対象になりうるレビューは止めさせない） |
+| `result-deadline-minutes` | - | `0` | `ai-review-multi.yml` の local-llm 用の結果の締切（`preflight` の開始からの分数。0 は締切なし、1440 以下の整数）。0 以外にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する）。締切の 3 分前を過ぎてから始まった `review` は要求を送らずに失敗し（`post_feedback` は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi は gate の待ちの上限と同じ 30 を渡す（gate が読まない結果のために `llm` のランナー・接続先を使い続けない） |
 
 ### Secrets
 

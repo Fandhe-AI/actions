@@ -337,6 +337,67 @@ const localLlmEnabled = (env) => PROVIDERS.every((p) => {
   return env[`R_${u}`] === 'success' && (env[`D_${u}`] === 'true' || env[`S_${u}`] === 'branch-prefix');
 });
 
+test('local-llm の結果の締切（result-deadline-minutes）は gate の待ちの上限（WAIT_SECONDS）と同じ', () => {
+  const b = jobBlock('local-llm');
+  const m = b.map((l) => l.match(/^ {6}result-deadline-minutes: ([0-9]+)$/)).find(Boolean);
+  assert.ok(m, 'local-llm に result-deadline-minutes が無い');
+  const wait = jobBlock('ai-review-gate').map((l) => l.match(/^ {10}WAIT_SECONDS: "([0-9]+)"$/)).find(Boolean);
+  assert.ok(wait, 'gate に WAIT_SECONDS が無い');
+  assert.equal(Number(m[1]) * 60, Number(wait[1]));
+  for (const p of PROVIDERS) assert.ok(!jobBlock(p).some((l) => /result-deadline-minutes/.test(l)), `${p}: 締切を渡している`);
+});
+
+// ai-review.yml の review の「Check result deadline」（締切の計算）
+function reviewRunBlock(stepName) {
+  const start = reviewWorkflow.findIndex((l) => l.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `step が見つからない: ${stepName}`);
+  const runAt = reviewWorkflow.findIndex((l, i) => i > start && /^\s+run: \|$/.test(l));
+  const runIndent = reviewWorkflow[runAt].search(/\S/);
+  const body = [];
+  for (let i = runAt + 1; i < reviewWorkflow.length; i += 1) {
+    const l = reviewWorkflow[i];
+    if (l.trim() !== '' && l.search(/\S/) <= runIndent) break;
+    body.push(l);
+  }
+  const indent = Math.min(...body.filter((l) => l.trim() !== '').map((l) => l.search(/\S/)));
+  return body.map((l) => l.slice(indent)).join('\n');
+}
+
+function deadlineStep(env) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-deadline-'));
+  try {
+    const output = join(dir, 'output');
+    writeFileSync(output, '');
+    const r = spawnSync('bash', ['-c', reviewRunBlock('Check result deadline')], { env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr, output: readFileSync(output, 'utf8') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('review: 締切の 3 分前を過ぎて始まったら stale、それより前なら締切の時刻を出す・締切なしは何も出さない', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = deadlineStep({ STARTED_AT: String(now), DEADLINE_MINUTES: '30' });
+  assert.equal(fresh.status, 0, fresh.out);
+  assert.match(fresh.output, new RegExp(`^deadline=${now + 1800}$`, 'm'));
+  assert.doesNotMatch(fresh.output, /stale/);
+  const late = deadlineStep({ STARTED_AT: String(now - 1800 + 120), DEADLINE_MINUTES: '30' });
+  assert.equal(late.status, 0, late.out);
+  assert.match(late.output, /^stale=true$/m);
+  const old = deadlineStep({ STARTED_AT: String(now - 3 * 3600), DEADLINE_MINUTES: '30' });
+  assert.match(old.output, /^stale=true$/m);
+  for (const env of [{ STARTED_AT: '', DEADLINE_MINUTES: '' }, { STARTED_AT: String(now - 9999), DEADLINE_MINUTES: '0' }, { STARTED_AT: 'x', DEADLINE_MINUTES: '30' }]) {
+    const r = deadlineStep(env);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.output, '', '締切なし・読めない値では何も出さない（従来どおり実行する）');
+  }
+  // stale のときだけ止める step が続き、要求の上限にも締切を渡す
+  const text = reviewWorkflow.join('\n');
+  assert.match(text, /- name: Stop after result deadline\n\s+if: steps\.deadline\.outputs\.stale == 'true'\n/);
+  assert.match(text, /\n {10}AI_REVIEW_DEADLINE: \$\{\{ steps\.deadline\.outputs\.deadline \}\}\n/);
+  assert.match(text, /\n {6}stale: \$\{\{ steps\.deadline\.outputs\.stale \}\}\n/);
+});
+
 test('local-llm は gate の対象の provider の後に走る（needs は PROVIDERS と同じ集合）', () => {
   const b = jobBlock('local-llm');
   const needs = b.join('\n').match(/^ {4}needs: \[([^\]]*)\]$/m);
@@ -465,7 +526,7 @@ test('ai-review.yml の review・post_feedback の if: が inputs.enabled を条
 test('post_feedback は結果があるときと、local-llm の構成で review が失敗したときだけ走る', () => {
   assert.equal(
     reviewJobIfs().get('post_feedback'),
-    "${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}",
+    "${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && needs.review.outputs.stale != 'true' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}",
   );
   const at = reviewWorkflow.findIndex((l) => l.trim() === '- name: Download review result');
   assert.equal(reviewWorkflow[at + 1].trim(), "if: needs.review.outputs.result_artifact != ''");

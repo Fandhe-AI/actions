@@ -47,6 +47,7 @@ const BASE_ENV = {
   FIXED_HOME_DIR: 'false',
   INLINE_COMMENTS: 'true',
   ENABLED: 'true',
+  RESULT_DEADLINE_MINUTES: '0',
   API_BASE_URL: '',
   API_RESPONSE_FORMAT: 'json_schema',
   SKIP_PREFIXES: '',
@@ -220,6 +221,26 @@ test('enabled: false で preflight に来たら失敗（止められるのは lo
   // 値の検証
   fails(decide({ ...fixedFile, ENABLED: 'no' }), /enabled input/);
   reviews(decide({ ...fixedFile, ENABLED: 'true' }), 'fixed-file', '/opt/llm');
+});
+
+test('result-deadline-minutes は local-llm の構成でだけ 0 以外を通し、開始時刻と分数を出す', () => {
+  const llm = { PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false' };
+  const before = Math.floor(Date.now() / 1000);
+  const r = decide({ ...llm, RESULT_DEADLINE_MINUTES: '30' });
+  reviews(r, 'fixed-file', '/opt/llm');
+  assert.equal(r.outputs['deadline-minutes'], '30');
+  const at = Number(r.outputs['started-at']);
+  assert.ok(Number.isInteger(at) && at >= before && at <= Math.floor(Date.now() / 1000) + 1, `started-at: ${r.outputs['started-at']}`);
+  assert.equal(decide({ ...llm }).outputs['deadline-minutes'], '0');
+  reviews(decide({ ...llm, RESULT_DEADLINE_MINUTES: '1440' }), 'fixed-file', '/opt/llm');
+  // ほかの構成では 0 以外を失敗にする（skip 対象のブランチでも）
+  fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', RESULT_DEADLINE_MINUTES: '30' }), /result-deadline-minutes は openai-compatible/);
+  fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', RESULT_DEADLINE_MINUTES: '30' }), /result-deadline-minutes は openai-compatible/);
+  fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', RESULT_DEADLINE_MINUTES: '30', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /result-deadline-minutes は openai-compatible/);
+  // 値の検証
+  for (const v of ['', '-1', '1441', '30.5', '030', '1e3', '30\n']) {
+    fails(decide({ ...llm, RESULT_DEADLINE_MINUTES: v }), /result-deadline-minutes は 0〜1440/);
+  }
 });
 
 test('指摘で review を失敗させない入力（fail-on-findings）は持たない（fail-closed の弱体化を防ぐ。#464）', () => {

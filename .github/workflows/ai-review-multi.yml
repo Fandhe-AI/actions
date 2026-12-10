@@ -223,6 +223,9 @@ jobs:
       model: deepseek-v4.1-flash
       reasoning-effort: low
       inline-comments: false
+      # gate の待ちの上限（下の WAIT_SECONDS の 1800 秒）に合わせる。上限を過ぎて始まった review は要求を送らず、
+      # 始まった要求は上限の前に打ち切る（gate が読まない結果のために llm のランナー・接続先を使い続けない）
+      result-deadline-minutes: 30
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}
