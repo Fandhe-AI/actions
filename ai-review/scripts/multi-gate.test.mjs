@@ -368,7 +368,7 @@ async function resolveDeadline({ env = {}, reviews = [], fail = null } = {}) {
   const warnings = [];
   const saved = { ...process.env };
   try {
-    Object.assign(process.env, { STARTED_AT: '', DEADLINE_MINUTES: '30', REVIEWER_ID: 'local-llm', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', ...env });
+    Object.assign(process.env, { STARTED_AT: '', DEADLINE_MINUTES: '30', REVIEWER_ID: 'local-llm', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', PR_UPDATED_AT: '', ...env });
     const github = {
       graphql: async (_q, vars) => {
         assert.equal(vars.number, 5);
@@ -391,7 +391,7 @@ const statusMarker = (reviewer, run = '777', attempt = '1') =>
   `本文\n<!-- ai-review-status reviewer=${reviewer} run=${run} attempt=${attempt} completed=true blocking=0 -->\n<!-- ai-review-summary reviewer=${reviewer} -->`;
 const iso = (sec) => new Date(sec * 1000).toISOString();
 
-test('review: 締切の起点は同じ run・attempt のほかの reviewer の最後の総括（gate の待ちの開始以前）。無ければ preflight の開始', async () => {
+test('review: 締切の起点は同じ run・attempt のほかの reviewer の最後の総括（gate の待ちの開始以前）。無ければ PR の更新時刻', async () => {
   const now = Math.floor(Date.now() / 1000);
   // preflight が遅れて始まっても、gate の待ちの開始以前（codex・antigravity の最後の総括）から数える
   const r = await resolveDeadline({
@@ -411,17 +411,23 @@ test('review: 締切の起点は同じ run・attempt のほかの reviewer の�
   // 残り 3 分未満なら stale
   const late = await resolveDeadline({ env: { STARTED_AT: String(now) }, reviews: [{ body: statusMarker('codex'), createdAt: iso(now - 1700), author: { login: 'github-actions[bot]' } }] });
   assert.equal(late.outputs.stale, 'true');
-  // 総括が無い・読めないときは preflight の開始から数える
-  const none = await resolveDeadline({ env: { STARTED_AT: String(now) } });
-  assert.equal(none.outputs.deadline, String(now + 1800));
+  // 総括が無い・読めないときは PR の更新時刻（gate の待ちの開始より前）から数える
+  const none = await resolveDeadline({ env: { STARTED_AT: String(now), PR_UPDATED_AT: iso(now - 300) } });
+  assert.equal(none.outputs.deadline, String(now - 300 + 1800));
   assert.equal(none.outputs.stale, undefined);
-  const err = await resolveDeadline({ env: { STARTED_AT: String(now) }, fail: new Error('boom') });
-  assert.equal(err.outputs.deadline, String(now + 1800));
+  const err = await resolveDeadline({ env: { STARTED_AT: String(now), PR_UPDATED_AT: iso(now - 300) }, fail: new Error('boom') });
+  assert.equal(err.outputs.deadline, String(now - 300 + 1800));
   assert.equal(err.warnings.length, 1);
-  // preflight の開始より後の総括では起点を遅らせない
+  // 総括も PR の更新時刻も読めなければ要求を送らない
+  const unknown = await resolveDeadline({ env: { STARTED_AT: String(now) }, fail: new Error('boom') });
+  assert.equal(unknown.outputs.stale, 'true');
+  assert.equal(unknown.outputs.deadline, undefined);
+  // preflight の開始より後の総括・更新時刻では起点を遅らせない
   const after = await resolveDeadline({ env: { STARTED_AT: String(now - 60) }, reviews: [{ body: statusMarker('codex'), createdAt: iso(now), author: { login: 'github-actions' } }] });
   assert.equal(after.outputs.deadline, String(now - 60 + 1800));
-  const old = await resolveDeadline({ env: { STARTED_AT: String(now - 3 * 3600) } });
+  const after2 = await resolveDeadline({ env: { STARTED_AT: String(now - 60), PR_UPDATED_AT: iso(now) } });
+  assert.equal(after2.outputs.deadline, String(now - 60 + 1800));
+  const old = await resolveDeadline({ env: { STARTED_AT: String(now - 3 * 3600), PR_UPDATED_AT: iso(now - 3 * 3600) } });
   assert.equal(old.outputs.stale, 'true');
   // 値が読めないときは締切なし（従来どおり）
   for (const env of [{ STARTED_AT: 'x' }, { STARTED_AT: String(now), DEADLINE_MINUTES: '0' }, { STARTED_AT: String(now), DEADLINE_MINUTES: '' }]) {

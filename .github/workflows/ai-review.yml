@@ -830,7 +830,8 @@ jobs:
       # 起点は gate の待ちの開始より後にならない時刻にする（gate より後まで接続先を使わない）: 同じ run・attempt の
       # ほかの reviewer の総括（post_feedback が付ける状態マーカー。github-actions の投稿だけ）の最後の投稿時刻。multi の
       # gate はそれらの provider の post_feedback の完了後に始まるので、この時刻は gate の待ちの開始以前になる。
-      # 見つからない・読めないときは preflight の開始（gate と同じく codex・antigravity の後に始まる）を使う。
+      # 見つからない・読めない（issue コメントへの退避を含む）ときは、この run のきっかけの PR の更新時刻（gate の待ちの
+      # 開始より前）を使う。preflight の開始のほうが早ければそちらを使う。どれも読めなければ要求を送らない。
       # 締切の分数が無い・不正なときは締切なし（従来どおり）で続ける
       - name: Resolve result deadline
         id: deadline
@@ -843,6 +844,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
         with:
           github-token: ${{ github.token }}
           script: |
@@ -854,6 +856,7 @@ jobs:
             }
             let base = Number(startedAt);
             let source = 'preflight の開始';
+            let found = false;
             const runId = process.env.RUN_ID ?? '';
             const attempt = process.env.RUN_ATTEMPT ?? '';
             const prNumber = Number(process.env.PR_NUMBER);
@@ -881,12 +884,28 @@ jobs:
                     if (latest === null || t > latest) latest = t;
                   }
                 }
-                if (latest !== null && Math.floor(latest / 1000) < base) {
-                  base = Math.floor(latest / 1000);
-                  source = '同じ run のほかの reviewer の最後の総括';
+                if (latest !== null) {
+                  found = true;
+                  if (Math.floor(latest / 1000) < base) {
+                    base = Math.floor(latest / 1000);
+                    source = '同じ run のほかの reviewer の最後の総括';
+                  }
                 }
               } catch (e) {
-                core.warning(`PR レビューを読めないため、締切の起点は preflight の開始にします: ${e.message}`);
+                core.warning(`PR レビューを読めないため、締切の起点は PR の更新時刻にします: ${e.message}`);
+              }
+            }
+            if (!found) {
+              // 総括が無い・読めない: gate の待ちの開始より前の PR の更新時刻を使う（読めなければ要求を送らない）
+              const updated = Date.parse(process.env.PR_UPDATED_AT ?? '');
+              if (!Number.isFinite(updated)) {
+                core.warning('締切の起点を gate の待ちの開始以前に決められないため、要求を送りません');
+                core.setOutput('stale', 'true');
+                return;
+              }
+              if (Math.floor(updated / 1000) < base) {
+                base = Math.floor(updated / 1000);
+                source = 'PR の更新時刻（ほかの reviewer の総括を読めないため）';
               }
             }
             const deadline = base + Number(minutes) * 60;
