@@ -275,12 +275,13 @@ on:
         default: true
       result-deadline-minutes:
         description: >-
-          ai-review-multi.yml の local-llm 用。結果の締切（preflight の開始からの分数）。0（既定）なら締切なし。
+          ai-review-multi.yml の local-llm 用。結果の締切（分数。起点は同じ run のほかの reviewer の最後の総括の投稿、無ければ
+          preflight の開始）。0（既定）なら締切なし。
           0 以外にできるのは openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の
           構成だけ（ほかの構成では preflight が失敗する）。締切の 3 分前を過ぎてから始まった review は要求を送らずに
           失敗し（post_feedback は投稿しない）、始まった review の要求は締切の 60 秒前に打ち切る。multi の gate が
           local-llm の結果を待つ上限（30 分）に合わせ、gate が読まない結果のために llm のランナー・接続先を使い続けない
-          ためのもの。1440 以下の整数
+          ためのもの。0 または 5〜1440 の整数
         type: number
         required: false
         default: 0
@@ -623,9 +624,10 @@ jobs:
             *) fail "enabled input が true / false のいずれでもありません（値は表示しません）" ;;
           esac
           # result-deadline-minutes（結果の締切）は local-llm の構成だけ。ほかの構成のレビューを締切で止めさせない
-          deadline_re='^(0|[1-9][0-9]{0,3})$'
+          # 0 以外の下限は 5（review は締切の 3 分前を過ぎたら始めないので、それ以下では必ず止まる）
+          deadline_re='^(0|[5-9]|[1-9][0-9]{1,3})$'
           if ! [[ "${RESULT_DEADLINE_MINUTES}" =~ ${deadline_re} ]] || [ "${RESULT_DEADLINE_MINUTES}" -gt 1440 ]; then
-            fail "result-deadline-minutes は 0〜1440 の整数で指定してください（値は表示しません）"
+            fail "result-deadline-minutes は 0 または 5〜1440 の整数で指定してください（値は表示しません）"
           fi
           if [ "${RESULT_DEADLINE_MINUTES}" != 0 ] && { [ "${fixed_file}" != true ] || [ "${INLINE_COMMENTS}" != false ]; }; then
             fail "result-deadline-minutes は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます"
@@ -817,45 +819,88 @@ jobs:
       thread_versions: ${{ steps.threads.outputs.versions }}
       blocking_count: ${{ steps.block.outputs.count }}
       # 結果の締切（result-deadline-minutes）を過ぎて始まったため実行しなかった（post_feedback は投稿しない）
-      stale: ${{ steps.deadline.outputs.stale }}
+      stale: ${{ steps.deadline.outputs.stale == 'true' || steps.ai.outputs.stale == 'true' }}
     env:
       AI_REVIEW_PROVIDER: ${{ inputs.provider }}
       AI_REVIEW_MODE: ${{ needs.preflight.outputs.mode }}
     steps:
       # 結果の締切（result-deadline-minutes。multi の local-llm だけ）。締切の 3 分前を過ぎてから始まった review は、
       # gate が結果を読まないので要求を送らずに終わる（llm のランナーの割り当て待ちが長いときに、待ち行列を早く空ける）。
-      # 締切は Run AI review が要求の上限にも使う。preflight の値が読めないときは締切なし（従来どおり）で続ける
-      - name: Check result deadline
+      # 締切は Run AI review が要求の直前の確認と要求の上限にも使う。
+      # 起点は gate の待ちの開始より後にならない時刻にする（gate より後まで接続先を使わない）: 同じ run・attempt の
+      # ほかの reviewer の総括（post_feedback が付ける状態マーカー。github-actions の投稿だけ）の最後の投稿時刻。multi の
+      # gate はそれらの provider の post_feedback の完了後に始まるので、この時刻は gate の待ちの開始以前になる。
+      # 見つからない・読めないときは preflight の開始（gate と同じく codex・antigravity の後に始まる）を使う。
+      # 締切の分数が無い・不正なときは締切なし（従来どおり）で続ける
+      - name: Resolve result deadline
         id: deadline
-        shell: bash
+        if: needs.preflight.outputs.deadline-minutes != '' && needs.preflight.outputs.deadline-minutes != '0'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           STARTED_AT: ${{ needs.preflight.outputs.started-at }}
           DEADLINE_MINUTES: ${{ needs.preflight.outputs.deadline-minutes }}
-        run: |
-          set -euo pipefail
-          if [ -z "${DEADLINE_MINUTES}" ] || [ "${DEADLINE_MINUTES}" = 0 ]; then
-            exit 0
-          fi
-          if ! [[ "${STARTED_AT}" =~ ^[0-9]{1,12}$ ]] || ! [[ "${DEADLINE_MINUTES}" =~ ^[0-9]{1,4}$ ]]; then
-            echo "::warning::結果の締切を計算できないため、締切なしで続けます"
-            exit 0
-          fi
-          deadline=$(( 10#${STARTED_AT} + 10#${DEADLINE_MINUTES} * 60 ))
-          remaining=$(( deadline - $(date +%s) ))
-          echo "deadline=${deadline}" >> "$GITHUB_OUTPUT"
-          if [ "${remaining}" -lt 180 ]; then
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-            echo "結果の締切まで残り ${remaining} 秒（3 分未満）"
-          else
-            echo "結果の締切まで残り ${remaining} 秒"
-          fi
+          REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const startedAt = process.env.STARTED_AT ?? '';
+            const minutes = process.env.DEADLINE_MINUTES ?? '';
+            if (!/^[0-9]{1,12}$/.test(startedAt) || !/^[1-9][0-9]{0,3}$/.test(minutes)) {
+              core.warning('結果の締切を計算できないため、締切なしで続けます');
+              return;
+            }
+            let base = Number(startedAt);
+            let source = 'preflight の開始';
+            const runId = process.env.RUN_ID ?? '';
+            const attempt = process.env.RUN_ATTEMPT ?? '';
+            const prNumber = Number(process.env.PR_NUMBER);
+            const own = process.env.REVIEWER_ID ?? '';
+            if (/^[0-9]{1,20}$/.test(runId) && /^[0-9]{1,6}$/.test(attempt) && Number.isInteger(prNumber) && prNumber > 0) {
+              try {
+                const res = await github.graphql(
+                  `query($owner: String!, $repo: String!, $number: Int!) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) {
+                        reviews(last: 100) { nodes { body createdAt author { login } } }
+                      }
+                    }
+                  }`,
+                  { owner: context.repo.owner, repo: context.repo.repo, number: prNumber, request: { signal: AbortSignal.timeout(30000) } },
+                );
+                const STATUS = /<!-- ai-review-status reviewer=([a-z0-9-]+) run=([0-9]+) attempt=([0-9]+) completed=(?:true|false) blocking=(?:[0-9]+|none) -->/g;
+                let latest = null;
+                for (const n of res?.repository?.pullRequest?.reviews?.nodes ?? []) {
+                  if (!n || !['github-actions', 'github-actions[bot]'].includes(n.author?.login) || typeof n.body !== 'string') continue;
+                  const t = Date.parse(n.createdAt ?? '');
+                  if (!Number.isFinite(t)) continue;
+                  for (const m of n.body.matchAll(STATUS)) {
+                    if (m[1] === own || m[2] !== runId || m[3] !== attempt) continue;
+                    if (latest === null || t > latest) latest = t;
+                  }
+                }
+                if (latest !== null && Math.floor(latest / 1000) < base) {
+                  base = Math.floor(latest / 1000);
+                  source = '同じ run のほかの reviewer の最後の総括';
+                }
+              } catch (e) {
+                core.warning(`PR レビューを読めないため、締切の起点は preflight の開始にします: ${e.message}`);
+              }
+            }
+            const deadline = base + Number(minutes) * 60;
+            const remaining = deadline - Math.floor(Date.now() / 1000);
+            core.setOutput('deadline', String(deadline));
+            core.info(`結果の締切の起点: ${source}。締切まで残り ${remaining} 秒`);
+            if (remaining < 180) core.setOutput('stale', 'true');
 
       - name: Stop after result deadline
         if: steps.deadline.outputs.stale == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          echo "::error::結果の締切（preflight の開始から result-deadline-minutes 分）の 3 分前を過ぎて始まったため、レビューを実行しません（gate はこの後の結果を読まない。llm のランナーを空けるため）"
+          echo "::error::結果の締切（result-deadline-minutes。gate が local-llm の結果を待つ上限）の 3 分前を過ぎて始まったため、レビューを実行しません（gate はこの後の結果を読まない。llm のランナーを空けるため）"
           exit 1
 
       # PR head をそのまま checkout する（レビュー入力の差分は merge-base → PR head で、
@@ -1343,6 +1388,7 @@ jobs:
       # openai-compatible の設定ファイル方式は再実行せず 1 回だけ）。
       # 恒久エラー（非 429 の 4xx）・タイムアウト・gate 判定は再実行しない（fail-closed 維持）
       - name: Run AI review
+        id: ai
         shell: bash
         env:
           THREAD_COUNT: ${{ steps.threads.outputs.count }}
@@ -1723,10 +1769,15 @@ jobs:
           if [ "${llm_request_timeout}" -lt 120 ]; then llm_request_timeout=120; fi
           if [ "${llm_request_timeout}" -gt 1680 ]; then llm_request_timeout=1680; fi
           # 結果の締切（result-deadline-minutes）があれば、要求をその 60 秒前までに打ち切る（gate が読まない結果のために
-          # llm のランナー・接続先を使い続けない。60 秒は post_feedback が「未完了」を投稿する分）。下限は 60 秒
+          # llm のランナー・接続先を使い続けない。60 秒は post_feedback が「未完了」を投稿する分）。要求の直前（ここ）で
+          # 残りが 2 分未満なら要求を送らずに終わる（checkout・入力の組み立ての間に締切が近づいた場合。post_feedback は投稿しない）
           if [[ "${AI_REVIEW_DEADLINE:-}" =~ ^[0-9]{1,12}$ ]]; then
             deadline_left=$(( 10#${AI_REVIEW_DEADLINE} - $(date +%s) - 60 ))
-            if [ "${deadline_left}" -lt 60 ]; then deadline_left=60; fi
+            if [ "${deadline_left}" -lt 120 ]; then
+              echo "stale=true" >> "$GITHUB_OUTPUT"
+              echo "::error::結果の締切（result-deadline-minutes）が近いため、要求を送らずに終わります（gate はこの後の結果を読まない）"
+              exit 1
+            fi
             if [ "${deadline_left}" -lt "${llm_request_timeout}" ]; then llm_request_timeout="${deadline_left}"; fi
           fi
           # 要求の上限で終わらないとき（応答の読み込み中など）の保険。上限 + 30 秒で止め、さらに 10 秒で kill する

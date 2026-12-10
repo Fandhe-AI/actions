@@ -233,13 +233,15 @@ test('result-deadline-minutes は local-llm の構成でだけ 0 以外を通し
   assert.ok(Number.isInteger(at) && at >= before && at <= Math.floor(Date.now() / 1000) + 1, `started-at: ${r.outputs['started-at']}`);
   assert.equal(decide({ ...llm }).outputs['deadline-minutes'], '0');
   reviews(decide({ ...llm, RESULT_DEADLINE_MINUTES: '1440' }), 'fixed-file', '/opt/llm');
+  reviews(decide({ ...llm, RESULT_DEADLINE_MINUTES: '5' }), 'fixed-file', '/opt/llm');
   // ほかの構成では 0 以外を失敗にする（skip 対象のブランチでも）
   fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', RESULT_DEADLINE_MINUTES: '30' }), /result-deadline-minutes は openai-compatible/);
   fails(decide({ PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', RESULT_DEADLINE_MINUTES: '30' }), /result-deadline-minutes は openai-compatible/);
   fails(decide({ VAR_CODEX_HOME_DIR: '/srv/codex', RESULT_DEADLINE_MINUTES: '30', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }), /result-deadline-minutes は openai-compatible/);
   // 値の検証
-  for (const v of ['', '-1', '1441', '30.5', '030', '1e3', '30\n']) {
-    fails(decide({ ...llm, RESULT_DEADLINE_MINUTES: v }), /result-deadline-minutes は 0〜1440/);
+  // 1〜4 は review が必ず締切で止まるので受け付けない
+  for (const v of ['', '-1', '1', '4', '1441', '30.5', '030', '1e3', '30\n']) {
+    fails(decide({ ...llm, RESULT_DEADLINE_MINUTES: v }), /result-deadline-minutes は 0 または 5〜1440/);
   }
 });
 
@@ -1018,6 +1020,41 @@ test('run: 設定ファイル方式は llm.json の接続先とキーだけで�
     assert.equal(r.scan.status, 0, r.scan.stdout);
   } finally {
     await srv.close();
+  }
+});
+
+test('run: 結果の締切があれば要求の上限を締切の 60 秒前までに縮め、要求の直前に残りが 2 分未満なら送らない', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-deadline-out-'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    // 締切まで 10 分: 上限は 10 × 60 − 60 = 540 秒前後
+    const out1 = join(dir, 'o1');
+    writeFileSync(out1, '');
+    const near = await runLlm({ recorder: true, extraEnv: { AI_REVIEW_DEADLINE: String(now + 600), GITHUB_OUTPUT: out1 } });
+    assert.equal(near.status, 0, near.stdout + near.stderr);
+    const t = Number(near.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS);
+    assert.ok(t <= 540 && t >= 530, `上限: ${t}`);
+    assert.doesNotMatch(readFileSync(out1, 'utf8'), /stale/);
+    // 締切が遠ければ従来どおり 1680 秒
+    const far = await runLlm({ recorder: true, extraEnv: { AI_REVIEW_DEADLINE: String(now + 7200), GITHUB_OUTPUT: out1 } });
+    assert.equal(far.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '1680');
+    // 残り 2 分未満（締切の 60 秒前まで 120 秒未満）: 要求を送らず失敗し、stale を出す
+    for (const left of [170, 0, -3600]) {
+      const out2 = join(dir, `o2-${left}`);
+      writeFileSync(out2, '');
+      const late = await runLlm({ recorder: true, extraEnv: { AI_REVIEW_DEADLINE: String(now + left), GITHUB_OUTPUT: out2 } });
+      assert.equal(late.status, 1, late.stdout + late.stderr);
+      assert.equal(late.rec, null, '要求を送っている');
+      assert.match(late.stdout, /結果の締切（result-deadline-minutes）が近いため、要求を送らずに終わります/);
+      assert.match(readFileSync(out2, 'utf8'), /^stale=true$/m);
+    }
+    // 締切が無い・不正なら従来どおり
+    for (const v of ['', 'x']) {
+      const r = await runLlm({ recorder: true, extraEnv: { AI_REVIEW_DEADLINE: v, GITHUB_OUTPUT: out1 } });
+      assert.equal(r.rec.AI_REVIEW_REQUEST_TIMEOUT_SECONDS, '1680');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
