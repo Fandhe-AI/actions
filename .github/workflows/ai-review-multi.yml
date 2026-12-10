@@ -38,6 +38,9 @@ name: AI PR review multi (reusable)
 #   結果で gate の失敗が決まったら、local-llm は enabled: false で全ジョブを skipped にし、llm のランナー・接続先へ
 #   要求しない（gate の失敗が決まっているのに llm の割り当て待ち・実行で run が終わらないのを避ける。gate の判定は
 #   変えない）
+#   model・reasoning-effort は Actions 変数 AI_REVIEW_LOCAL_LLM_MODEL・AI_REVIEW_LOCAL_LLM_EFFORT で変えられる（2026-12-10。
+#   無い・空なら deepseek-v4.1-flash・low。値は run の作成時のもの・repo の同名変数が org より優先）。
+#   応答の finish_reason が stop 以外（length など）の結果は api-review.mjs が未完了にする（gate は未実施で通す）
 #
 # 実行の順序:
 # - codex・antigravity は並列に走る。local-llm と ai-review-gate は両方の後に走る
@@ -223,8 +226,10 @@ jobs:
       runner: llm
       reviewer-id: local-llm
       reviewer-name: Local LLM
-      model: deepseek-v4.1-flash
-      reasoning-effort: low
+      # model・effort は Actions 変数 AI_REVIEW_LOCAL_LLM_MODEL・AI_REVIEW_LOCAL_LLM_EFFORT で上書きできる（無い・空なら
+      # 右の既定。値は run の作成時のもの・repo の同名変数が org より優先。値の形は ai-review.yml の preflight が検査する）
+      model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}
+      reasoning-effort: ${{ vars.AI_REVIEW_LOCAL_LLM_EFFORT || 'low' }}
       inline-comments: false
       # gate の待ちの上限（下の WAIT_SECONDS の 1800 秒）に合わせる。上限を過ぎて始まった review は要求を送らず、
       # 始まった要求は上限の前に打ち切る（gate が読まない結果のために llm のランナー・接続先を使い続けない）

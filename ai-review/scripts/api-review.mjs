@@ -3,7 +3,8 @@
 // OpenAI 互換 Chat Completions API（xAI・vLLM / SGLang 等の local LLM・Gemini の OpenAI
 // 互換 endpoint など）へ、レビュー指示文 + 事前計算した差分を 1 リクエストで送り、
 // 最終応答テキストをそのままファイルへ書き出す（JSON の抽出・契約検証は
-// normalize-output.mjs が行う）。モデルにはツールを一切渡さない（ファイル読み取り・
+// normalize-output.mjs が行う）。finish_reason が stop 以外の応答（出力の上限での打ち切りなど）は
+// 本文を書き出さず、未完了の結果（review_completed: false）を書く。モデルにはツールを一切渡さない（ファイル読み取り・
 // コマンド実行の経路が存在しない）ため、CLI 型 provider の sandbox に相当する防御は不要。
 //
 // 本スクリプトは PR が改変できない信頼済み参照（呼び出された workflow と同一 SHA の
@@ -290,18 +291,14 @@ if (typeof content !== 'string' || content.trim() === '') {
   );
   process.exit(1);
 }
-if (choice?.finish_reason === 'length') {
-  // 出力が上限で切れている。そのまま書き出し、JSON として解釈できなければ
-  // normalize-output.mjs が未完了扱いにする
-  console.error('::warning::API 応答が出力トークン上限で打ち切られています（finish_reason=length）');
-}
-
-writeFileSync(outPath, content);
+const finishReason = choice?.finish_reason;
 const usage = data?.usage ?? {};
 console.log(
-  `API 応答を受信しました（model=${JSON.stringify(redactErrors ? model : (data?.model ?? model))} prompt_tokens=${count(usage.prompt_tokens) ?? '?'} completion_tokens=${count(usage.completion_tokens) ?? '?'}）`,
+  `API 応答を受信しました（model=${JSON.stringify(redactErrors ? model : (data?.model ?? model))} finish_reason=${shownFinishReason(finishReason)} prompt_tokens=${count(usage.prompt_tokens) ?? '?'} completion_tokens=${count(usage.completion_tokens) ?? '?'}）`,
 );
-// トークンの内訳を agentic provider と同じ形の 1 行で出す（数値だけ。usage-summary.mjs と同じ形式）
+// トークンの内訳を agentic provider と同じ形の 1 行で出す（数値だけ。usage-summary.mjs と同じ形式）。
+// reasoning は usage.completion_tokens_details.reasoning_tokens が返ったときだけ出す。
+// 途中で終わった応答（下の finish_reason の判定）でも、使ったトークンを見られるよう判定の前に出す
 const usageParts = [
   ['input', count(usage.prompt_tokens)],
   ['cached_input', count(usage.prompt_tokens_details?.cached_tokens)],
@@ -312,3 +309,26 @@ const usageParts = [
   .filter(([, v]) => v !== null)
   .map(([k, v]) => `${k}=${v}`);
 console.log(`AI レビューのトークン: provider=${process.env.AI_REVIEW_PROVIDER === 'grok' ? 'grok' : 'openai-compatible'} ${usageParts.join(' ')}`);
+
+// finish_reason が stop 以外（length = 出力の上限で打ち切り・content_filter・値が無いなど）の応答は、
+// 本文が JSON として読めても完了扱いにしない（途中で切れた出力から読めた部分だけを「完了」として
+// 投稿しない fail-closed）。max-diff-bytes の超過と同じく未完了の結果を書き、gate（review_completed）で
+// ジョブを失敗させる。summary は固定文で、finish_reason は既知の値だけを入れる（PR コメントに出るため。
+// 応答の本文・未知の値は入れない）
+if (finishReason !== 'stop') {
+  const shown = typeof finishReason === 'string' && KNOWN_FINISH_REASONS.has(finishReason) ? finishReason : 'unknown';
+  console.error(`::warning::API 応答が完了していません（finish_reason=${shown}）。未完了の結果を書き出します`);
+  const result = {
+    summary:
+      `API の応答が完了しませんでした（finish_reason=${shown}）。` +
+      (shown === 'length' ? '出力の上限で打ち切られたため、' : '') +
+      '途中までの出力をレビューの完了として扱いません。',
+    review_completed: false,
+    findings: [],
+    resolved_threads: [],
+  };
+  writeFileSync(outPath, JSON.stringify(result));
+  process.exit(0);
+}
+
+writeFileSync(outPath, content);

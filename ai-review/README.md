@@ -26,7 +26,8 @@ provider は 2 方式に分かれる。
 `fixed-home-dir: true` でだけ有効になり（無ければ skip）、`auth: api-key` は失敗する。詳細は後述
 「antigravity provider」。API provider（`grok` / `openai-compatible`）は
 `max-diff-bytes` 超過時に API を呼ばず fail-closed で未完了扱いにする（部分レビューを完了扱いに
-しない）。`openai-compatible` で `auth: api-key` を明示した場合は secret `API_KEY` を必須とする
+しない）。応答の `finish_reason` が `stop` 以外（`length` = 出力の上限での打ち切り・`content_filter`・値が無いなど）のときも、
+本文が JSON として読めても未完了扱いにする（途中で切れた出力を完了として投稿しない）。`openai-compatible` で `auth: api-key` を明示した場合は secret `API_KEY` を必須とする
 （未設定なら skip。無認証送信へ黙って倒さない）。`openai-compatible` に `fixed-home-dir: true` を付けると
 設定ファイル方式になる（後述「openai-compatible の設定ファイル方式」）。`api-base-url` と variable
 `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` による従来の方式は、`fixed-home-dir` を付けない直接の呼び出し用として
@@ -550,7 +551,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
 |---|---|---|
 | `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
 | `antigravity` | `fixed-home-dir: true`（変数は持たず、常に `/opt/antigravity`。読み取り専用で mount する） | `antigravity`（用途ラベル） |
-| `local-llm`（`openai-compatible`。ブロック対象の指摘のときだけ gate を止める） | `fixed-home-dir: true` の設定ファイル方式（`/opt/llm/llm.json`。読み取り専用で mount する）。`model: deepseek-v4.1-flash`・`reasoning-effort: low`・`reviewer-name: Local LLM`・`inline-comments: false` | `llm` |
+| `local-llm`（`openai-compatible`。ブロック対象の指摘のときだけ gate を止める） | `fixed-home-dir: true` の設定ファイル方式（`/opt/llm/llm.json`。読み取り専用で mount する）。`model`・`reasoning-effort` は既定 `deepseek-v4.1-flash`・`low`（Actions 変数で変えられる。下の「local LLM のモデルの切り替え」）。`reviewer-name: Local LLM`・`inline-comments: false` | `llm` |
 
 - GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
   ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
@@ -591,6 +592,15 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   そのため `off` にする前に作られた run の local-llm は従来どおり走り、すでに送った要求も打ち切らない（どちらも結果の
   締切〔gate の待ちの上限 30 分〕までに終わる）。保守の前は、`off` にした時刻より前に作られた run の local-llm が
   終わるのを待ち、接続先の処理中の件数が 0 になったことを確かめる
+- local LLM のモデルの切り替え（2026-12-10）: Actions 変数 `AI_REVIEW_LOCAL_LLM_MODEL`・`AI_REVIEW_LOCAL_LLM_EFFORT` で、
+  local-llm の `model`・`reasoning-effort` を変えられる（`model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}`・
+  `reasoning-effort: ${{ vars.AI_REVIEW_LOCAL_LLM_EFFORT || 'low' }}`）。変数が無い・空なら既定の `deepseek-v4.1-flash`・`low` のまま。
+  `AI_REVIEW_LOCAL_LLM` と同じく、**値は run の作成時のもの**が使われ（切り替える前に作られた run は旧い値のまま走る）、
+  **repo の同じ名前の変数は org の変数より優先される**（org の値を変えずに、特定の repo だけを別のモデルへ向けられる）。
+  値の形は `ai-review.yml` の preflight が検査する（model は英数字と `. _ : / @ + -`、effort は `minimal`〜`max` か
+  `default`〔送らない〕）。形が合わないと local-llm の `preflight` が失敗し、`post_feedback` は投稿しないため、gate は
+  30 分の待ちの上限まで待って「未実施」として通す。接続先に無いモデル名は要求の失敗（「未完了」）になる。どちらも
+  gate は止まらないので、変えた後は local-llm の `review` のログ（`API 応答を受信しました` の行）で確かめる
 
 ### 集約の判定（`ai-review-gate`）
 
@@ -636,7 +646,7 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 |---|---|
 | 完了（`completed=true`）でブロック対象の指摘が 1 件以上 | **失敗**（マージを止める） |
 | 完了でブロック対象の指摘 0 件 | 通過 |
-| 未完了（差分超過・時間切れ・AbortError・接続不可・実行失敗。`completed=false`） | 通過（未実施） |
+| 未完了（差分超過・時間切れ・AbortError・接続不可・実行失敗・応答の途中終了〔`finish_reason` が `stop` 以外〕。`completed=false`） | 通過（未実施） |
 | 完了だが数が無い（`blocking=none`） | 通過（未実施・判定不能） |
 | 30 分の上限までに結果が出ない（`llm` のランナーの割り当て待ち・実行中・投稿の失敗） | 通過（未実施）。上限の後に出た結果は見ない |
 | 入力 `local-llm: false` | 待たずに通過（未実施） |
@@ -656,7 +666,8 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 ### ai-review-multi.yml の Inputs
 
 全 provider に同じ値を渡す。provider ごとの `model`・`reasoning-effort`・`cli-version`・`runner` は本
-workflow が決め、利用側からは変えない。
+workflow が決め、利用側の入力からは変えない（local-llm の `model`・`reasoning-effort` だけは Actions 変数で変えられる。
+「local LLM のモデルの切り替え」）。
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
@@ -883,6 +894,10 @@ multi の `ai-review-gate` は、local-llm の結果を判定に含めるが、�
   判定する（完走した P0/P1 は off でも止める）。根拠: repo の admin は ruleset・必須チェックの変更など、より強い手段を
   もともと持ち、上書きで新しく増える権限はない。停止スイッチはオーナーの依頼（2026-12-10）で、上書きの余地はこの仕組みに
   必ず付く
+- 受容する設計（2026-12-10 オーナー承認の計画）: Actions 変数 `AI_REVIEW_LOCAL_LLM_MODEL`・`AI_REVIEW_LOCAL_LLM_EFFORT`
+  による local-llm の `model`・`reasoning-effort` の切り替え（repo の同名の変数による上書きを含む）。接続先に無いモデル名・
+  形の合わない値では local-llm が「未実施」になり、`AI_REVIEW_LOCAL_LLM` の `off` と同じ効果になる。根拠は上の `off` と同じ
+  （repo の admin が新しく得る権限はない）。モデルの入れ替えを、特定の repo だけで試してから org 全体へ広げるために使う
 - 根拠: オーナー決定 2026-12-08（マージが止まるのを避ける。Fandhe-AI/actions#512）。local-llm は
   `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように割り当て待ちで gate が最大 24 時間止まることはない
 - 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは

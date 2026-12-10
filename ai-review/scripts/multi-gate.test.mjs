@@ -178,13 +178,19 @@ test('local-llm は設定ファイル方式の openai-compatible を呼び、ま
   assert.ok(b.includes(`      enabled: \${{ ${LOCAL_LLM_ENABLED} }}`), 'local-llm: enabled の式が想定と違う');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
-    'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
+    'reviewer-name: Local LLM', 'inline-comments: false',
   ]) {
     assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
   }
   // 指摘で失敗させない入力は fail-closed の弱体化になるため渡さない（#464 の P0）
   assert.ok(!b.some((l) => /fail-on-findings/.test(l)), 'local-llm: fail-on-findings を渡している');
-  assert.ok(b.some((l) => /^ {6}model: \S+$/.test(l)), 'local-llm: model が無い');
+  // model・effort は Actions 変数で上書きでき、無ければ従来の値（deepseek-v4.1-flash・low）にする
+  assert.deepEqual(b.filter((l) => /^ {6}model: /.test(l)), [
+    "      model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}",
+  ]);
+  assert.deepEqual(b.filter((l) => /^ {6}reasoning-effort: /.test(l)), [
+    "      reasoning-effort: ${{ vars.AI_REVIEW_LOCAL_LLM_EFFORT || 'low' }}",
+  ]);
   // ほかの provider と同じく multi の input を素通しする
   for (const k of ['post-feedback-runner', 'skip-branch-prefixes', 'collaborators-only', 'allowed-bot-actors',
     'block-priorities', 'prompt-path', 'schema-path', 'diff-context-lines', 'timeout-minutes']) {
