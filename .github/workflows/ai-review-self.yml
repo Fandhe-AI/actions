@@ -51,8 +51,8 @@ jobs:
     # workflow 側が fail-closed で実行を拒否する。preflight / post_feedback / ai-review-gate は
     # 資格情報に触れず、PR のコードを checkout・実行しない。public リポジトリの既定は ubuntu-latest だが、
     # 本リポジトリでは GitHub ホステッドの同時実行の枠を空けるため、org のセルフホストの軽量ランナーの
-    # public 用（ラベル gha-light-public。public リポジトリだけを許可し、ワークフロー制限で ai-review の
-    # 2 本の @latest のジョブだけが載るランナーグループ）を明示で渡す。ホステッドへ戻すときは下の 2 行を消す
+    # public 用（ラベル gha-light-public。public リポジトリだけを許可するランナーグループで、資格情報を持たない
+    # 常駐のコンテナ）を明示で渡す。ホステッドへ戻すときは下の 2 行を消す
     # （docs/runner-policy.md「3. 例外: ai-review（旧 codex-review）」）。
     with:
       # update-external.yml が生成する日次同期 PR は上流の取り込みそのもので、

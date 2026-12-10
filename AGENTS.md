@@ -73,7 +73,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
 - **トークンの後始末（P0）**: remote URL・git config へトークンを埋め込む処理は
   `trap ... EXIT` で確実に復元する。トークンをログ（`echo` / `set -x`）へ出さない
 - **runner 方針の準拠（P1）**: `docs/runner-policy.md`（public = GitHub ホステッド /
-  private = self-hosted、ai-review の review ジョブのみ self-hosted 例外）に反する
+  private = self-hosted、ai-review の review ジョブのみ self-hosted 例外。本 org の public の軽量のジョブは §3 の条件で
+  `gha-light-public` 可〔2026-12-10〕）に反する
   runner 既定値・例外拡大は、方針文書の更新を伴わない限り P1
 
 ## 2. アーキテクチャ・設計整合の観点

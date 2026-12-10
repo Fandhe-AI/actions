@@ -7,6 +7,7 @@
 # skip-globs は「その部品に影響しえないパス」を除外型で書く。対象を列挙する形は書けず、
 # どの部品にも書いていないパスを変えると全部品が走る（fail-closed）。
 # runner は public の例。private は self-hosted にする（docs/runner-policy.md。self-hosted は jq が必要）。
+# 本 org の public リポジトリは changes・ci-complete のような軽量のジョブを gha-light-public にしてよい（同 §3）。
 name: CI
 
 on:

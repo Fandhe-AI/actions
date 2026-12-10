@@ -12,7 +12,7 @@
 接続先〔multi の local-llm はゲートウェイ〕へ向ける構成）の review ジョブに限り**、self-hosted な sudo なし専用 runner を使ってよい。API
 provider（`grok` / クラウドの OpenAI 互換 endpoint）は GitHub ホステッドで成立するため
 例外は不要。それ以外のジョブ・それ以外の workflow は、可視性どおり GitHub ホステッドを使う
-（ai-review の `preflight` / `post_feedback` / `ai-review-gate` だけは、本 org の `gha-light-public`（public 専用・ワークフロー制限付きの軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）。
+（ai-review の `preflight` / `post_feedback` / `ai-review-gate` と、条件を満たす軽量のジョブは、本 org の `gha-light-public`（public 専用・資格情報を持たない軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）。
 
 ## 1. 適用条件（誰が担保するか）
 
@@ -51,8 +51,8 @@ workflow からは検証できないため、runner 構築・org 設定の側で
 - `post-feedback-runner` を明示的に渡すか、既定値（public では `ubuntu-latest`）のまま
   使う（public リポジトリの既定値が最初から `ubuntu-latest` になるため、
   **明示指定は不要**）。本 org では、`post-feedback-runner`（と multi の `gate-runner`）に
-  `gha-light-public`（public リポジトリ専用・ワークフロー制限付きのグループの軽量のセルフホストランナー）を
-  渡してもよい（条件: 呼び出しが `@latest`（SHA 固定の呼び出しはグループに割り当てられず待ち続けるので渡さない）・リポジトリの PR の作成が `collaborators_only`・リポジトリがグループの許可リストに入っていること。`docs/runner-policy.md` §3）
+  `gha-light-public`（public リポジトリ専用のグループの、資格情報を持たない軽量のセルフホストランナー）を
+  渡してもよい（条件: リポジトリの PR の作成が `collaborators_only`・リポジトリがグループの許可リストに入っていること。`docs/runner-policy.md` §3）
 - 資格情報（home-dir 用の Actions variable、または secret `API_KEY`）を設定する（`ai-review-multi.yml` を
   呼ぶ構成では不要。資格情報はランナー内の決まったパスから読む）
 - `uses:` は `@latest` で参照する（`latest` は main へ自動追従する）
@@ -117,9 +117,10 @@ self-hosted、`preflight` / `post_feedback` と集約の判定 `ai-review-gate` 
 - `pages-deploy` をはじめ、本リポジトリの他の reusable workflow を public リポジトリで
   self-hosted にすること
 - ai-review の `preflight` / `post_feedback` ジョブ、multi の `ai-review-gate` を self-hosted にすること
-  （本 org の `gha-light-public`（public 専用・ワークフロー制限付きの軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）
+  （本 org の `gha-light-public`（public 専用・資格情報を持たない軽量のセルフホストランナー）を条件どおりに明示する場合を除く。`docs/runner-policy.md` §3）
 - 「ai-review が self-hosted なのだから他の CI も揃えたい」という同一化
 - 例外を根拠に、専用プールへレビュー以外のジョブを流すこと
+  （軽量のジョブの `gha-light-public` は、この例外ではなく `docs/runner-policy.md` §3 の別の許可。専用プールとは別のランナー）
 
 fork からの PR は review ジョブが skip される。public リポジトリでは fork PR が主要な
 経路になりうるため、gate（P0/P1 でのジョブ失敗）を required status check にする場合は
