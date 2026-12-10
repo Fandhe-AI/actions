@@ -45,9 +45,10 @@ reusable 化により、下流が持つのは wrapper 1 ファイルだけにな
 public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で起動する。重い CI の repo
 どうしを約 40 分離し、間に軽い repo を挟んである。
 
-private repo（23 本）の wrapper は、2026-12-10 から 00:12〜05:12 UTC の下 1 桁が `2` の分（`12`・`22`・
-`32`・`42`・`52` 分）で repo ごとに起動する（自前の汎用ランナー `gha-pool` の朝の混雑を避けるため。
-`gha-pool` の job が多い repo どうしは 40 分離してある）。public（下 1 桁が `7` の分）とは重ならない。
+private repo（23 本）の wrapper は、2026-12-10 から 00:12〜05:12 UTC の下 1 桁が `2` の分
+（`12`・`22`・`32`・`42`・`52` 分。`02` 分は 0 分ちょうどに近いので使わない）で repo ごとに起動する
+（自前の汎用ランナー `gha-pool` の朝の混雑を避けるため。`gha-pool` の job が多い repo どうしは
+40 分離してある）。public（下 1 桁が `7` の分）とは重ならない。
 private repo の名前はこの表に載せない（使用中の時刻は各 repo の wrapper で確かめる）。
 
 | UTC | repo | UTC | repo | UTC | repo |
@@ -73,8 +74,9 @@ private repo の名前はこの表に載せない（使用中の時刻は各 rep
 4. wrapper の cron を決めたら、Fandhe-AI/actions へ別の PR を出してこの表に 1 行足す（wrapper は
    対象の repo、この表は本 repo にあるため同じ PR にはできない）。
 
-新しい private repo は下 1 桁が `2` の分から、各 private repo の wrapper で使われていない時刻を選ぶ
-（`gha-pool` の job が多い repo どうしは 30 分以上離す。05:37 UTC より後にしない理由は上の 3 と同じ）。
+新しい private repo は下 1 桁が `2` の分（`02` 分を除く）から、各 private repo の wrapper で使われて
+いない時刻を選ぶ（`gha-pool` の job が多い repo どうしは 30 分以上離す。
+05:37 UTC より後にしない理由は上の 3 と同じ）。
 表には足さず、上の本数だけ直す。
 
 使用中の時刻は、表のほかに各 repo の wrapper で確かめられる（例:
