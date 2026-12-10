@@ -72,7 +72,8 @@ jobs:
       - secret-scan-test
       - validate-manifests
       - validate-manifests-test
-    runs-on: ubuntu-latest
+    # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions: {}
     steps:
