@@ -65,7 +65,8 @@ private repo の名前はこの表に載せない（使用中の時刻は各 rep
 新しい public repo を足すときは次の順で選ぶ。
 
 1. 表に無い時刻を選ぶ。0 分ちょうどは避け、`7`・`17`・`27`…の 10 分刻みにそろえる（空きの例:
-   01:37・02:17・02:37・02:57 と、05:17 以降）。下 1 桁が `2` の分は private repo が使うので選ばない。
+   01:37・02:17・02:37・02:57 と、05:17 以降）。00:12〜05:12 UTC の下 1 桁が `2` の分は
+   private repo が使うので選ばない。
 2. CI が重い repo（全体実行で数十 job になるもの）は、表の重い repo（fandhe-db・fandhe-container・
    fandhe-workshop・fandhe-ai・fandhe-browser・fandhe-frontend・fandhe-silicon・
    fandhe-multi-platform）から 30 分以上離す。05:17 以降なら空いている。
