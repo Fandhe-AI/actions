@@ -75,7 +75,8 @@ cancel していても、新しい push に置き換えられた run では通�
 - `gh` CLI が runner に導入済み（GitHub ホステッド runner は導入済み。self-hosted runner は要確認）。Linux と macOS で
   検証している（Windows は検証していない）
 - runner はリポジトリの可視性で選ぶ（[`docs/runner-policy.md`](../docs/runner-policy.md)）。public リポジトリは
-  `ubuntu-latest`、private リポジトリは汎用のセルフホストランナーのプール `[self-hosted, gha-pool]`（下の「セットアップ」の例の
+  `ubuntu-latest`（本 org の public リポジトリは軽量のセルフホストランナー `gha-light-public` でもよい。`docs/runner-policy.md` §3）、
+  private リポジトリは汎用のセルフホストランナーのプール `[self-hosted, gha-pool]`（下の「セットアップ」の例の
   `runs-on` を書き換える）。`self-hosted` 単独や `[self-hosted, linux, x64]` は書かない（drain で `gha-pool` を外した
   runner にも割り当たる）
 - 対象リポジトリで Issues が有効であること
@@ -133,7 +134,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     # runner はリポジトリの可視性で決める（docs/runner-policy.md）
-    #   public リポジトリ : ubuntu-latest
+    #   public リポジトリ : ubuntu-latest（本 org では gha-light-public でもよい。docs/runner-policy.md §3）
     #   private リポジトリ: [self-hosted, gha-pool]
     runs-on: ubuntu-latest
     timeout-minutes: 5

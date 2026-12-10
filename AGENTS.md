@@ -40,8 +40,10 @@ CI をブロックせず人間のオーナーに委ねる）:
    （fail-open 化は従来どおり P0。唯一の例外は「リポジトリ固有の観点」の「ai-review の local-llm の
    結果が出ないときは『未実施』として gate を通す設計」の項で、オーナーが名指しで定めたもの）
 3. リスクを行使できる主体が「対象リポジトリへ push できる主体」に限定される
-   （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。唯一の例外は「リポジトリ
-   固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項で、
+   （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。例外は「リポジトリ
+   固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項と、
+   「`gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計」の項〔行使できる主体を、
+   許可リストの public リポジトリへ PR を作れる collaborator と Dependabot まで広げる。外部の fork PR は含まない〕で、
    オーナーが名指しで定めたもの）
 
 受容記載と実装の乖離・受容範囲を超える弱体化・上記条件を欠く指摘は従来どおり
@@ -73,7 +75,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
 - **トークンの後始末（P0）**: remote URL・git config へトークンを埋め込む処理は
   `trap ... EXIT` で確実に復元する。トークンをログ（`echo` / `set -x`）へ出さない
 - **runner 方針の準拠（P1）**: `docs/runner-policy.md`（public = GitHub ホステッド /
-  private = self-hosted、ai-review の review ジョブのみ self-hosted 例外）に反する
+  private = self-hosted、ai-review の review ジョブのみ self-hosted 例外。本 org の public の軽量のジョブは §3 の条件で
+  `gha-light-public` 可〔2026-12-10〕）に反する
   runner 既定値・例外拡大は、方針文書の更新を伴わない限り P1
 
 ## 2. アーキテクチャ・設計整合の観点
@@ -139,6 +142,14 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   detail に同節への参照を含める（指摘自体は省略しない）。判定不能時にレビュー実行側へ
   倒す fail-closed 構造の毀損・fork PR への拡大・各 README の受容記載を伴わない
   類似 skip の新設は受容範囲外で、従来どおり P0
+- **受容済み残留リスク: `gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計**:
+  本 org の public リポジトリ用の常駐の軽量ランナー（`gha-light-public`）で、ai-review の `preflight` / `post_feedback` /
+  `ai-review-gate` と `docs/runner-policy.md` §3 の条件を満たす軽量のジョブを共有し、前のジョブの残したものが後のジョブ
+  （gate を含む）に届きうる残留リスクは、`README.md`「受容済み残留リスク」節（2026-12-10 判断）で受容済み。同節の記載が base に
+  存在する限り、この設計（と軽量のジョブを `gha-light-public` へ移す変更）への指摘は **P2（advisory・非ブロック）**とする。
+  同節の「受容の範囲外」に当たるもの（`collaborators_only` でない repo・private repo・secrets を受けるジョブ・公開やデプロイ・
+  review ジョブの同居・gate の fail-closed の弱体化）は従来どおり P0/P1。行使できる主体は条件 3 の例外として
+  オーナーが名指しで定めた範囲（許可リストの public リポジトリの collaborator と Dependabot。外部の fork PR は含まない）
 - **受容済み残留リスク: 必須チェックを通常の pull_request の run で効かせる設計**:
   `validate manifests` と秘密情報の混入検査（`secret-scan.yml` を呼ぶ workflow の check）を、
   組織の ruleset の SHA 固定ではなく `main-protection` の必須チェックとして PR の版の workflow の

@@ -10,7 +10,7 @@ Fandhe-AI Organization における GitHub Actions の runner 選択方針。
 
 | リポジトリの可視性 | 使用する runner |
 |---|---|
-| public | GitHub ホステッド（`ubuntu-latest` 等） |
+| public | GitHub ホステッド（`ubuntu-latest` 等）。本 org の public リポジトリは、条件を満たす軽量のジョブに限り `gha-light-public` を使ってよい（§3） |
 | private | self-hosted runner（汎用プール。ラベル `gha-pool`） |
 
 private の汎用のセルフホストランナーは、プール用ラベル `gha-pool` で選ぶ（2026-12-02 オーナー判断。
@@ -19,7 +19,8 @@ private の汎用のセルフホストランナーは、プール用ラベル `g
 
 public 側で GitHub ホステッドを使う根拠として、fork からの PR で untrusted なコードを
 self-hosted runner 上で実行しないことが挙げられる（`.github/workflows/ai-review.yml`
-のコメント参照）。
+のコメント参照）。本 org の public リポジトリは PR の作成を `collaborators_only` にして外部の人の fork PR を受けないため、
+資格情報を持たない軽量のセルフホストランナー（`gha-light-public`）に限って使ってよい（§3）。
 
 ### 記述例
 
@@ -93,13 +94,45 @@ jobs:
 例外が及ばない範囲は [`ai-review/docs/runner-exception.md`](../ai-review/docs/runner-exception.md)
 にまとめている。
 
-この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る（下記の `gha-light-public` は、これとは別の限定的な許可）。
+この例外は ai-review の review ジョブ（`runner`、既定値は provider 名と同名ラベル）に限る（下記の `gha-light-public` は、これとは別の限定的な許可で、資格情報を持たない軽量のランナーに限る）。
 `preflight` / `post_feedback`（資格情報に触れない）は、呼び出し側の可視性に応じて
 **private なら `gha-light`（資格情報を持たない軽量のセルフホストランナー）・public なら `ubuntu-latest`
 へ自動で切り替わる**（既定値のまま呼び出せば方針に合致し、明示指定は不要）。multi の `ai-review-gate`
 （`gate-runner`）も同じ。
 
-**本 org の public リポジトリでの任意の指定（2026-12-09）**: GitHub ホステッドの同時実行の枠を空けるため、本 org の public リポジトリ（本リポジトリを含む）は、wrapper で `post-feedback-runner`（と multi の `gate-runner`）に`gha-light-public` を渡してよい。`gha-light-public` は資格情報を持たない軽量のセルフホストランナーの public 用のラベルで、そのランナーグループは public リポジトリだけを許可し、ワークフロー制限で `ai-review.yml` と `ai-review-multi.yml` の`@refs/tags/latest` のジョブだけが載る（PR のコードを checkout・実行しない固定のジョブ）。条件: 呼び出しが `@latest`（SHA 固定の呼び出しはグループに割り当てられず待ち続けるので渡さない）・リポジトリの PR の作成が `collaborators_only`・リポジトリがグループの許可リストに入っていること。既定値（public は `ubuntu-latest`）は変えない。このランナーの無い org（Free の org を含む）では渡さずに既定のまま使う。
+**本 org の public リポジトリの `gha-light-public`（2026-12-09 に ai-review の gate など・2026-12-10 に軽量のジョブへ広げた）**:
+GitHub ホステッドの同時実行の枠（org で 60）を空けるため、本 org の public リポジトリ（本リポジトリを含む）は、下の条件を満たすジョブに
+限り `gha-light-public` を使ってよい（2026-12-10 オーナー判断）。`gha-light-public` は資格情報を持たない軽量のセルフホストランナーの
+public 用のラベルで、そのランナーグループは本 org の public リポジトリだけを許可する（ワークフロー制限は 2026-12-10 に外した。
+それまでは `ai-review.yml` と `ai-review-multi.yml` の `@refs/tags/latest` のジョブだけが載った）。ランナーは非 root・sudo なし・
+Docker なし・1 ジョブ 384 MiB・内部のネットワークへ届かない常駐のコンテナで、ジョブの開始時に前のジョブの残りを消す
+（常駐のため、前のジョブが仕込んだものが次のジョブへ残りうる点は受け入れている）。
+
+- 使ってよいジョブ（すべて満たす）:
+  - ai-review の `preflight` / `post_feedback` / `ai-review-gate`（wrapper で `post-feedback-runner`・multi の `gate-runner` に渡す）、
+    または軽量のジョブ（checkout が無いか小さく、bash・git・jq・gh・curl・python3 程度で済む。集約の判定〔`ci-complete`〕・PR の
+    タイトルの検査・main の失敗の通知〔`main-red-issue`〕・変更範囲の判定・小さい静的検査など）
+  - ビルド・テスト（cargo・pnpm の全体の install など）・Docker（`container:`・`services:`・docker コマンド）・sudo・apt を使わない
+  - `GITHUB_TOKEN` 以外の secrets（PAT・API キー・レジストリのトークン。`secrets: inherit` を含む）を受け取らない
+  - 公開・配布・共有する ref の書き換えのような影響の大きい書き込みをしない（パッケージの公開・Pages のデプロイ・`latest` タグの
+    付け替え・release など。`GITHUB_TOKEN` の権限でも）。`permissions` は最小限にする
+  - `pull_request_target`・`issue_comment` などで PR のコードを扱うトリガーを使わない
+- 書き方: `runs-on: gha-light-public` と単独のラベルで書く（`[self-hosted, gha-light-public]` は割り当たらない）。
+  `self-hosted` などほかのセルフホストのラベルは、従来どおり ai-review の review ジョブの例外（上記）にだけ使う。
+- 前提（リポジトリと org の設定）: リポジトリの PR の作成が `collaborators_only`（外部の人の fork PR が来ない）・リポジトリが
+  ランナーグループの許可リストに入っていること（入っていないとジョブは割り当て先がなく待ち続ける）。外部の fork PR を止めるのは
+  この設定（と org の fork の PR の実行承認）で、ジョブ側の条件ではない。設定が外れると外部の人のコードがこのランナーで動くので、
+  public リポジトリを作る・設定を変えるときは必ず確かめる。`pull_request` で起動するジョブに
+  `github.event.pull_request.head.repo.full_name == github.repository` の条件を足して二重にしてもよい。既定値（public は
+  `ubuntu-latest`）は変えない。このランナーの無い org（Free の org を含む）では使わない。
+- private のリポジトリへ複製されうるテンプレートのリポジトリは、可視性で切り替える式で書く
+  （`${{ github.event.repository.private && 'gha-light' || 'gha-light-public' }}`）。この式はイベントのペイロードに
+  `repository` があるトリガー（`pull_request`・`push`・`workflow_run`・`workflow_dispatch` など）でだけ使う。`schedule` には
+  `repository` が無く、private でも `gha-light-public` になって待ち続けるので、`schedule` で動くジョブには使わない。複製先が許可リストに入っていない public の
+  リポジトリでは待ち続けるので、README で `ubuntu-latest` へ戻す・許可リストへの追加を頼むことを案内する。
+- 実行に失敗する（メモリ・ツールの不足など）ジョブは `ubuntu-latest` に戻す。
+- 常駐のランナーを ai-review の gate などと軽量のジョブで共有することの残りのリスクは、リポジトリ直下の `README.md`
+  「受容済み残留リスク」の「`gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計」で受容している。
 
 複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は
 中で呼ぶ各 provider の review ジョブだけ（資格情報は self-hosted runner のコンテナ内の決まったパスから
@@ -113,7 +146,7 @@ jobs:
 
 | 呼び出し側 | 渡すラベル |
 |---|---|
-| public リポジトリ | `ubuntu-latest` を**明示的に指定**（`pages-deploy` の `runner-label` 等） |
+| public リポジトリ | `ubuntu-latest` を**明示的に指定**（`pages-deploy` の `runner-label` 等）。本 org では §3 の条件を満たすジョブに `gha-light-public` を渡してよい（`pages-deploy` は対象外） |
 | private リポジトリ | `gha-pool`（汎用プールのラベル。`update-external` の `runner-json` は `'["self-hosted","gha-pool"]'`）。既定値が `gha-pool` の input は既定のままで方針に合致 |
 
 reusable workflow ごとの runner 既定値:
