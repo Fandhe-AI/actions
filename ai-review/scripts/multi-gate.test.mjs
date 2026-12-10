@@ -216,7 +216,7 @@ test('gate の権限は pull-requests: read だけ・timeout は 30 分の待ち
   assert.ok(b.includes('    timeout-minutes: 40'));
   const text = b.join('\n');
   assert.match(text, /- name: Wait for local-llm result\n\s+if: steps\.aggregate\.outputs\.providers-passed == 'true'\n\s+uses: actions\/github-script@[0-9a-f]{40} # v7/);
-  for (const l of ['LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}', 'RUN_ID: ${{ github.run_id }}', 'RUN_ATTEMPT: ${{ github.run_attempt }}',
+  for (const l of ['LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}', "LOCAL_LLM_OFF: ${{ vars.AI_REVIEW_LOCAL_LLM == 'off' }}", 'RUN_ID: ${{ github.run_id }}', 'RUN_ATTEMPT: ${{ github.run_attempt }}',
     'PR_NUMBER: ${{ github.event.pull_request.number }}', 'PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}',
     'WAIT_SECONDS: "1800"', 'POLL_SECONDS: "60"']) {
     assert.ok(b.includes(`          ${l}`), `gate の待ちの step に ${l} が無い`);
@@ -327,11 +327,13 @@ test('multi の provider のジョブは呼び出し側で止めない（止め�
 // local-llm は codex・antigravity の後に走り、gate の集約の step が通過・待ちへ進めない結果なら enabled: false で
 // 全ジョブを skipped にする（llm のランナー・接続先へ要求しない）。
 
-// enabled の式（PROVIDERS から組み立てる。provider を足したら式も揃える）
+// enabled の式（PROVIDERS から組み立てる。provider を足したら式も揃える）。最後の項は org の Actions 変数による停止
+// （AI_REVIEW_LOCAL_LLM が off。gate の待ちの step も同じ変数を見て未実施で通す。下の「local LLM の停止」）
+const LOCAL_LLM_SWITCH = "vars.AI_REVIEW_LOCAL_LLM != 'off'";
 const LOCAL_LLM_ENABLED = ['inputs.local-llm', ...PROVIDERS.map((p) =>
-  `needs.${p}.result == 'success' && (needs.${p}.outputs.reviewed == 'true' || needs.${p}.outputs.skip-reason == 'branch-prefix')`)].join(' && ');
+  `needs.${p}.result == 'success' && (needs.${p}.outputs.reviewed == 'true' || needs.${p}.outputs.skip-reason == 'branch-prefix')`), LOCAL_LLM_SWITCH].join(' && ');
 
-// 上の式の写し（GitHub の式の評価の代わり。式の文字列は上で照合する）
+// 上の式の写し（変数が off でないとき。GitHub の式の評価の代わり。式の文字列は上で照合する）
 const localLlmEnabled = (env) => PROVIDERS.every((p) => {
   const u = p.toUpperCase().replaceAll('-', '_');
   return env[`R_${u}`] === 'success' && (env[`D_${u}`] === 'true' || env[`S_${u}`] === 'branch-prefix');
@@ -445,6 +447,18 @@ test('review: 締切の step は締切の分数が 0 以外のときだけ走り
   assert.match(text, /\n {6}stale: \$\{\{ steps\.deadline\.outputs\.stale == 'true' \|\| steps\.ai\.outputs\.stale == 'true' \}\}\n/);
 });
 
+test('review: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら、local-llm の構成の review は最初の step で要求を送らずに失敗する', () => {
+  const steps = reviewWorkflow.indexOf('    steps:', reviewWorkflow.indexOf('  review:'));
+  const first = reviewWorkflow.findIndex((l, i) => i > steps && /^ {6}- name: /.test(l));
+  assert.equal(reviewWorkflow[first], '      - name: Stop while local LLM is switched off');
+  assert.equal(reviewWorkflow[first + 1], "        if: inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments && vars.AI_REVIEW_LOCAL_LLM == 'off'");
+  // stale を立てない（post_feedback が未完了の状態マーカーを付け、待っている gate が未実施で通す）
+  const body = reviewWorkflow.slice(first, reviewWorkflow.findIndex((l, i) => i > first && /^ {6}- name: /.test(l))).join('\n');
+  assert.match(body, /\n {10}set -euo pipefail\n {10}echo "::error::/);
+  assert.match(body, /\n {10}exit 1\n/);
+  assert.doesNotMatch(body, /stale|GITHUB_OUTPUT/);
+});
+
 test('local-llm は gate の対象の provider の後に走る（needs は PROVIDERS と同じ集合）', () => {
   const b = jobBlock('local-llm');
   const needs = b.join('\n').match(/^ {4}needs: \[([^\]]*)\]$/m);
@@ -452,7 +466,7 @@ test('local-llm は gate の対象の provider の後に走る（needs は PROVI
   assert.deepEqual(needs[1].split(',').map((s) => s.trim()), PROVIDERS);
 });
 
-test('local-llm を止める（enabled が false になる）結果では、同じ repo の PR の gate は必ず失敗する', () => {
+test('変数が off でないとき、local-llm を止める（enabled が false になる）結果では、同じ repo の PR の gate は必ず失敗する', () => {
   const results = ['success', 'failure', 'cancelled', 'skipped'];
   const variants = [];
   for (const r of results) for (const d of ['true', 'false']) for (const s of ['', 'branch-prefix']) variants.push([r, d, s]);
@@ -655,6 +669,23 @@ test('待ち: 入力 local-llm: false なら読まずに未実施で通す', asy
   ok(c);
   assert.equal(c.reviews, 0);
   assert.match(c.summary, /未実施（入力 local-llm: false）/);
+});
+
+test('待ち: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら待たず、出ている結果だけを 1 回読んで判定する', async () => {
+  // 結果が無ければ未実施で通す（上限まで待たない。WAIT_SECONDS を大きくしても 1 回で終わる）
+  const none = await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800', POLL_SECONDS: '60' }, reviews: [[]] });
+  ok(none);
+  assert.equal(none.reviews, 1);
+  assert.match(none.summary, /未実施（org の Actions 変数 AI_REVIEW_LOCAL_LLM が off。local LLM の保守中で、出ている結果も無い）/);
+  // 完走して出たブロック対象の指摘（同じ attempt・前の attempt）は off でも止める
+  blocked(await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800' }, reviews: [[bot(marker({ blocking: '3' }))]] }));
+  blocked(await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800', RUN_ATTEMPT: '2' }, reviews: [[bot(marker({ blocking: '1' }))]] }));
+  // 完走して指摘 0 件ならレビュー済みとして通す
+  const done = await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800' }, reviews: [[bot(marker())]] });
+  ok(done);
+  assert.match(done.summary, /レビュー済み・ブロック対象の指摘なし/);
+  // off 以外（式の評価結果が false）は従来どおり待って読む
+  blocked(await wait({ env: { LOCAL_LLM_OFF: 'false' }, reviews: [[bot(marker({ blocking: '3' }))]] }));
 });
 
 test('待ち: 同じ run・attempt で完了しブロック対象の指摘が 1 件以上なら失敗', async () => {

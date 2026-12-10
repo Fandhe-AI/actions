@@ -26,7 +26,8 @@ name: AI PR review multi (reusable)
 #   fail-closed の弱体化になるため設けない）。
 #   2026-12-08 から ai-review-gate の判定に入る（Phase 3「local-llm の必須化」）。ただしマージを止めるのは
 #   「local-llm が最後までレビューしてブロック対象の指摘を出した」ときだけで、それ以外（時間切れ・接続不可・
-#   未完了・失敗・取り消し・skipped・入力 local-llm: false・待ちの上限）は「未実施」として gate を通す。
+#   未完了・失敗・取り消し・skipped・入力 local-llm: false・org の Actions 変数 AI_REVIEW_LOCAL_LLM が off・待ちの上限）は
+#   「未実施」として gate を通す。
 #   gate の needs・PROVIDERS には入れない（GitHub の割り当て待ちは timeout に数えられず、llm のランナーが
 #   止まると最大 24 時間 gate が止まるため）。gate の 2 つ目の step が、codex・antigravity の後に最大 30 分、
 #   同じ run の local-llm の結果（post_feedback が総括に付ける状態マーカー）を PR レビューから読む。
@@ -206,6 +207,8 @@ jobs:
   # 走らせ、gate の判定は変えない（接頭辞の判定の不一致など、gate がこの後に失敗にする場合も走るが、従来と同じ）。
   # needs の失敗で呼び出しごと skipped にすると子ジョブに展開されず check 名が崩れるため、if: !cancelled() で
   # 呼び出しは必ず行い（run の取り消し時だけ呼ばない）、止めるのは enabled で行う
+  # org の Actions 変数 AI_REVIEW_LOCAL_LLM が off（大文字・小文字は問わない）の間は local-llm を走らせない（local LLM の
+  # サーバーの保守やモデルの入れ替えのとき。gate は「未実施」として通す）。変数が無い・off 以外は従来どおり走る
   local-llm:
     needs: [codex, antigravity]
     if: ${{ !cancelled() }}
@@ -214,7 +217,7 @@ jobs:
       contents: read
       pull-requests: write
     with:
-      enabled: ${{ inputs.local-llm && needs.codex.result == 'success' && (needs.codex.outputs.reviewed == 'true' || needs.codex.outputs.skip-reason == 'branch-prefix') && needs.antigravity.result == 'success' && (needs.antigravity.outputs.reviewed == 'true' || needs.antigravity.outputs.skip-reason == 'branch-prefix') }}
+      enabled: ${{ inputs.local-llm && needs.codex.result == 'success' && (needs.codex.outputs.reviewed == 'true' || needs.codex.outputs.skip-reason == 'branch-prefix') && needs.antigravity.result == 'success' && (needs.antigravity.outputs.reviewed == 'true' || needs.antigravity.outputs.skip-reason == 'branch-prefix') && vars.AI_REVIEW_LOCAL_LLM != 'off' }}
       provider: openai-compatible
       fixed-home-dir: true
       runner: llm
@@ -377,6 +380,9 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}
+          # org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら待たない（上の local-llm のジョブも走らない）。すでに出ている
+          # 結果（前の attempt・off にする前に完走した結果）は 1 回だけ読んで判定し、無ければ未実施で通す
+          LOCAL_LLM_OFF: ${{ vars.AI_REVIEW_LOCAL_LLM == 'off' }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -390,7 +396,8 @@ jobs:
               const n = Number(v);
               return v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : d;
             };
-            const waitMs = num(process.env.WAIT_SECONDS, 1800) * 1000;
+            const switchedOff = process.env.LOCAL_LLM_OFF === 'true';
+            const waitMs = switchedOff ? 0 : num(process.env.WAIT_SECONDS, 1800) * 1000;
             const pollMs = Math.max(num(process.env.POLL_SECONDS, 60) * 1000, 1);
             const waitMinutes = Math.round(waitMs / 60000);
             const note = async text => {
@@ -531,6 +538,12 @@ jobs:
                   await note(`${d.pass}。集約 gate 通過`);
                   return;
                 }
+              }
+              if (final && switchedOff) {
+                await note(readable
+                  ? '未実施（org の Actions 変数 AI_REVIEW_LOCAL_LLM が off。local LLM の保守中で、出ている結果も無い）。集約 gate 通過'
+                  : '未実施（org の Actions 変数 AI_REVIEW_LOCAL_LLM が off。判定不能: PR レビューを読めない）。集約 gate 通過');
+                return;
               }
               if (final) {
                 await note(readable
