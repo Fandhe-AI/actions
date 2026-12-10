@@ -569,6 +569,12 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   `inline-comments: false` は外さない（スレッドを作ると、未実施の run で旧スレッドが残り、スレッドの全解決の
   条件でマージが止まるため）。local-llm の check（`ai-review / local-llm / …`）は P0/P1 の指摘・要求の失敗・
   レビュー未完了のときは失敗（赤）になるので、利用側の必須チェックにはしない
+- local-llm は codex・antigravity の後に走る（local-llm のジョブの `needs`。2026-12-10）。両方がレビューを実行して
+  通った（または全 provider が `skip-branch-prefixes` に一致した）ときだけ走り、それ以外（gate の失敗が決まった
+  とき）は `enabled: false` で `preflight`・`review`・`post_feedback` を skipped にする（`llm` のランナー・接続先へ
+  要求しない）。gate の失敗が決まっているのに `llm` の割り当て待ち・実行で run が終わらず、PR の CI が実行中に
+  見え続けるのを避けるため。gate の判定（「local-llm の判定」節）は変えない。呼び出し側は `if: ${{ !cancelled() }}`
+  で必ず呼ぶ（`needs` の失敗で呼び出しごと skipped にすると子ジョブ名の check が出ない）
 
 ### 集約の判定（`ai-review-gate`）
 
