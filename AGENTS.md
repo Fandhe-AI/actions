@@ -40,8 +40,10 @@ CI をブロックせず人間のオーナーに委ねる）:
    （fail-open 化は従来どおり P0。唯一の例外は「リポジトリ固有の観点」の「ai-review の local-llm の
    結果が出ないときは『未実施』として gate を通す設計」の項で、オーナーが名指しで定めたもの）
 3. リスクを行使できる主体が「対象リポジトリへ push できる主体」に限定される
-   （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。唯一の例外は「リポジトリ
-   固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項で、
+   （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。例外は「リポジトリ
+   固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項と、
+   「`gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計」の項〔行使できる主体を、
+   許可リストの public リポジトリへ PR を作れる collaborator と Dependabot まで広げる。外部の fork PR は含まない〕で、
    オーナーが名指しで定めたもの）
 
 受容記載と実装の乖離・受容範囲を超える弱体化・上記条件を欠く指摘は従来どおり
@@ -146,7 +148,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   （gate を含む）に届きうる残留リスクは、`README.md`「受容済み残留リスク」節（2026-12-10 判断）で受容済み。同節の記載が base に
   存在する限り、この設計（と軽量のジョブを `gha-light-public` へ移す変更）への指摘は **P2（advisory・非ブロック）**とする。
   同節の「受容の範囲外」に当たるもの（`collaborators_only` でない repo・private repo・secrets を受けるジョブ・公開やデプロイ・
-  review ジョブの同居・gate の fail-closed の弱体化）は従来どおり P0/P1
+  review ジョブの同居・gate の fail-closed の弱体化）は従来どおり P0/P1。行使できる主体は条件 3 の例外として
+  オーナーが名指しで定めた範囲（許可リストの public リポジトリの collaborator と Dependabot。外部の fork PR は含まない）
 - **受容済み残留リスク: 必須チェックを通常の pull_request の run で効かせる設計**:
   `validate manifests` と秘密情報の混入検査（`secret-scan.yml` を呼ぶ workflow の check）を、
   組織の ruleset の SHA 固定ではなく `main-protection` の必須チェックとして PR の版の workflow の

@@ -129,6 +129,8 @@ PR の作成が `collaborators_only` であること（外部の人の fork PR �
    gate の判定や、後のジョブの `GITHUB_TOKEN`（そのジョブの `permissions` の範囲。post_feedback の `pull-requests: write` など）を
    使われうる。ジョブの開始時の掃除は分離の境界ではない。これを受容する。
 2. リスクを行使できるのは、許可リストの public リポジトリへ PR を作れる主体（collaborator と Dependabot。依存の更新の内容を含む）に限られる。
+   本リポジトリへ push できる主体より広いので、`AGENTS.md`「受容済み残留リスクの扱い」の条件 3 の例外として、オーナーが名指しで定める
+   （外部の fork PR は含まない。`collaborators_only` が前提）。
 
 **受容の範囲外**（従来どおり P0/P1）: `collaborators_only` でない public リポジトリをグループに入れること、private リポジトリの
 ジョブを載せること、資格情報（`GITHUB_TOKEN` 以外の secrets）を受け取るジョブや、パッケージの公開・Pages のデプロイ・`latest` タグの
