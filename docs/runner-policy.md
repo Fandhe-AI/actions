@@ -120,12 +120,19 @@ Docker なし・1 ジョブ 384 MiB・内部のネットワークへ届かない
 - 書き方: `runs-on: gha-light-public` と単独のラベルで書く（`[self-hosted, gha-light-public]` は割り当たらない）。
   `self-hosted` などほかのセルフホストのラベルは、従来どおり ai-review の review ジョブの例外（上記）にだけ使う。
 - 前提（リポジトリと org の設定）: リポジトリの PR の作成が `collaborators_only`（外部の人の fork PR が来ない）・リポジトリが
-  ランナーグループの許可リストに入っていること（入っていないとジョブは割り当て先がなく待ち続ける）。既定値（public は
+  ランナーグループの許可リストに入っていること（入っていないとジョブは割り当て先がなく待ち続ける）。外部の fork PR を止めるのは
+  この設定（と org の fork の PR の実行承認）で、ジョブ側の条件ではない。設定が外れると外部の人のコードがこのランナーで動くので、
+  public リポジトリを作る・設定を変えるときは必ず確かめる。`pull_request` で起動するジョブに
+  `github.event.pull_request.head.repo.full_name == github.repository` の条件を足して二重にしてもよい。既定値（public は
   `ubuntu-latest`）は変えない。このランナーの無い org（Free の org を含む）では使わない。
 - private のリポジトリへ複製されうるテンプレートのリポジトリは、可視性で切り替える式で書く
-  （`${{ github.event.repository.private && 'gha-light' || 'gha-light-public' }}`）。複製先が許可リストに入っていない public の
+  （`${{ github.event.repository.private && 'gha-light' || 'gha-light-public' }}`）。この式はイベントのペイロードに
+  `repository` があるトリガー（`pull_request`・`push`・`workflow_run`・`workflow_dispatch` など）でだけ使う。`schedule` には
+  `repository` が無く、private でも `gha-light-public` になって待ち続けるので、`schedule` で動くジョブには使わない。複製先が許可リストに入っていない public の
   リポジトリでは待ち続けるので、README で `ubuntu-latest` へ戻す・許可リストへの追加を頼むことを案内する。
 - 実行に失敗する（メモリ・ツールの不足など）ジョブは `ubuntu-latest` に戻す。
+- 常駐のランナーを ai-review の gate などと軽量のジョブで共有することの残りのリスクは、リポジトリ直下の `README.md`
+  「受容済み残留リスク」の「`gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計」で受容している。
 
 複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は
 中で呼ぶ各 provider の review ジョブだけ（資格情報は self-hosted runner のコンテナ内の決まったパスから

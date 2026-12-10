@@ -113,3 +113,24 @@ jobs:
 **受容の範囲外**（従来どおり P0/P1）: 外部の fork の PR が承認なしに workflow を動かせる構成への変更（実行承認の設定を緩める前提の設計など）、`pull_request_target` など secrets が露出するトリガーの追加、検査の fail-closed 構造（取得の失敗・検査対象 0 件を失敗にする等）の fail-open 化、必須チェックの job 名を変えて check が出なくなる変更。
 
 **現状の注記（2026-12-07、#445 の置き換え後）**: 必須チェックは `ci-complete`・`validate manifests`・`ai-review / ai-review-gate` の 3 件（strict は true）。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、秘密情報の混入検査の check は必須チェックに含まれない。上の設計の記述は 2026-12-02 の判断時のもの。`ci-complete`（`ci.yml`）も PR の版の workflow で動く check である。この注記は受容の範囲を広げない。`ci-complete` などをこの受容に含めるかはオーナーが判断する。
+
+### `gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計（オーナー判断 2026-12-10）
+
+**設計**: 本 org の public リポジトリ用の軽量のセルフホストランナー（ラベル `gha-light-public`。資格情報を持たない・非 root・
+sudo なし・Docker なし・内部のネットワークへ届かない常駐のコンテナ）を、ai-review の `preflight` / `post_feedback` /
+`ai-review-gate` と、`docs/runner-policy.md` §3 の条件を満たす軽量のジョブ（PR のコードを checkout して動かすものを含む）で
+共有する。ランナーグループのワークフロー制限は外し（2026-12-10）、public リポジトリだけを許可する。前提は、public リポジトリの
+PR の作成が `collaborators_only` であること（外部の人の fork PR が来ない）。GitHub ホステッドの同時実行の枠（org で 60）を空けるため。
+
+**受容するリスク**:
+
+1. ランナーは常駐で、ジョブとランナー本体が同じユーザーで動く。前のジョブ（collaborator のブランチ・Dependabot の PR・main の push の
+   コード）がランナー本体や作業領域に残したものが、後のジョブ（別の public リポジトリのジョブ・ai-review の gate を含む）に届き、
+   gate の判定や、後のジョブの `GITHUB_TOKEN`（そのジョブの `permissions` の範囲。post_feedback の `pull-requests: write` など）を
+   使われうる。ジョブの開始時の掃除は分離の境界ではない。これを受容する。
+2. リスクを行使できるのは、許可リストの public リポジトリへ PR を作れる主体（collaborator と Dependabot。依存の更新の内容を含む）に限られる。
+
+**受容の範囲外**（従来どおり P0/P1）: `collaborators_only` でない public リポジトリをグループに入れること、private リポジトリの
+ジョブを載せること、資格情報（`GITHUB_TOKEN` 以外の secrets）を受け取るジョブや、パッケージの公開・Pages のデプロイ・`latest` タグの
+付け替えのような影響の大きい書き込みのジョブを載せること、ai-review の review ジョブ（provider の専用ランナー）を同じランナーへ
+移すこと、gate の fail-closed 構造そのものの弱体化。
