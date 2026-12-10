@@ -275,11 +275,12 @@ on:
         default: true
       result-deadline-minutes:
         description: >-
-          ai-review-multi.yml の local-llm 用。結果の締切（分数。起点は同じ run のほかの reviewer の最後の総括の投稿、無ければ
-          preflight の開始）。0（既定）なら締切なし。
+          ai-review-multi.yml の local-llm 用。結果の締切（分数。起点は同じ run・attempt のほかの reviewer の最後の総括の投稿、
+          読めなければこの run のきっかけの PR の更新時刻、どちらも読めなければ要求を送らない。preflight の開始のほうが早ければ
+          そちらを使う）。0（既定）なら締切なし。
           0 以外にできるのは openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の
-          構成だけ（ほかの構成では preflight が失敗する）。締切の 3 分前を過ぎてから始まった review は要求を送らずに
-          失敗し（post_feedback は投稿しない）、始まった review の要求は締切の 60 秒前に打ち切る。multi の gate が
+          構成だけ（ほかの構成では preflight が失敗する）。締切の 3 分前を過ぎてから始まった review と、要求の直前に
+          残りが 2 分を切った review は要求を送らずに失敗し（post_feedback は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi の gate が
           local-llm の結果を待つ上限（30 分）に合わせ、gate が読まない結果のために llm のランナー・接続先を使い続けない
           ためのもの。0 または 5〜1440 の整数
         type: number
