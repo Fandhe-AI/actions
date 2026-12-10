@@ -31,8 +31,9 @@ reusable 化により、下流が持つのは wrapper 1 ファイルだけにな
 3. リポジトリ固有の設定（`runner-json`・`enable-submodule`・`enable-skills`）を調整する。
    既定でよい行は削除してよい。
    `schedule` の `cron` はテンプレートの例のまま使わず、repo ごとに時刻を変える（0 分ちょうどを
-   避け、既存の repo と重ならない分にする。全 repo の一斉起動で GitHub ホステッドの同時実行枠を
-   埋めないため。2026-12-09 に分散した）。選び方と使用中の時刻は下の「起動時刻の割り当て」を見る
+   避け、既存の repo と重ならない分にする。全 repo の一斉起動で、public は GitHub ホステッドの
+   同時実行枠、private は自前の汎用ランナー `gha-pool` を埋めないため。public は 2026-12-09、
+   private は 2026-12-10 に分散した）。選び方と使用中の時刻は下の「起動時刻の割り当て」を見る
 4. 書き込み権限付き PAT を Secrets へ登録する（`SUBMODULE_PAT` / `SKILLS_PAT`。
    組織シークレットが visibility: all で登録済みならリポジトリ側の作業は不要）
 5. `dependencies` / `automated` ラベルを作成する（無いと `gh pr create --label` が
@@ -42,8 +43,13 @@ reusable 化により、下流が持つのは wrapper 1 ファイルだけにな
 ### 起動時刻の割り当て
 
 public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で起動する。重い CI の repo
-どうしを約 40 分離し、間に軽い repo を挟んである。private repo は GitHub ホステッドの同時実行枠を
-使わないため 00:00 UTC のまま分散していない。
+どうしを約 40 分離し、間に軽い repo を挟んである。
+
+private repo（23 本）の wrapper は、2026-12-10 から 00:12〜05:12 UTC の下 1 桁が `2` の分
+（`12`・`22`・`32`・`42`・`52` 分。`02` 分は 0 分ちょうどに近いので使わない）で repo ごとに起動する
+（自前の汎用ランナー `gha-pool` の朝の混雑を避けるため。`gha-pool` の job が多い repo どうしは
+40 分離してある）。public（下 1 桁が `7` の分）とは重ならない。
+private repo の名前はこの表に載せない（使用中の時刻は各 repo の wrapper で確かめる）。
 
 | UTC | repo | UTC | repo | UTC | repo |
 |---|---|---|---|---|---|
@@ -59,7 +65,7 @@ public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で
 新しい public repo を足すときは次の順で選ぶ。
 
 1. 表に無い時刻を選ぶ。0 分ちょうどは避け、`7`・`17`・`27`…の 10 分刻みにそろえる（空きの例:
-   01:37・02:17・02:37・02:57 と、05:17 以降）。
+   01:37・02:17・02:37・02:57 と、05:17 以降）。下 1 桁が `2` の分は private repo が使うので選ばない。
 2. CI が重い repo（全体実行で数十 job になるもの）は、表の重い repo（fandhe-db・fandhe-container・
    fandhe-workshop・fandhe-ai・fandhe-browser・fandhe-frontend・fandhe-silicon・
    fandhe-multi-platform）から 30 分以上離す。05:17 以降なら空いている。
@@ -67,6 +73,11 @@ public repo の wrapper は、2026-12-09 から次の時刻（毎日・UTC）で
    wrapper の 3 時間以上後に走る前提なので、05:37 UTC より後にする場合は乖離検知の時刻も動かす。
 4. wrapper の cron を決めたら、Fandhe-AI/actions へ別の PR を出してこの表に 1 行足す（wrapper は
    対象の repo、この表は本 repo にあるため同じ PR にはできない）。
+
+新しい private repo は下 1 桁が `2` の分（`02` 分を除く）から、各 private repo の wrapper で使われて
+いない時刻を選ぶ（`gha-pool` の job が多い repo どうしは 30 分以上離す。
+05:37 UTC より後にしない理由は上の 3 と同じ）。
+表には足さず、上の本数だけ直す。
 
 使用中の時刻は、表のほかに各 repo の wrapper で確かめられる（例:
 `gh api repos/Fandhe-AI/<repo>/contents/.github/workflows/update-external.yml --jq .content | base64 -d | grep cron`）。
