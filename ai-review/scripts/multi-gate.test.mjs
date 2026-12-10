@@ -337,6 +337,114 @@ const localLlmEnabled = (env) => PROVIDERS.every((p) => {
   return env[`R_${u}`] === 'success' && (env[`D_${u}`] === 'true' || env[`S_${u}`] === 'branch-prefix');
 });
 
+test('local-llm の結果の締切（result-deadline-minutes）は gate の待ちの上限（WAIT_SECONDS）と同じ', () => {
+  const b = jobBlock('local-llm');
+  const m = b.map((l) => l.match(/^ {6}result-deadline-minutes: ([0-9]+)$/)).find(Boolean);
+  assert.ok(m, 'local-llm に result-deadline-minutes が無い');
+  const wait = jobBlock('ai-review-gate').map((l) => l.match(/^ {10}WAIT_SECONDS: "([0-9]+)"$/)).find(Boolean);
+  assert.ok(wait, 'gate に WAIT_SECONDS が無い');
+  assert.equal(Number(m[1]) * 60, Number(wait[1]));
+  for (const p of PROVIDERS) assert.ok(!jobBlock(p).some((l) => /result-deadline-minutes/.test(l)), `${p}: 締切を渡している`);
+});
+
+// ai-review.yml の review の「Resolve result deadline」（締切の計算。actions/github-script の script: 本文を取り出して実行する）
+function reviewScriptBlock(stepName) {
+  const start = reviewWorkflow.findIndex((l) => l.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `step が見つからない: ${stepName}`);
+  const at = reviewWorkflow.findIndex((l, i) => i > start && /^\s+script: \|$/.test(l));
+  const indent0 = reviewWorkflow[at].search(/\S/);
+  const body = [];
+  for (let i = at + 1; i < reviewWorkflow.length; i += 1) {
+    const l = reviewWorkflow[i];
+    if (l.trim() !== '' && l.search(/\S/) <= indent0) break;
+    body.push(l);
+  }
+  const indent = Math.min(...body.filter((l) => l.trim() !== '').map((l) => l.search(/\S/)));
+  return body.map((l) => l.slice(indent)).join('\n');
+}
+
+async function resolveDeadline({ env = {}, reviews = [], fail = null } = {}) {
+  const outputs = {};
+  const warnings = [];
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, { STARTED_AT: '', DEADLINE_MINUTES: '30', REVIEWER_ID: 'local-llm', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', PR_UPDATED_AT: '', ...env });
+    const github = {
+      graphql: async (_q, vars) => {
+        assert.equal(vars.number, 5);
+        assert.ok(vars.request?.signal, 'request の上限時間が無い');
+        if (fail) throw fail;
+        return { repository: { pullRequest: { reviews: { nodes: reviews } } } };
+      },
+    };
+    const core = { setOutput: (k, v) => { outputs[k] = v; }, warning: (m) => warnings.push(m), info: () => {} };
+    const fn = new (Object.getPrototypeOf(async () => {}).constructor)('github', 'context', 'core', reviewScriptBlock('Resolve result deadline'));
+    await fn(github, { repo: { owner: 'o', repo: 'r' } }, core);
+    return { outputs, warnings };
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+}
+
+const statusMarker = (reviewer, run = '777', attempt = '1') =>
+  `本文\n<!-- ai-review-status reviewer=${reviewer} run=${run} attempt=${attempt} completed=true blocking=0 -->\n<!-- ai-review-summary reviewer=${reviewer} -->`;
+const iso = (sec) => new Date(sec * 1000).toISOString();
+
+test('review: 締切の起点は同じ run・attempt のほかの reviewer の最後の総括（gate の待ちの開始以前）。無ければ PR の更新時刻', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  // preflight が遅れて始まっても、gate の待ちの開始以前（codex・antigravity の最後の総括）から数える
+  const r = await resolveDeadline({
+    env: { STARTED_AT: String(now) },
+    reviews: [
+      { body: statusMarker('codex'), createdAt: iso(now - 1500), author: { login: 'github-actions' } },
+      { body: statusMarker('antigravity'), createdAt: iso(now - 1400), author: { login: 'github-actions' } },
+      // 別の run・別の attempt・自分・github-actions 以外の投稿は起点にしない
+      { body: statusMarker('codex', '776'), createdAt: iso(now - 9000), author: { login: 'github-actions' } },
+      { body: statusMarker('codex', '777', '2'), createdAt: iso(now - 9000), author: { login: 'github-actions' } },
+      { body: statusMarker('local-llm'), createdAt: iso(now - 9000), author: { login: 'github-actions' } },
+      { body: statusMarker('codex'), createdAt: iso(now - 9000), author: { login: 'someone' } },
+    ],
+  });
+  assert.equal(r.outputs.deadline, String(now - 1400 + 1800));
+  assert.equal(r.outputs.stale, undefined);
+  // 残り 3 分未満なら stale
+  const late = await resolveDeadline({ env: { STARTED_AT: String(now) }, reviews: [{ body: statusMarker('codex'), createdAt: iso(now - 1700), author: { login: 'github-actions[bot]' } }] });
+  assert.equal(late.outputs.stale, 'true');
+  // 総括が無い・読めないときは PR の更新時刻（gate の待ちの開始より前）から数える
+  const none = await resolveDeadline({ env: { STARTED_AT: String(now), PR_UPDATED_AT: iso(now - 300) } });
+  assert.equal(none.outputs.deadline, String(now - 300 + 1800));
+  assert.equal(none.outputs.stale, undefined);
+  const err = await resolveDeadline({ env: { STARTED_AT: String(now), PR_UPDATED_AT: iso(now - 300) }, fail: new Error('boom') });
+  assert.equal(err.outputs.deadline, String(now - 300 + 1800));
+  assert.equal(err.warnings.length, 1);
+  // 総括も PR の更新時刻も読めなければ要求を送らない
+  const unknown = await resolveDeadline({ env: { STARTED_AT: String(now) }, fail: new Error('boom') });
+  assert.equal(unknown.outputs.stale, 'true');
+  assert.equal(unknown.outputs.deadline, undefined);
+  // preflight の開始より後の総括・更新時刻では起点を遅らせない
+  const after = await resolveDeadline({ env: { STARTED_AT: String(now - 60) }, reviews: [{ body: statusMarker('codex'), createdAt: iso(now), author: { login: 'github-actions' } }] });
+  assert.equal(after.outputs.deadline, String(now - 60 + 1800));
+  const after2 = await resolveDeadline({ env: { STARTED_AT: String(now - 60), PR_UPDATED_AT: iso(now) } });
+  assert.equal(after2.outputs.deadline, String(now - 60 + 1800));
+  const old = await resolveDeadline({ env: { STARTED_AT: String(now - 3 * 3600), PR_UPDATED_AT: iso(now - 3 * 3600) } });
+  assert.equal(old.outputs.stale, 'true');
+  // 値が読めないときは締切なし（従来どおり）
+  for (const env of [{ STARTED_AT: 'x' }, { STARTED_AT: String(now), DEADLINE_MINUTES: '0' }, { STARTED_AT: String(now), DEADLINE_MINUTES: '' }]) {
+    const x = await resolveDeadline({ env });
+    assert.deepEqual(x.outputs, {});
+  }
+});
+
+test('review: 締切の step は締切の分数が 0 以外のときだけ走り、stale なら止める step が続く・要求の直前の確認にも締切を渡す', () => {
+  const text = reviewWorkflow.join('\n');
+  assert.match(text, /- name: Resolve result deadline\n\s+id: deadline\n\s+if: needs\.preflight\.outputs\.deadline-minutes != '' && needs\.preflight\.outputs\.deadline-minutes != '0'\n\s+uses: actions\/github-script@[0-9a-f]{40} # v7\n/);
+  assert.match(text, /- name: Stop after result deadline\n\s+if: steps\.deadline\.outputs\.stale == 'true'\n/);
+  assert.match(text, /\n {10}AI_REVIEW_DEADLINE: \$\{\{ steps\.deadline\.outputs\.deadline \}\}\n/);
+  assert.match(text, /- name: Run AI review\n\s+id: ai\n/);
+  assert.match(text, /\n {6}stale: \$\{\{ steps\.deadline\.outputs\.stale == 'true' \|\| steps\.ai\.outputs\.stale == 'true' \}\}\n/);
+});
+
 test('local-llm は gate の対象の provider の後に走る（needs は PROVIDERS と同じ集合）', () => {
   const b = jobBlock('local-llm');
   const needs = b.join('\n').match(/^ {4}needs: \[([^\]]*)\]$/m);
@@ -465,7 +573,7 @@ test('ai-review.yml の review・post_feedback の if: が inputs.enabled を条
 test('post_feedback は結果があるときと、local-llm の構成で review が失敗したときだけ走る', () => {
   assert.equal(
     reviewJobIfs().get('post_feedback'),
-    "${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}",
+    "${{ always() && inputs.enabled && (needs.review.outputs.result_artifact != '' || (needs.review.result == 'failure' && needs.review.outputs.stale != 'true' && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) }}",
   );
   const at = reviewWorkflow.findIndex((l) => l.trim() === '- name: Download review result');
   assert.equal(reviewWorkflow[at + 1].trim(), "if: needs.review.outputs.result_artifact != ''");
