@@ -33,7 +33,8 @@ concurrency:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions:
       contents: read
@@ -147,7 +148,8 @@ jobs:
       - rust-base-ci-test
       - secret-scan-test
       - validate-manifests-test
-    runs-on: ubuntu-latest
+    # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions:
       contents: read

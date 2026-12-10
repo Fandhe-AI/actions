@@ -39,7 +39,8 @@ jobs:
           bash ci-complete/tests/test.sh "${sut_bash}" ci-complete/ci-complete.sh
 
   upstream:
-    runs-on: ubuntu-latest
+    # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
+    runs-on: gha-light-public
     timeout-minutes: 5
     steps:
       - name: Upstream ok
@@ -51,7 +52,8 @@ jobs:
   # action.yml の配線（env 経由の受け渡し・GITHUB_ACTION_PATH）を実際の needs で確かめる
   action:
     needs: [upstream]
-    runs-on: ubuntu-latest
+    # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
+    runs-on: gha-light-public
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
