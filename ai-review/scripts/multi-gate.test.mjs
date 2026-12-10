@@ -66,7 +66,8 @@ const prefixSkipped = { D_CODEX: 'false', S_CODEX: 'branch-prefix', D_ANTIGRAVIT
 
 test('workflow の needs・env・PROVIDERS が同じ provider の集合になっている', () => {
   const text = workflow.join('\n');
-  const needs = text.match(/^\s+needs: \[([^\]]*)\]$/m)[1].split(',').map((s) => s.trim());
+  // gate の needs（local-llm のジョブも needs を持つので、gate のジョブの本文から読む）
+  const needs = jobBlock('ai-review-gate').join('\n').match(/^\s+needs: \[([^\]]*)\]$/m)[1].split(',').map((s) => s.trim());
   assert.deepEqual(needs, PROVIDERS);
   assert.match(text, new RegExp(`PROVIDERS: "${PROVIDERS.join(' ')}"`));
   for (const p of PROVIDERS) {
@@ -171,9 +172,10 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
-  assert.equal(b[0], '    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest');
-  // 入力 local-llm（既定 true。2026-12-07 に一時停止、2026-12-08 に再開）を ai-review.yml の enabled へ渡して走らせるかを決める
-  assert.ok(b.includes('      enabled: ${{ inputs.local-llm }}'), 'local-llm: enabled: ${{ inputs.local-llm }} が無い');
+  assert.deepEqual(b.filter((l) => /^ {4}uses: /.test(l)), ['    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest']);
+  // 入力 local-llm（既定 true。2026-12-07 に一時停止、2026-12-08 に再開）と gate の対象の provider の結果を
+  // ai-review.yml の enabled へ渡して走らせるかを決める（下の「gate の失敗が決まったら local-llm を走らせない」）
+  assert.ok(b.includes(`      enabled: \${{ ${LOCAL_LLM_ENABLED} }}`), 'local-llm: enabled の式が想定と違う');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
     'reviewer-name: Local LLM', 'reasoning-effort: low', 'inline-comments: false',
@@ -312,10 +314,68 @@ test('gate の runs-on は gate-runner → 可視性の既定（private は gha-
   assert.ok(!b.some((l) => /git (clone|fetch|checkout)|gh pr checkout/.test(l)), 'gate が git で PR のコードを取得している');
 });
 
-test('multi の provider のジョブは呼び出し側に if: を持たない（止めても check が子ジョブ名で出る）', () => {
-  for (const p of callerJobs) {
+test('multi の provider のジョブは呼び出し側で止めない（止めても check が子ジョブ名で出る）', () => {
+  for (const p of PROVIDERS) {
     assert.ok(!jobBlock(p).some((l) => /^ {4}if:/.test(l)), `${p}: 呼び出し側に if: がある`);
   }
+  // local-llm は needs を持つので、needs の失敗で呼び出しごと skipped にならないよう if: !cancelled() だけを持つ
+  // （止めるのは enabled。run の取り消し時だけ呼ばない）
+  assert.deepEqual(jobBlock('local-llm').filter((l) => /^ {4}if:/.test(l)), ['    if: ${{ !cancelled() }}']);
+});
+
+// ---- gate の失敗が決まったら local-llm を走らせない（2026-12-10） ----
+// local-llm は codex・antigravity の後に走り、gate の集約の step が通過・待ちへ進めない結果なら enabled: false で
+// 全ジョブを skipped にする（llm のランナー・接続先へ要求しない）。
+
+// enabled の式（PROVIDERS から組み立てる。provider を足したら式も揃える）
+const LOCAL_LLM_ENABLED = ['inputs.local-llm', ...PROVIDERS.map((p) =>
+  `needs.${p}.result == 'success' && (needs.${p}.outputs.reviewed == 'true' || needs.${p}.outputs.skip-reason == 'branch-prefix')`)].join(' && ');
+
+// 上の式の写し（GitHub の式の評価の代わり。式の文字列は上で照合する）
+const localLlmEnabled = (env) => PROVIDERS.every((p) => {
+  const u = p.toUpperCase().replaceAll('-', '_');
+  return env[`R_${u}`] === 'success' && (env[`D_${u}`] === 'true' || env[`S_${u}`] === 'branch-prefix');
+});
+
+test('local-llm は gate の対象の provider の後に走る（needs は PROVIDERS と同じ集合）', () => {
+  const b = jobBlock('local-llm');
+  const needs = b.join('\n').match(/^ {4}needs: \[([^\]]*)\]$/m);
+  assert.ok(needs, 'local-llm に needs が無い');
+  assert.deepEqual(needs[1].split(',').map((s) => s.trim()), PROVIDERS);
+});
+
+test('local-llm を止める（enabled が false になる）結果では、同じ repo の PR の gate は必ず失敗する', () => {
+  const results = ['success', 'failure', 'cancelled', 'skipped'];
+  const variants = [];
+  for (const r of results) for (const d of ['true', 'false']) for (const s of ['', 'branch-prefix']) variants.push([r, d, s]);
+  let stopped = 0;
+  let ran = 0;
+  for (const prefixes of ['', 'feat/']) {
+    for (const [r1, d1, s1] of variants) {
+      for (const [r2, d2, s2] of variants) {
+        const env = { SKIP_PREFIXES: prefixes, R_CODEX: r1, D_CODEX: d1, S_CODEX: s1, R_ANTIGRAVITY: r2, D_ANTIGRAVITY: d2, S_ANTIGRAVITY: s2 };
+        if (localLlmEnabled(env)) {
+          ran += 1;
+          continue;
+        }
+        stopped += 1;
+        const g = gate(env);
+        fails(g);
+        assert.doesNotMatch(g.output, /providers-passed=true/);
+      }
+    }
+  }
+  assert.ok(stopped > 0 && ran > 0);
+});
+
+test('gate が local-llm の待ちへ進む結果では、local-llm は止めない（従来どおり走る）', () => {
+  // 全 provider がレビューを実行して通過
+  assert.ok(localLlmEnabled(BASE_ENV));
+  const g = gate();
+  passes(g);
+  assert.match(g.output, /providers-passed=true/);
+  // 全 provider が skip-branch-prefixes に一致（local-llm の preflight も同じ接頭辞で skip する。従来どおり）
+  assert.ok(localLlmEnabled({ ...BASE_ENV, ...prefixSkipped }));
 });
 
 test('enabled を渡すのは local-llm だけ（gate の対象の provider は止められない）', () => {
