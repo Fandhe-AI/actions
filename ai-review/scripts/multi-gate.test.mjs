@@ -454,6 +454,7 @@ test('review: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら、local-
   assert.equal(reviewWorkflow[first + 1], "        if: inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments && vars.AI_REVIEW_LOCAL_LLM == 'off'");
   // stale を立てない（post_feedback が未完了の状態マーカーを付け、待っている gate が未実施で通す）
   const body = reviewWorkflow.slice(first, reviewWorkflow.findIndex((l, i) => i > first && /^ {6}- name: /.test(l))).join('\n');
+  assert.match(body, /\n {10}set -euo pipefail\n {10}echo "::error::/);
   assert.match(body, /\n {10}exit 1\n/);
   assert.doesNotMatch(body, /stale|GITHUB_OUTPUT/);
 });
@@ -670,12 +671,20 @@ test('待ち: 入力 local-llm: false なら読まずに未実施で通す', asy
   assert.match(c.summary, /未実施（入力 local-llm: false）/);
 });
 
-test('待ち: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら読まずに未実施で通す', async () => {
-  const c = await wait({ env: { LOCAL_LLM_OFF: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
-  ok(c);
-  assert.equal(c.reviews, 0);
-  assert.match(c.summary, /未実施（org の Actions 変数 AI_REVIEW_LOCAL_LLM が off/);
-  // off 以外（式の評価結果が false）は従来どおり読む
+test('待ち: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら待たず、出ている結果だけを 1 回読んで判定する', async () => {
+  // 結果が無ければ未実施で通す（上限まで待たない。WAIT_SECONDS を大きくしても 1 回で終わる）
+  const none = await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800', POLL_SECONDS: '60' }, reviews: [[]] });
+  ok(none);
+  assert.equal(none.reviews, 1);
+  assert.match(none.summary, /未実施（org の Actions 変数 AI_REVIEW_LOCAL_LLM が off。local LLM の保守中で、出ている結果も無い）/);
+  // 完走して出たブロック対象の指摘（同じ attempt・前の attempt）は off でも止める
+  blocked(await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800' }, reviews: [[bot(marker({ blocking: '3' }))]] }));
+  blocked(await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800', RUN_ATTEMPT: '2' }, reviews: [[bot(marker({ blocking: '1' }))]] }));
+  // 完走して指摘 0 件ならレビュー済みとして通す
+  const done = await wait({ env: { LOCAL_LLM_OFF: 'true', WAIT_SECONDS: '1800' }, reviews: [[bot(marker())]] });
+  ok(done);
+  assert.match(done.summary, /レビュー済み・ブロック対象の指摘なし/);
+  // off 以外（式の評価結果が false）は従来どおり待って読む
   blocked(await wait({ env: { LOCAL_LLM_OFF: 'false' }, reviews: [[bot(marker({ blocking: '3' }))]] }));
 });
 

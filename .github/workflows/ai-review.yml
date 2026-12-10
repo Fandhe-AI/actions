@@ -833,6 +833,7 @@ jobs:
         if: inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments && vars.AI_REVIEW_LOCAL_LLM == 'off'
         shell: bash
         run: |
+          set -euo pipefail
           echo "::error::org の Actions 変数 AI_REVIEW_LOCAL_LLM が off のため、local LLM へ要求を送らずに終わります（gate は未実施として通す）"
           exit 1
 

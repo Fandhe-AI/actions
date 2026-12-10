@@ -582,7 +582,8 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   割り当て待ちのままの `review` は GitHub の仕様で run の中から取り消せない（利用側が `actions: write` を渡していない）ので、
   ランナーが空いて始まった時点ですぐ終わる
 - local LLM の停止（2026-12-10）: org の Actions 変数 `AI_REVIEW_LOCAL_LLM` を `off`（大文字・小文字は問わない）にすると、
-  新しい run の local-llm は `enabled: false` で走らず（接続先へ要求しない）、gate の待ちの step は結果を読まずに
+  新しい run の local-llm は `enabled: false` で走らず（接続先へ要求しない）、gate の待ちの step は待たずに、出ている
+  結果（前の attempt・off にする前に完走した結果）だけを 1 回読んで判定し（完走した P0/P1 は off でも止める）、無ければ
   「未実施」として通す。`off` にする前に割り当て待ちに入った `review` は最初の step で要求を送らずに失敗し、
   `post_feedback` の「未完了」の状態マーカーで待っている gate も未実施で通す。すでに送った要求は打ち切らない
   （結果の締切までに終わる）。変数が無い・`off` 以外は従来どおり走る。local LLM のサーバーの保守やモデルの入れ替えのときに
@@ -637,7 +638,7 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 | 完了だが数が無い（`blocking=none`） | 通過（未実施・判定不能） |
 | 30 分の上限までに結果が出ない（`llm` のランナーの割り当て待ち・実行中・投稿の失敗） | 通過（未実施）。上限の後に出た結果は見ない |
 | 入力 `local-llm: false` | 待たずに通過（未実施） |
-| org の Actions 変数 `AI_REVIEW_LOCAL_LLM` が `off`（gate のジョブの開始時） | 待たずに通過（未実施。local LLM の停止） |
+| org の Actions 変数 `AI_REVIEW_LOCAL_LLM` が `off`（gate のジョブの開始時） | 待たない。出ている結果を 1 回だけ読んで上の行と同じく判定し、無ければ通過（未実施。local LLM の停止） |
 | PR レビューを読めない（権限・不存在）・run 等を特定できない | 通過（未実施・判定不能） |
 
 - 同じ run・attempt に結果が複数あれば、どれか 1 つが「完了・指摘 1 件以上」なら止める（偽の「指摘なし」で
