@@ -937,6 +937,8 @@ signal は無い。したがってこの入力を指定したリポジトリで�
 指定しないリポジトリ（既定は空）ではこの経路は存在しない。判定不能時に skip 側へ倒す
 fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベル等）による **skip** の新設は
 受容範囲外である（fail-closed な制限である `collaborators-only` は除く。次節）。
+後の「provider の一時無効化の受容済み残留リスク」節の、変数で 1 つの provider を一時的に外す設計は、同節の
+受容による（この節の受容を広げるものではない）。
 
 ### local-llm の判定の受容済み残留リスク（2026-12-08 オーナー決定）
 
@@ -1002,7 +1004,8 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
   `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように
   割り当て待ちで gate が最大 24 時間止まることはない
 - 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは
-  fork の PR と `skip-branch-prefixes` の一致だけ）。local-llm はこの 2 つに加えて見る補助の層で、どちらのモードでも
+  fork の PR と `skip-branch-prefixes` の一致だけ）。例外は、次節「provider の一時無効化の受容済み残留リスク」の
+  変数で 1 つを一時的に外している間で、そのときも残る 1 つは必須のまま。local-llm はこの 2 つに加えて見る補助の層で、どちらのモードでも
   指摘は PR のまとめのコメント（Local LLM のレビュー）に残り、人とエージェントが読める
 - **残留リスク**: 止めるモードでも、local-llm だけが見つけた P0/P1 は、local-llm が完走しなかった PR・待ちの上限を
   過ぎた PR（`llm` のランナーの割り当て待ちで開始が遅れた PR を含む）ではマージ候補まで届く。参考モードでは、完走して
@@ -1010,7 +1013,55 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
 - 受容範囲外: codex・antigravity を `needs` から外す・「未実施」で通す・P0/P1 で止めない扱いにする、local-llm 以外の
   provider に同じ扱い（参考・「未実施」で通す・指摘で `review` を失敗させない入力）を広げる、`review` を指摘で失敗させない
   入力を local-llm の構成以外で使えるようにする、止めるモード（既定）で local-llm が待ちの上限までに完走して出した
-  P0/P1 を通す変更、`advisory` 以外の値（未設定・誤記を含む）を参考モードとして扱う変更
+  P0/P1 を通す変更、`advisory` 以外の値（未設定・誤記を含む）を参考モードとして扱う変更。ただし、次節「provider の
+  一時無効化の受容済み残留リスク」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次節の受容による
+
+### provider の一時無効化の受容済み残留リスク（2026-12-11 オーナー決定）
+
+provider の枠切れ・障害のときに、オーナーが org の Actions 変数で codex・antigravity の**どちらか 1 つだけ**を一時的に
+外せるようにする（非常用のスイッチ）。外した provider は走らせず（枠を使わない）、`ai-review-gate` はその provider を
+判定から外す。少なくとも 1 つの外部レビュアーは必ず残す。
+
+実装は後続の PR で行う（先に `AGENTS.md` の「リポジトリ固有の観点」の該当項目を本節に合わせる PR を別に出し、その後に
+コードの PR を出す）。コードの PR がマージされるまでは変数を読まず、この改訂で新しく通るようになるケースは無い。
+
+- 受容する設計（2026-12-11 オーナー決定）:
+  - 変数は org の Actions 変数 `AI_REVIEW_DISABLED_PROVIDERS`（repo の同名の変数による上書きを含む。値は run の作成時のもの）。
+    値が `codex` または `antigravity` の**名前 1 つと一致する**とき（式の `==` の比較。大文字・小文字は問わない。前後の空白・
+    カンマ・ほかの名前を含む値は一致しない）だけ、その provider を外す。外すのは名前が一致した 1 つだけ
+  - `ai-review-multi.yml` は、外す provider を `ai-review.yml` の `enabled: false` で呼ぶ（`preflight`・`review`・
+    `post_feedback` は skipped になり、ランナーを要求しない。check は子ジョブ名のまま skipped で出る）。そのため
+    `ai-review.yml` の `enabled: false` を使える構成を、local-llm の構成（openai-compatible の設定ファイル方式・
+    `inline-comments: false`）に加えて、codex・antigravity の `fixed-home-dir: true` の構成へ広げる。直接の呼び出しで
+    この構成を使う場合も `enabled: false` で止められる（止められるのは呼び出し側の wrapper を書ける主体だけ）
+  - `ai-review-gate` の `needs`・`PROVIDERS` は codex・antigravity のまま。外した provider は判定から外し、Summary に
+    「無効化中」と出す。job と gate は同じ式（`vars.AI_REVIEW_DISABLED_PROVIDERS == '<名前>'`）で外すかを決め、gate が
+    別の規則で判定し直さない。残る provider は従来どおり「実行して通ったときだけ成功」（skip を認めるのは fork の PR と
+    `skip-branch-prefixes` の一致だけ。接頭辞の一致は残る provider の数で数える）
+  - fail-closed の維持:
+    - 両方を外す値（カンマで区切った名前に codex と antigravity の両方を含む。順序・前後の空白・大文字・小文字を問わない）は
+      受け付けず、gate を失敗にして理由を出す（どちらの provider も外さずに走らせる。fork の PR・接頭辞の一致でも失敗にする）
+    - 名前 1 つと一致しない値（誤記・未知の名前・`local-llm`・空白やカンマを含む値など）では何も外さず、gate が警告を
+      出す（値は出さない）。両方の provider を従来どおり判定する
+    - 外した provider がレビューを実行していた（`reviewed` が `true`）とき、ジョブ結果が success・skipped 以外のときは、
+      判定不能として gate を失敗にする
+  - local-llm はこの変数の対象にしない（止めるのは既存の `AI_REVIEW_LOCAL_LLM=off`）。外部レビュアーが残る条件にも数えない
+- 運用の条件: provider の枠切れ・障害のときだけ、オーナーが org の変数で一時的に外し、回復したら変数を消す
+- 根拠（2026-12-11 オーナー決定）: antigravity の週の枠が残り 19%（回復まで約 1.5 日）で、尽きると antigravity の
+  `review` が失敗し、multi を使う全 repo の gate が落ちる。ユーザーは「codex など他の model でも対応できるように」と、
+  どちらの provider にも使える形を承認した
+- 補償策: 外している間も、残る 1 つの外部レビュアー（codex か antigravity）は必須のまま（実行して通ったときだけ gate が
+  成功する）。local-llm（止めるモード）は従来どおり判定に入る。変数の値は run の作成時のもので、消した後に作られた run
+  から両方の判定に戻る
+- repo の同名の変数による上書き（設定できるのは repo の admin）: `AI_REVIEW_LOCAL_LLM` と同じく受容する。repo の admin は
+  呼び出し側の wrapper（`with:`）・ruleset・必須チェックをもともと変えられ、上書きで新しく増える権限はない。行使できる
+  主体は対象リポジトリへ push できる主体の中にとどまり、fork の PR・外部者には広がらない
+- **残留リスク**: 外している間は、外した provider だけが見つける P0/P1 がマージ候補まで届く。repo の admin は repo の変数で
+  自分の repo の provider を 1 つ外せる。これを承知のうえで受容している
+- 受容範囲外: 両方の provider を外す（同時に外す・外部レビュアーを 0 にする）変更、名前 1 つと一致しない値（誤記・未知の
+  名前を含む）で何かを外す変更、変数以外の条件（入力・ブランチ・actor・ラベルなど）で provider を外す変更、外した provider
+  がレビューを実行したのに通す変更、fork の PR・外部者へ行使できる主体を広げる変更、`enabled: false` を上の構成（local-llm
+  の構成と、codex・antigravity の `fixed-home-dir: true`）以外へ広げる変更、local-llm を外部レビュアーとして数える変更
 
 ### actor 判定（`collaborators-only`）の導入（2026-10-14 オーナー判断）
 
