@@ -37,8 +37,9 @@ CI をブロックせず人間のオーナーに委ねる）:
    当該 PR 自身が追記・改変した受容記載は根拠にしない（PR による自己承認の防止。
    受容を新設・拡張する場合は README 改訂の PR を先にレビュー・マージする）
 2. 判定不能時に安全側へ倒す fail-closed 構造そのものは維持されている
-   （fail-open 化は従来どおり P0。唯一の例外は「リポジトリ固有の観点」の「ai-review の local-llm の
-   結果が出ないときは『未実施』として通し、参考モードでは止めない設計」の項で、オーナーが名指しで定めたもの）
+   （fail-open 化は従来どおり P0。例外は「リポジトリ固有の観点」の「ai-review の local-llm の
+   結果が出ないときは『未実施』として通し、参考モードでは止めない設計」の項と、「ai-review の provider を変数で
+   1 つだけ一時的に外す設計」の項で、オーナーが名指しで定めたもの）
 3. リスクを行使できる主体が「対象リポジトリへ push できる主体」に限定される
    （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。例外は「リポジトリ
    固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項と、
@@ -210,7 +211,41 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   同節の「受容範囲外」に当たる変更（codex・antigravity を `needs` から外す・「未実施」で通す・P0/P1 で止めない扱いに
   する、local-llm 以外の provider に同じ扱いを広げる、指摘で `review` を失敗させない入力を local-llm の構成以外で
   使えるようにする、止めるモードで local-llm が待ちの上限までに完走して出した P0/P1 を通す、`advisory` 以外の値
-  〔未設定・誤記を含む〕を参考モードとして扱う）は従来どおり P0
+  〔未設定・誤記を含む〕を参考モードとして扱う）は従来どおり P0。ただし、次項「ai-review の provider を変数で 1 つだけ
+  一時的に外す設計」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次項の受容による
+- **受容済み残留リスク: ai-review の provider を変数で 1 つだけ一時的に外す設計**:
+  2026-12-11 のオーナー決定で、provider の枠切れ・障害のときに、オーナーが org の Actions 変数
+  `AI_REVIEW_DISABLED_PROVIDERS`（repo の同名の変数による上書きを含む。値は run の作成時のもの）で codex・antigravity の
+  どちらか 1 つだけを一時的に外せるようにする（非常用のスイッチ。少なくとも 1 つの外部レビュアーを必ず残す）。受容する設計:
+  - 値が `codex` または `antigravity` の名前 1 つと一致する（式の `==`。大文字・小文字は問わない）ときだけ、その provider を
+    `ai-review.yml` の `enabled: false` で呼び（`preflight`・`review`・`post_feedback` は skipped。ランナーを要求しない）、
+    `ai-review-multi.yml` の `ai-review-gate` はその provider を判定から外して Summary に「無効化中」と出す。どの provider を
+    外すかは job と gate が同じ式で決める（gate は両方の名前を含む値を失敗にする追加の検査を別に持つが、外す provider は
+    増やさない）。`ai-review-gate` の `needs` は codex・antigravity のままで、残る provider は従来どおり「実行して
+    通ったときだけ成功」
+  - `ai-review.yml` の `enabled: false` を使える構成を、local-llm の構成に加えて、codex・antigravity の
+    `fixed-home-dir: true` の構成へ広げる（直接の呼び出しでこの構成を使う場合も止められる）
+  - 両方を外す値（名前に codex と antigravity の両方を含む）は gate を失敗にして理由を出す。名前 1 つと一致しない値（誤記・
+    未知の名前・`local-llm`・空白やカンマを含む値など）では何も外さず、gate が警告を出す（値は出さない）。外した provider が
+    レビューを実行していた・ジョブ結果が success・skipped 以外のときは gate を失敗にする
+  - local-llm はこの変数の対象にせず、外部レビュアーにも数えない
+
+  外している間は、外した provider だけが見つける P0/P1 がマージ候補まで届く残留リスクを含む。repo の admin は repo の
+  変数で自分の repo の provider を 1 つ外せる（根拠は `AI_REVIEW_LOCAL_LLM` と同じ: 呼び出し側の wrapper・ruleset・
+  必須チェックをもともと変えられ、新しく増える権限はない。行使できる主体は対象リポジトリへ push できる主体の中にとどまる。
+  admin は write を含み、repo の Actions 変数を設定できるのは admin だけ）。外した provider の check は子ジョブ名のまま
+  skipped で出て、利用側が必須にしていても満たすため、利用側の追随の変更は要らない。
+  この設計は `ai-review/README.md`
+  「[provider の一時無効化の受容済み残留リスク](ai-review/README.md#provider-の一時無効化の受容済み残留リスク2026-12-11-オーナー決定)」節
+  （2026-12-11 判断）で受容済み。実装は後続の PR で行う。
+  同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
+  に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。
+  **条件 2 の扱い（この項に限る）**: 名前を明示した 1 つの provider を gate の判定から外すことは、fail-open 化ではなくこの
+  受容に含まれる。判定不能のとき（誤記・未知の値・両方を外す値・外した provider の実行との不一致）は従来どおり安全側に
+  倒す。同節の「受容範囲外」に当たる変更（両方を外す・外部レビュアーを 0 にする、名前 1 つと一致しない値で何かを外す、
+  変数以外の条件〔入力・ブランチ・actor・ラベルなど〕で provider を外す、外した provider がレビューを実行したのに通す、
+  fork の PR・外部者へ行使できる主体を広げる、`enabled: false` を上の構成以外へ広げる、local-llm を外部レビュアーとして
+  数える）は従来どおり P0
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意
