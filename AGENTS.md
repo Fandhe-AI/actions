@@ -37,8 +37,8 @@ CI をブロックせず人間のオーナーに委ねる）:
    当該 PR 自身が追記・改変した受容記載は根拠にしない（PR による自己承認の防止。
    受容を新設・拡張する場合は README 改訂の PR を先にレビュー・マージする）
 2. 判定不能時に安全側へ倒す fail-closed 構造そのものは維持されている
-   （fail-open 化は従来どおり P0。唯一の例外は「リポジトリ固有の観点」の「ai-review の local-llm の
-   結果が出ないときは『未実施』として gate を通す設計」の項で、オーナーが名指しで定めたもの）
+   （fail-open 化は従来どおり P0。唯一の例外は「リポジトリ固有の観点」の「ai-review の local-llm を
+   参考のレビューにし、gate を local-llm の結果で止めない設計」の項で、オーナーが名指しで定めたもの）
 3. リスクを行使できる主体が「対象リポジトリへ push できる主体」に限定される
    （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。例外は「リポジトリ
    固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項と、
@@ -178,19 +178,36 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
   に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。同節の
   「受容の範囲外」に当たる変更は従来どおり P0/P1
-- **受容済み残留リスク: ai-review の local-llm の結果が出ないときは「未実施」として gate を通す設計**:
-  `ai-review-multi.yml` の `ai-review-gate` が、local-llm を `needs` に入れず、gate のステップが同じ run の
-  local-llm の結果を最大 30 分だけ待ち、未完了・失敗・時間切れ・取り消し・skipped・入力 `local-llm: false`・
-  結果が読めない・codex と antigravity の終了後 30 分以内に結果が出ないときは「未実施」として通し、
-  30 分を過ぎてから出た P0/P1 では止めない設計（local-llm だけが見つけた P0/P1 が、完走しなかった・
-  30 分を過ぎた PR でマージ候補まで届く残留リスクを含む）は、`ai-review/README.md`
-  「[local-llm の判定の受容済み残留リスク](ai-review/README.md#local-llm-の判定の受容済み残留リスク2026-12-08-オーナー決定)」節
-  （2026-12-08 判断）で受容済み。
+- **受容済み残留リスク: ai-review の local-llm を参考のレビューにし、gate を local-llm の結果で止めない設計**:
+  2026-12-11 のオーナー決定で、local-llm は**マージを止めない参考のレビュー**にした（2026-12-07・2026-12-08 の
+  「local-llm が完走して出した P0/P1 で gate を止める」は取り消し）。根拠は、過去の PR 10 本で local-llm の候補の
+  モデル（DeepSeek・GLM・Qwen4）の指摘をモデル名を伏せて判定した結果、P0・P1 の計 18 件がどれも「マージを止めるほどの
+  重さではない」だったこと（止めると誤ってマージを止めるだけになる）。受容する設計は次の 2 つのモードで、org の
+  Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE`（repo の同名の変数による上書きを含む）で選ぶ:
+  - 参考モード（既定。`AI_REVIEW_LOCAL_LLM_MODE` が `blocking` 以外）: `ai-review-multi.yml` の `ai-review-gate` は
+    local-llm を `needs` に入れず、待たず、local-llm の結果（完走して出した P0/P1 を含む）で失敗しない。local-llm の
+    `review` ジョブは、`ai-review.yml` に設ける「指摘で失敗させない」入力（openai-compatible の設定ファイル方式かつ
+    `inline-comments: false` の構成だけで使え、ほかの構成では `preflight` が失敗する）で P0/P1 では赤にしない
+    （レビュー未完了・実行失敗は従来どおり赤）。結果の締切は渡さず、local-llm だけ `review` の timeout を 60 分・
+    1 回の要求の上限を約 3,300 秒にする（`ai-review.yml` の 1,680 秒の固定値を、呼び出し側が渡す上限から決める形に
+    変える。既定は 1,680 秒のまま。codex・antigravity の timeout は変えない）
+  - 止めるモード（`AI_REVIEW_LOCAL_LLM_MODE` が `blocking`）: 2026-12-08 の形。gate のステップが同じ run の local-llm の
+    結果を最大 30 分だけ待ち、完走して出した P0/P1 で失敗する。未完了・失敗・時間切れ・取り消し・skipped・入力
+    `local-llm: false`・結果が読めない・codex と antigravity の終了後 30 分以内に結果が出ないときは「未実施」として通し、
+    30 分を過ぎてから出た P0/P1 では止めない
+
+  local-llm だけが見つけた P0/P1 が、参考モードでは完走してもマージ候補まで届き、止めるモードでも完走しなかった・
+  30 分を過ぎた PR でマージ候補まで届く残留リスクを含む。この設計は `ai-review/README.md`
+  「[local-llm の判定の受容済み残留リスク](ai-review/README.md#local-llm-の判定の受容済み残留リスク2026-12-11-オーナー決定)」節
+  （2026-12-08・2026-12-10・2026-12-11 判断）で受容済み。参考モードの実装は後続の PR で行い、それまでは止めるモードの
+  挙動で動く。
   同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
   に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。
-  **条件 2 の例外（この項に限る）**: 判定不能時に通す local-llm の扱いは、fail-open 化ではなくこの受容に含まれる。
-  同節の「受容範囲外」に当たる変更（codex・antigravity を `needs` から外す・「未実施」で通す、local-llm 以外の
-  provider に同じ扱いを広げる、local-llm が 30 分以内に完走して出した P0/P1 を通す）は従来どおり P0
+  **条件 2 の例外（この項に限る）**: 判定不能時に通す local-llm の扱いと、参考モードで local-llm の結果（完走して
+  出した P0/P1 を含む）で gate・local-llm の `review` を失敗させない扱いは、fail-open 化ではなくこの受容に含まれる。
+  同節の「受容範囲外」に当たる変更（codex・antigravity を `needs` から外す・「未実施」で通す・P0/P1 で止めない扱いに
+  する、local-llm 以外の provider に同じ扱いを広げる、指摘で `review` を失敗させない入力を local-llm の構成以外で
+  使えるようにする、止めるモードで local-llm が 30 分以内に完走して出した P0/P1 を通す）は従来どおり P0
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意

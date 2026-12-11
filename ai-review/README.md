@@ -476,7 +476,7 @@ claude・grok や、multi と別の接続方式の local LLM〔variable 方式�
   `skip-branch-prefixes` の一致だけ（fail-closed）
 - local-llm（`openai-compatible`。#368）は 2026-12-08 から gate の判定に含める。codex・antigravity のような
   必須の provider とは違い、完走して P0/P1 を出したときだけ止める形で、未実施は通す（決定時の呼び名
-  「Phase 3: local-llm の必須化」の「必須」は、この意味で読む。受容した点は「local-llm の判定の受容済み残留リスク」節）。
+  「Phase 3: local-llm の必須化」の「必須」は、この意味で読む。受容した点と、2026-12-11 の参考のレビューへの変更〔後続の PR で実装〕は「local-llm の判定の受容済み残留リスク」節）。
   マージを止めるのは、local-llm が最後までレビューしてブロック対象（P0/P1 など）の指摘を出したときだけで、
   時間切れ・接続不可・未完了・失敗・取り消し・skipped・入力 `local-llm: false`・待ちの上限は「未実施」として
   gate を通す（gate の Summary に理由を出す）。gate の `needs` には入れず、codex・antigravity の後に最大 30 分
@@ -880,32 +880,63 @@ signal は無い。したがってこの入力を指定したリポジトリで�
 fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベル等）による **skip** の新設は
 受容範囲外である（fail-closed な制限である `collaborators-only` は除く。次節）。
 
-### local-llm の判定の受容済み残留リスク（2026-12-08 オーナー決定）
+### local-llm の判定の受容済み残留リスク（2026-12-11 オーナー決定）
 
-multi の `ai-review-gate` は、local-llm の結果を判定に含めるが、結果が出なかったときは「未実施」として通す
-（「local-llm の判定」節の表）。codex・antigravity のように「実行して通ったときだけ成功」とはしない。
+2026-12-11 のオーナー決定で、local-llm は**マージを止めない参考のレビュー**にする。multi の `ai-review-gate` は、
+既定では local-llm を待たず、local-llm の結果（完走して出した P0/P1 を含む）で失敗しない。2026-12-07・2026-12-08 に
+決めた「local-llm が完走して出した P0/P1 で gate を止める」形は取り消し、org の Actions 変数で選べる「止めるモード」
+として残す。codex・antigravity のように「実行して通ったときだけ成功」とはしない点は従来どおり。
 
-- 受容する設計: local-llm が未完了・失敗・時間切れのとき、または codex と antigravity の終了後 30 分以内に
-  結果が出ないときは、「未実施」として gate が緑になる。30 分を過ぎてから出た P0/P1 では止めない。
-  「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・取り消し・skipped・
-  入力 `local-llm: false`・完了だが指摘の数が無い〔`blocking=none`〕・PR レビューを読めない・run 等を特定できない）
+実装は後続の PR で行う。その PR がマージされるまでは、下の「止めるモード」の挙動（2026-12-08 の形。今より厳しい側）で動く。
+
+- 受容する設計（2026-12-11 オーナー決定。参考モード。既定）: org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`
+  以外（未設定・空・ほかの値）のとき、次のとおりにする
+  - gate は local-llm の結果を待たない（「Wait for local-llm result」の step は PR レビューを読まずに「参考」と
+    Summary に書いて終わる）。local-llm の結果では gate を失敗にしない
+  - local-llm の `review` ジョブは、ブロック対象（P0/P1 など）の指摘では失敗（赤）にしない。そのための入力を
+    `ai-review.yml` に設け、使えるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ
+    `inline-comments: false` の構成（multi の local-llm）だけに限る（ほかの構成で使うと `preflight` が失敗する。
+    `enabled`・`result-deadline-minutes` と同じ限り方）。指摘の数の出力と状態マーカーの `blocking` は従来どおり出し、
+    レビュー未完了（`review_completed` が true でない）・実行失敗は従来どおり失敗にする
+  - 結果の締切（`result-deadline-minutes`）を渡さない（0。gate が待たないため）
+  - local-llm だけ上限を延ばす: `review` ジョブの timeout は 60 分、1 回の要求の上限は約 3,300 秒（`ai-review.yml` の
+    固定値 1,680 秒を、呼び出し側が渡す上限から決める形に変える。既定は 1,680 秒のまま）。codex・antigravity の
+    timeout（30 分）は変えない。接続先（ゲートウェイ）側の上限は 3,600 秒に上げる（local-server 側の作業）
+- 受容する設計（同上。止めるモード）: `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`（式の比較なので大文字・小文字は問わない）の
+  とき、2026-12-08 の形に戻す。gate は codex・antigravity の後に最大 30 分 local-llm の結果を待ち、完走して出した
+  ブロック対象の指摘で失敗する。local-llm の `review` は P0/P1 で失敗し、`timeout-minutes` は multi の入力の値（既定 30）・
+  要求の上限は 1,680 秒・結果の締切は 30 分。結果が出なかったときは「未実施」として通す: local-llm が未完了・失敗・
+  時間切れのとき、または codex と antigravity の終了後 30 分以内に結果が出ないときは gate が緑になり、30 分を過ぎてから
+  出た P0/P1 では止めない。「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・取り消し・
+  skipped・入力 `local-llm: false`・完了だが指摘の数が無い〔`blocking=none`〕・PR レビューを読めない・run 等を特定できない）
+- `AI_REVIEW_LOCAL_LLM_MODE` は、`AI_REVIEW_LOCAL_LLM` と同じく値は run の作成時のもので、repo の同名の変数による上書きを
+  含む（設定できるのは repo の admin）。根拠は下の `off` と同じ（repo の admin は ruleset・必須チェックの変更など、より強い
+  手段をもともと持ち、上書きで新しく増える権限はない）
 - 受容する設計（2026-12-10 オーナー判断）: org の Actions 変数 `AI_REVIEW_LOCAL_LLM` が `off`（local LLM の保守用の停止。
-  repo の同名の変数による上書きを含む。設定できるのは repo の admin）。off の間は local-llm を走らせず、出ている結果だけを
-  判定する（完走した P0/P1 は off でも止める）。根拠: repo の admin は ruleset・必須チェックの変更など、より強い手段を
-  もともと持ち、上書きで新しく増える権限はない。停止スイッチはオーナーの依頼（2026-12-10）で、上書きの余地はこの仕組みに
-  必ず付く
+  repo の同名の変数による上書きを含む。設定できるのは repo の admin）。off の間は local-llm を走らせない。止めるモードでは
+  出ている結果だけを判定する（完走した P0/P1 は off でも止める）。根拠: repo の admin は ruleset・必須チェックの変更など、
+  より強い手段をもともと持ち、上書きで新しく増える権限はない。停止スイッチはオーナーの依頼（2026-12-10）で、上書きの余地は
+  この仕組みに必ず付く。2026-12-11 の決定はこのスイッチを変えない
 - 受容する設計（2026-12-10 オーナー承認の計画）: Actions 変数 `AI_REVIEW_LOCAL_LLM_MODEL`・`AI_REVIEW_LOCAL_LLM_EFFORT`
   による local-llm の `model`・`reasoning-effort` の切り替え（repo の同名の変数による上書きを含む）。接続先に無いモデル名・
   形の合わない値では local-llm が「未実施」になり、`AI_REVIEW_LOCAL_LLM` の `off` と同じ効果になる。根拠は上の `off` と同じ
   （repo の admin が新しく得る権限はない）。モデルの入れ替えを、特定の repo だけで試してから org 全体へ広げるために使う
-- 根拠: オーナー決定 2026-12-08（マージが止まるのを避ける。Fandhe-AI/actions#512）。local-llm は
-  `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように割り当て待ちで gate が最大 24 時間止まることはない
+- 根拠（2026-12-11）: 過去の PR 10 本で local-llm の候補のモデル（DeepSeek・GLM・Qwen4）が出した指摘を、モデル名を伏せて
+  判定した。P0・P1 は計 18 件あり、どれも「マージを止めるほどの重さではない」だった。local-llm の P0/P1 で止めても、
+  誤ってマージを止めるだけになる。また effort high では 1 本 13〜25 分かかり、30 分の待ち・1,680 秒の上限では完走しない
+  レビューが多い（参考のレビューとして完走させるため上限を延ばし、gate はそれを待たない）
+- 根拠（2026-12-08。止めるモードの「未実施」で通す扱い）: マージが止まるのを避ける（Fandhe-AI/actions#512）。local-llm は
+  `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように
+  割り当て待ちで gate が最大 24 時間止まることはない
 - 補償策: codex と antigravity の 2 つは必須のまま残る（実行して通ったときだけ gate が成功し、skip を認めるのは
-  fork の PR と `skip-branch-prefixes` の一致だけ）。local-llm はこの 2 つに加えて見る補助の層
-- **残留リスク**: local-llm だけが見つけた P0/P1 は、local-llm が完走しなかった・30 分を過ぎた PR では
-  マージ候補まで届く。これを承知のうえで受容している
-- 受容範囲外: codex・antigravity を `needs` から外す・「未実施」で通す、local-llm 以外の provider に同じ扱いを広げる、
-  local-llm が 30 分以内に完走して出した P0/P1 を通す変更
+  fork の PR と `skip-branch-prefixes` の一致だけ）。local-llm はこの 2 つに加えて見る補助の層で、参考モードでも指摘は
+  PR のまとめのコメント（Local LLM のレビュー）に残り、人とエージェントが読める
+- **残留リスク**: 参考モードでは、local-llm だけが見つけた P0/P1 は、完走して PR に投稿されてもマージ候補まで届く。
+  止めるモードでも、local-llm が完走しなかった・30 分を過ぎた PR では届く。これを承知のうえで受容している
+- 受容範囲外: codex・antigravity を `needs` から外す・「未実施」で通す・P0/P1 で止めない扱いにする、local-llm 以外の
+  provider に同じ扱い（参考・「未実施」で通す・指摘で `review` を失敗させない入力）を広げる、`review` を指摘で失敗させない
+  入力を local-llm の構成以外で使えるようにする、止めるモード（`AI_REVIEW_LOCAL_LLM_MODE` が `blocking`）で local-llm が
+  30 分以内に完走して出した P0/P1 を通す変更
 
 ### actor 判定（`collaborators-only`）の導入（2026-10-14 オーナー判断）
 
