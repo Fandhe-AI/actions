@@ -31,7 +31,7 @@ function runBlock(stepName) {
 
 const gateScript = runBlock('Aggregate provider results');
 const PROVIDERS = ['codex', 'antigravity'];
-// local-llm の参考モード・止めるモードを選ぶ org の Actions 変数（2026-12-11。既定は参考モード）
+// local-llm の止めるモード・参考モードを選ぶ org の Actions 変数（2026-12-11。既定は止めるモードで、参考モードは advisory のときだけ）
 const MODE_VAR = 'vars.AI_REVIEW_LOCAL_LLM_MODE';
 
 // provider ごとの既定は「success でレビューを実行した」
@@ -185,7 +185,7 @@ test('local-llm は設定ファイル方式の openai-compatible を呼び、ま
     assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
   }
   // 汎用の「指摘で失敗させない入力」（fail-on-findings）は持たない（#464 の P0）。参考モードは local-llm の構成に限る
-  // advisory を、org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE が blocking 以外のときだけ true にする（2026-12-11）
+  // advisory を、org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE が advisory のときだけ true にする（2026-12-11 の 2 回目の決定。既定は止めるモード）
   assert.ok(!b.some((l) => /fail-on-findings/.test(l)), 'local-llm: fail-on-findings を渡している');
   assert.deepEqual(b.filter((l) => /^ {6}advisory: /.test(l)), [`      advisory: \${{ ${MODE_VAR} == 'advisory' }}`]);
   // model・effort は Actions 変数で上書きでき、無ければ従来の値（deepseek-v4.1-flash・low）にする
