@@ -48,6 +48,7 @@ const BASE_ENV = {
   INLINE_COMMENTS: 'true',
   ENABLED: 'true',
   RESULT_DEADLINE_MINUTES: '0',
+  ADVISORY: 'false',
   API_BASE_URL: '',
   API_RESPONSE_FORMAT: 'json_schema',
   SKIP_PREFIXES: '',
@@ -245,9 +246,26 @@ test('result-deadline-minutes は local-llm の構成でだけ 0 以外を通し
   }
 });
 
-test('指摘で review を失敗させない入力（fail-on-findings）は持たない（fail-closed の弱体化を防ぐ。#464）', () => {
+test('指摘で review を失敗させない汎用の入力（fail-on-findings）は持たない（fail-closed の弱体化を防ぐ。#464）', () => {
   const wf = readFileSync(new URL('../../.github/workflows/ai-review.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(wf, /fail-on-findings|FAIL_ON_FINDINGS/);
+});
+
+test('advisory: true は local-llm の構成（設定ファイル方式・inline-comments: false）でだけ通す（2026-12-11。ほかは skip 対象のブランチでも失敗）', () => {
+  const llm = { PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false' };
+  reviews(decide({ ...llm, ADVISORY: 'true' }), 'fixed-file', '/opt/llm');
+  reviews(decide({ ...llm, ADVISORY: 'false' }), 'fixed-file', '/opt/llm');
+  for (const o of [
+    { VAR_CODEX_HOME_DIR: '/srv/codex' },
+    { FIXED_HOME_DIR: 'true' },
+    { PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true' },
+    { PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true' },
+    { PROVIDER: 'openai-compatible', MODEL: 'm', API_BASE_URL: 'http://127.0.0.1:8000/v1', VAR_API_BASE_URLS: 'http://127.0.0.1:8000/v1' },
+    { VAR_CODEX_HOME_DIR: '/srv/codex', SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' },
+  ]) {
+    fails(decide({ ...o, ADVISORY: 'true' }), /advisory: true は openai-compatible/);
+  }
+  fails(decide({ ...llm, ADVISORY: 'yes' }), /advisory input/);
 });
 
 test('fixed-home-dir: claude でも variable があれば variable を使う', () => {
@@ -1238,6 +1256,20 @@ function blockGate(env) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('gate: advisory（local-llm の構成の参考モード）では件数を出して失敗にしない。true 以外では従来どおり失敗', () => {
+  const adv = blockGate({ ADVISORY: 'true' });
+  assert.equal(adv.status, 0, adv.out);
+  assert.match(adv.output, /^count=1$/m);
+  assert.match(adv.out, /::warning::.*参考のレビュー（advisory）のため失敗にしません/);
+  for (const v of ['false', '', 'TRUE', '1']) {
+    const r = blockGate({ ADVISORY: v });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.output, /^count=1$/m);
+  }
+  // block-priorities の検査は advisory でも失敗
+  assert.equal(blockGate({ ADVISORY: 'true', BLOCK_PRIORITIES: 'P0' }).status, 1);
+});
 
 test('gate: ブロック対象の指摘があれば失敗し、件数を出す（環境変数で外せない）', () => {
   for (const env of [{}, { FAIL_ON_FINDINGS: 'false' }]) {

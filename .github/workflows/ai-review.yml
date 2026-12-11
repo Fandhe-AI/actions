@@ -286,6 +286,16 @@ on:
         type: number
         required: false
         default: 0
+      advisory:
+        description: >-
+          ai-review-multi.yml の local-llm の参考モード用（2026-12-11 オーナー決定）。true のとき、ブロック対象
+          （block-priorities）の指摘があっても review ジョブを失敗させない（指摘の数の出力 blocking-count と状態マーカーは
+          従来どおり出す。レビュー未完了・実行失敗は従来どおり失敗）。true にできるのは openai-compatible の設定ファイル方式
+          （fixed-home-dir: true）かつ inline-comments: false の構成だけ（ほかの構成では preflight が失敗する。gate の対象に
+          なりうるレビューを指摘で失敗させない形にはしない）。既定 false
+        type: boolean
+        required: false
+        default: false
     secrets:
       API_KEY:
         description: >-
@@ -418,6 +428,7 @@ jobs:
           INLINE_COMMENTS: ${{ inputs.inline-comments }}
           ENABLED: ${{ inputs.enabled }}
           RESULT_DEADLINE_MINUTES: ${{ inputs.result-deadline-minutes }}
+          ADVISORY: ${{ inputs.advisory }}
           API_BASE_URL: ${{ inputs.api-base-url }}
           API_RESPONSE_FORMAT: ${{ inputs.api-response-format }}
           SKIP_PREFIXES: ${{ inputs.skip-branch-prefixes }}
@@ -633,6 +644,17 @@ jobs:
           if [ "${RESULT_DEADLINE_MINUTES}" != 0 ] && { [ "${fixed_file}" != true ] || [ "${INLINE_COMMENTS}" != false ]; }; then
             fail "result-deadline-minutes は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます"
           fi
+          # advisory（指摘で review を失敗させない）は local-llm の構成だけ（multi の参考モード。2026-12-11 オーナー決定）。
+          # ほかの構成（gate の対象になりうるレビュー）を指摘で失敗させない形にはしない（fail-closed の弱体化を防ぐ。#464）
+          case "${ADVISORY}" in
+            false) ;;
+            true)
+              if [ "${fixed_file}" != true ] || [ "${INLINE_COMMENTS}" != false ]; then
+                fail "advisory: true は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます"
+              fi
+              ;;
+            *) fail "advisory input が true / false のいずれでもありません（値は表示しません）" ;;
+          esac
           if [ "${FIXED_HOME_DIR}" = true ]; then
             if [ "${mode}" != agentic ] && [ "${fixed_file}" != true ]; then
               fail "grok provider は fixed-home-dir: true に対応していません（設定ファイル方式は openai-compatible だけ）"
@@ -2127,12 +2149,15 @@ jobs:
           echo "review_completed: true（gate 通過）"
 
       # ブロック対象 priority の判定。P0/P1 は常に必須集合（入力で gate を弱体化させない。
-      # 調整できるのは P2/P3 の追加のみ）。不正値は fail-closed で拒否する
+      # 調整できるのは P2/P3 の追加のみ）。不正値は fail-closed で拒否する。
+      # advisory（multi の local-llm の参考モード。2026-12-11）では件数を出すだけで失敗にしない。local-llm の構成に
+      # 限ることは preflight で検査済みだが、ここでも同じ構成のときだけ効かせる
       - name: Gate on blocking findings
         id: block
         shell: bash
         env:
           BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          ADVISORY: ${{ inputs.advisory && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments }}
         run: |
           set -euo pipefail
           count="$(node -e '
@@ -2161,6 +2186,10 @@ jobs:
           # 検証済みだが、ログへは P0〜P3 とカンマ以外を除いた値だけを出す
           display="$(printf '%s' "${BLOCK_PRIORITIES}" | tr -cd 'P0123,')"
           if [ "${count}" -gt 0 ]; then
+            if [ "${ADVISORY:-false}" = true ]; then
+              echo "::warning::AI レビューでブロック対象（${display}）の指摘が ${count} 件ありました。参考のレビュー（advisory）のため失敗にしません（詳細は PR コメント参照）"
+              exit 0
+            fi
             echo "::error::AI レビューでブロック対象（${display}）の指摘が ${count} 件検出されました（詳細は PR コメント参照）"
             exit 1
           fi
@@ -2217,6 +2246,7 @@ jobs:
           AI_REVIEW_MODEL: ${{ needs.preflight.outputs.model }}
           AI_REVIEW_INLINE_COMMENTS: ${{ inputs.inline-comments }}
           AI_REVIEW_BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
+          AI_REVIEW_ADVISORY: ${{ inputs.advisory }}
           AI_REVIEW_RUN_ID: ${{ github.run_id }}
           AI_REVIEW_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -2430,6 +2460,9 @@ jobs:
               }
               if (!inlineComments) {
                 parts.push('この reviewer の指摘はまとめだけに載せています（インラインコメントは付けません）。');
+              }
+              if (process.env.AI_REVIEW_ADVISORY === 'true') {
+                parts.push('この reviewer は参考のレビューです（指摘でマージを止めません）。');
               }
               headSection = parts.join('\n\n');
               listItems = bodyOnly.map(inlineComments ? renderFinding : renderSummaryFinding);

@@ -50,7 +50,7 @@ const THREADS = [
 ];
 const LAST_ID = Object.fromEntries(THREADS.map((t) => [t.id, t.lastComment.nodes[0].id]));
 
-async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false }) {
+async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false' }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-post-'));
   const calls = { createReview: [], createComment: [], listFiles: 0, failed: [], queries: 0, mutations: [], pullsGet: 0 };
   const savedEnv = { ...process.env };
@@ -67,6 +67,7 @@ async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-revie
       AI_REVIEW_MODEL: 'deepseek-v4.1-flash',
       AI_REVIEW_INLINE_COMMENTS: inlineComments,
       AI_REVIEW_BLOCKING_COUNT: blocking,
+      AI_REVIEW_ADVISORY: advisory,
       AI_REVIEW_RUN_ID: '123456',
       AI_REVIEW_RUN_ATTEMPT: '2',
     });
@@ -143,6 +144,16 @@ test('inline-comments: false: インラインコメントを作らず、全指�
   assert.match(body, /<!-- ai-review-summary reviewer=local-llm -->$/);
   // 状態マーカーと総括のマーカーの 2 つだけ（モデル出力のマーカーは無害化されて数えない）
   assert.equal(body.match(/<!-- ai-review-/g).length, 2);
+});
+
+test('advisory（multi の local-llm の参考モード）: まとめに「参考のレビュー」と書く。advisory でなければ書かない', async () => {
+  const adv = await post({ inlineComments: 'false', advisory: 'true', blocking: '1' });
+  assert.deepEqual(adv.failed, []);
+  assert.match(adv.createReview[0].body, /この reviewer は参考のレビューです（指摘でマージを止めません）。/);
+  // 状態マーカーの blocking は advisory でも数を出す（止めるモードの gate が前の attempt を読むときと同じ形）
+  assert.match(adv.createReview[0].body, /completed=true blocking=1 -->/);
+  const blk = await post({ inlineComments: 'false', blocking: '1' });
+  assert.doesNotMatch(blk.createReview[0].body, /参考のレビュー/);
 });
 
 test('inline-comments 既定（true）: 自分の旧指摘と、モデルが対応済みと判定した人のスレッドを resolve する（今までどおり）', async () => {
