@@ -4,7 +4,8 @@ name: crates-release test
 #   scripts-test  crates-release/tests/test.sh（cargo・curl 等はスタブ）。ubuntu（bash 5）と macOS（/bin/bash 3.2）。
 #                 macOS は main への push だけ（PR では ubuntu だけ。dry-run の build-runners も同じ）
 #   dry-run       crates-release/tests/fixture（2 クレート）に対し、本体を mode: dry-run-only で実際に呼ぶ。
-#                 package・build・verify が実 cargo で通ることを確かめる。publish ジョブは if で skipped になり、
+#                 package・build・verify と、publish の認証より前の検査（precheck ジョブ。workspace-dir が . 以外の
+#                 経路を含む）が実 cargo で通ることを確かめる。publish ジョブは if で skipped になり、
 #                 OIDC の取得・environment への接触は起きない。secrets は渡さず、fixture は公開しない名前を使う。
 # dry-run は auth: token の呼び出し側と同じく contents: read だけを渡す。本体の publish ジョブは permissions を
 # 宣言せず呼び出し側の権限を使うので、id-token: write が無くても run を開始できることをこの job で確かめる
