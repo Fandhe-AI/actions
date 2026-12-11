@@ -31,7 +31,7 @@ function runBlock(stepName) {
 
 const gateScript = runBlock('Aggregate provider results');
 const PROVIDERS = ['codex', 'antigravity'];
-// local-llm の参考モード・止めるモードを選ぶ org の Actions 変数（2026-12-11。既定は参考モード）
+// local-llm の止めるモード・参考モードを選ぶ org の Actions 変数（2026-12-11。既定は止めるモードで、参考モードは advisory のときだけ）
 const MODE_VAR = 'vars.AI_REVIEW_LOCAL_LLM_MODE';
 
 // provider ごとの既定は「success でレビューを実行した」
@@ -175,8 +175,8 @@ test('pull_request 以外のイベント・head の repo が不明なら失敗',
 test('local-llm は設定ファイル方式の openai-compatible を呼び、まとめだけ・指摘での失敗は他と同じ', () => {
   const b = jobBlock('local-llm');
   assert.deepEqual(b.filter((l) => /^ {4}uses: /.test(l)), ['    uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest']);
-  // 入力 local-llm（既定 true。2026-12-07 に一時停止、2026-12-08 に再開）と gate の対象の provider の結果を
-  // ai-review.yml の enabled へ渡して走らせるかを決める（下の「gate の失敗が決まったら local-llm を走らせない」）
+  // 入力 local-llm（既定 true。2026-12-07 に一時停止、2026-12-08 に再開）と停止スイッチだけを ai-review.yml の enabled へ
+  // 渡して走らせるかを決める（codex・antigravity の結果では止めない。2026-12-11 の 2 回目の決定。下の「並行に走らせる」）
   assert.ok(b.includes(`      enabled: \${{ ${LOCAL_LLM_ENABLED} }}`), 'local-llm: enabled の式が想定と違う');
   for (const l of [
     'provider: openai-compatible', 'fixed-home-dir: true', 'runner: llm', 'reviewer-id: local-llm',
@@ -185,9 +185,9 @@ test('local-llm は設定ファイル方式の openai-compatible を呼び、ま
     assert.ok(b.includes(`      ${l}`), `local-llm: ${l} が無い`);
   }
   // 汎用の「指摘で失敗させない入力」（fail-on-findings）は持たない（#464 の P0）。参考モードは local-llm の構成に限る
-  // advisory を、org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE が blocking 以外のときだけ true にする（2026-12-11）
+  // advisory を、org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE が advisory のときだけ true にする（2026-12-11 の 2 回目の決定。既定は止めるモード）
   assert.ok(!b.some((l) => /fail-on-findings/.test(l)), 'local-llm: fail-on-findings を渡している');
-  assert.deepEqual(b.filter((l) => /^ {6}advisory: /.test(l)), [`      advisory: \${{ ${MODE_VAR} != 'blocking' }}`]);
+  assert.deepEqual(b.filter((l) => /^ {6}advisory: /.test(l)), [`      advisory: \${{ ${MODE_VAR} == 'advisory' }}`]);
   // model・effort は Actions 変数で上書きでき、無ければ従来の値（deepseek-v4.1-flash・low）にする
   assert.deepEqual(b.filter((l) => /^ {6}model: /.test(l)), [
     "      model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}",
@@ -227,7 +227,8 @@ test('gate の権限は pull-requests: read だけ・timeout は 30 分の待ち
   const text = b.join('\n');
   assert.match(text, /- name: Wait for local-llm result\n\s+if: steps\.aggregate\.outputs\.providers-passed == 'true'\n\s+uses: actions\/github-script@[0-9a-f]{40} # v7/);
   for (const l of ['LOCAL_LLM_ENABLED: ${{ inputs.local-llm }}', "LOCAL_LLM_OFF: ${{ vars.AI_REVIEW_LOCAL_LLM == 'off' }}",
-    "LOCAL_LLM_BLOCKING: ${{ vars.AI_REVIEW_LOCAL_LLM_MODE == 'blocking' }}", "LOCAL_LLM_MODE_SET: ${{ vars.AI_REVIEW_LOCAL_LLM_MODE != '' }}",
+    "LOCAL_LLM_ADVISORY: ${{ vars.AI_REVIEW_LOCAL_LLM_MODE == 'advisory' }}",
+    "LOCAL_LLM_MODE_UNKNOWN: ${{ vars.AI_REVIEW_LOCAL_LLM_MODE != '' && vars.AI_REVIEW_LOCAL_LLM_MODE != 'advisory' && vars.AI_REVIEW_LOCAL_LLM_MODE != 'blocking' }}",
     'RUN_ID: ${{ github.run_id }}', 'RUN_ATTEMPT: ${{ github.run_attempt }}',
     'PR_NUMBER: ${{ github.event.pull_request.number }}', 'PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}',
     'WAIT_SECONDS: "1800"', 'POLL_SECONDS: "60"']) {
@@ -330,35 +331,26 @@ test('multi の provider のジョブは呼び出し側で止めない（止め�
   for (const p of PROVIDERS) {
     assert.ok(!jobBlock(p).some((l) => /^ {4}if:/.test(l)), `${p}: 呼び出し側に if: がある`);
   }
-  // local-llm は needs を持つので、needs の失敗で呼び出しごと skipped にならないよう if: !cancelled() だけを持つ
-  // （止めるのは enabled。run の取り消し時だけ呼ばない）
-  assert.deepEqual(jobBlock('local-llm').filter((l) => /^ {4}if:/.test(l)), ['    if: ${{ !cancelled() }}']);
+  // local-llm も呼び出し側に if: を持たない（needs も持たないので、止めるのは enabled だけ）
+  assert.deepEqual(jobBlock('local-llm').filter((l) => /^ {4}if:/.test(l)), []);
 });
 
-// ---- gate の失敗が決まったら local-llm を走らせない（2026-12-10） ----
-// local-llm は codex・antigravity の後に走り、gate の集約の step が通過・待ちへ進めない結果なら enabled: false で
-// 全ジョブを skipped にする（llm のランナー・接続先へ要求しない）。
+// ---- local-llm を codex・antigravity と並行に走らせる（2026-12-11 の 2 回目の決定） ----
+// local-llm は needs を持たず、codex・antigravity と同時に始まる。止めるのは入力 local-llm と停止スイッチだけ
+// （2026-12-10 の「codex・antigravity の後に走らせ、gate の失敗が決まったら走らせない」形はやめた）。
 
-// enabled の式（PROVIDERS から組み立てる。provider を足したら式も揃える）。最後の項は org の Actions 変数による停止
-// （AI_REVIEW_LOCAL_LLM が off。gate の待ちの step も同じ変数を見て未実施で通す。下の「local LLM の停止」）
+// enabled の式。最後の項は org の Actions 変数による停止（AI_REVIEW_LOCAL_LLM が off。gate の待ちの step も同じ変数を見て
+// 未実施で通す。下の「local LLM の停止」）
 const LOCAL_LLM_SWITCH = "vars.AI_REVIEW_LOCAL_LLM != 'off'";
-const LOCAL_LLM_ENABLED = ['inputs.local-llm', ...PROVIDERS.map((p) =>
-  `needs.${p}.result == 'success' && (needs.${p}.outputs.reviewed == 'true' || needs.${p}.outputs.skip-reason == 'branch-prefix')`), LOCAL_LLM_SWITCH].join(' && ');
+const LOCAL_LLM_ENABLED = ['inputs.local-llm', LOCAL_LLM_SWITCH].join(' && ');
 
-// 上の式の写し（変数が off でないとき。GitHub の式の評価の代わり。式の文字列は上で照合する）
-const localLlmEnabled = (env) => PROVIDERS.every((p) => {
-  const u = p.toUpperCase().replaceAll('-', '_');
-  return env[`R_${u}`] === 'success' && (env[`D_${u}`] === 'true' || env[`S_${u}`] === 'branch-prefix');
-});
-
-test('local-llm の結果の締切（result-deadline-minutes）は止めるモードだけ gate の待ちの上限（WAIT_SECONDS）と同じで、参考モードは 0', () => {
-  const b = jobBlock('local-llm');
-  const m = b.map((l) => l.match(/^ {6}result-deadline-minutes: \$\{\{ vars\.AI_REVIEW_LOCAL_LLM_MODE == 'blocking' && ([0-9]+) \|\| 0 \}\}$/)).find(Boolean);
-  assert.ok(m, 'local-llm の result-deadline-minutes が想定の式でない（blocking なら締切・それ以外は 0）');
+test('local-llm には結果の締切（result-deadline-minutes）を渡さない（既定の 0。待ちの上限は gate の側で持つ）', () => {
+  assert.ok(!jobBlock('local-llm').some((l) => /result-deadline-minutes/.test(l)), 'local-llm に締切を渡している');
+  for (const p of PROVIDERS) assert.ok(!jobBlock(p).some((l) => /result-deadline-minutes/.test(l)), `${p}: 締切を渡している`);
+  // gate の待ちの上限は 30 分（step の開始から。local-llm の review の timeout と同じ長さ）
   const wait = jobBlock('ai-review-gate').map((l) => l.match(/^ {10}WAIT_SECONDS: "([0-9]+)"$/)).find(Boolean);
   assert.ok(wait, 'gate に WAIT_SECONDS が無い');
-  assert.equal(Number(m[1]) * 60, Number(wait[1]));
-  for (const p of PROVIDERS) assert.ok(!jobBlock(p).some((l) => /result-deadline-minutes/.test(l)), `${p}: 締切を渡している`);
+  assert.equal(Number(wait[1]), 30 * 60);
 });
 
 // ai-review.yml の review の「Resolve result deadline」（締切の計算。actions/github-script の script: 本文を取り出して実行する）
@@ -471,45 +463,20 @@ test('review: org の Actions 変数 AI_REVIEW_LOCAL_LLM が off なら、local-
   assert.doesNotMatch(body, /stale|GITHUB_OUTPUT/);
 });
 
-test('local-llm は gate の対象の provider の後に走る（needs は PROVIDERS と同じ集合）', () => {
+test('local-llm は needs を持たず、codex・antigravity と同時に始まる', () => {
   const b = jobBlock('local-llm');
-  const needs = b.join('\n').match(/^ {4}needs: \[([^\]]*)\]$/m);
-  assert.ok(needs, 'local-llm に needs が無い');
-  assert.deepEqual(needs[1].split(',').map((s) => s.trim()), PROVIDERS);
+  assert.ok(!b.some((l) => /^ {4}needs:/.test(l)), 'local-llm に needs がある');
+  // enabled は codex・antigravity の結果を見ない
+  const enabled = b.find((l) => /^ {6}enabled: /.test(l));
+  assert.ok(enabled && !/needs\./.test(enabled), enabled);
 });
 
-test('変数が off でないとき、local-llm を止める（enabled が false になる）結果では、同じ repo の PR の gate は必ず失敗する', () => {
-  const results = ['success', 'failure', 'cancelled', 'skipped'];
-  const variants = [];
-  for (const r of results) for (const d of ['true', 'false']) for (const s of ['', 'branch-prefix']) variants.push([r, d, s]);
-  let stopped = 0;
-  let ran = 0;
-  for (const prefixes of ['', 'feat/']) {
-    for (const [r1, d1, s1] of variants) {
-      for (const [r2, d2, s2] of variants) {
-        const env = { SKIP_PREFIXES: prefixes, R_CODEX: r1, D_CODEX: d1, S_CODEX: s1, R_ANTIGRAVITY: r2, D_ANTIGRAVITY: d2, S_ANTIGRAVITY: s2 };
-        if (localLlmEnabled(env)) {
-          ran += 1;
-          continue;
-        }
-        stopped += 1;
-        const g = gate(env);
-        fails(g);
-        assert.doesNotMatch(g.output, /providers-passed=true/);
-      }
-    }
+test('codex・antigravity が失敗しても gate は local-llm を待たずに失敗する（待ちの step へ進まない）', () => {
+  for (const env of [{ R_CODEX: 'failure' }, { R_ANTIGRAVITY: 'cancelled' }, { D_CODEX: 'false', S_CODEX: 'not-configured' }]) {
+    const g = gate(env);
+    fails(g);
+    assert.doesNotMatch(g.output, /providers-passed=true/);
   }
-  assert.ok(stopped > 0 && ran > 0);
-});
-
-test('gate が local-llm の待ちへ進む結果では、local-llm は止めない（従来どおり走る）', () => {
-  // 全 provider がレビューを実行して通過
-  assert.ok(localLlmEnabled(BASE_ENV));
-  const g = gate();
-  passes(g);
-  assert.match(g.output, /providers-passed=true/);
-  // 全 provider が skip-branch-prefixes に一致（local-llm の preflight も同じ接頭辞で skip する。従来どおり）
-  assert.ok(localLlmEnabled({ ...BASE_ENV, ...prefixSkipped }));
 });
 
 test('enabled を渡すのは local-llm だけ（gate の対象の provider は止められない）', () => {
@@ -639,7 +606,7 @@ async function wait({ reviews = [[]], comments = [], env = {}, pages = null, del
   const saved = { ...process.env };
   try {
     Object.assign(process.env, {
-      LOCAL_LLM_ENABLED: 'true', LOCAL_LLM_BLOCKING: 'true', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', PR_UPDATED_AT: '2026-12-08T00:00:00Z', WAIT_SECONDS: '0', POLL_SECONDS: '0', ...env,
+      LOCAL_LLM_ENABLED: 'true', LOCAL_LLM_ADVISORY: 'false', RUN_ID: '777', RUN_ATTEMPT: '1', PR_NUMBER: '5', PR_UPDATED_AT: '2026-12-08T00:00:00Z', WAIT_SECONDS: '0', POLL_SECONDS: '0', ...env,
     });
     const github = {
       graphql: async (query, vars) => {
@@ -676,36 +643,37 @@ async function wait({ reviews = [[]], comments = [], env = {}, pages = null, del
 const ok = (c) => assert.deepEqual(c.failed, [], c.summary);
 const blocked = (c) => assert.equal(c.failed.length, 1, c.summary);
 
-test('参考モード（AI_REVIEW_LOCAL_LLM_MODE が blocking 以外）: 待たず、PR レビューを読まず、完走した P0/P1 でも止めない', async () => {
-  // 式の評価結果は true / false の文字列。空・想定外の値も止めるモードにしない
-  for (const v of ['false', '', 'TRUE']) {
-    const e = { WAIT_SECONDS: '1800', POLL_SECONDS: '60', LOCAL_LLM_BLOCKING: v };
-    const started = Date.now();
-    const c = await wait({ env: e, reviews: [[bot(marker({ blocking: '3' }))]] });
-    ok(c);
-    assert.equal(c.reviews, 0, 'PR レビューを読んでいる');
-    assert.equal(c.comments, 0, 'PR のコメントを読んでいる');
-    assert.ok(Date.now() - started < 1000, '待っている');
-    assert.match(c.summary, /参考のレビュー（gate は待たず、結果で止めない。/);
-    assert.match(c.summary, /AI_REVIEW_LOCAL_LLM_MODE を blocking/);
-    assert.deepEqual(c.warnings, []);
-  }
+test('参考モード（AI_REVIEW_LOCAL_LLM_MODE が advisory）: 待たず、PR レビューを読まず、完走した P0/P1 でも止めない', async () => {
+  const started = Date.now();
+  const c = await wait({ env: { WAIT_SECONDS: '1800', POLL_SECONDS: '60', LOCAL_LLM_ADVISORY: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
+  ok(c);
+  assert.equal(c.reviews, 0, 'PR レビューを読んでいる');
+  assert.equal(c.comments, 0, 'PR のコメントを読んでいる');
+  assert.ok(Date.now() - started < 1000, '待っている');
+  assert.match(c.summary, /参考のレビュー（gate は待たず、結果で止めない。/);
+  assert.deepEqual(c.warnings, []);
   // off と重なっても読まない（off の「出ている結果を 1 回読んで止める」は止めるモードだけ）
-  const off = await wait({ env: { LOCAL_LLM_BLOCKING: 'false', LOCAL_LLM_OFF: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
+  const off = await wait({ env: { LOCAL_LLM_ADVISORY: 'true', LOCAL_LLM_OFF: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
   ok(off);
   assert.equal(off.reviews, 0);
-  // 止めるモード（blocking）では従来どおり完走した P0/P1 で止める
-  blocked(await wait({ env: { LOCAL_LLM_BLOCKING: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] }));
 });
 
-test('参考モード: 変数に blocking 以外の値（誤記など）が入っていれば、値を出さずに警告する（止めない）', async () => {
-  const c = await wait({ env: { LOCAL_LLM_BLOCKING: 'false', LOCAL_LLM_MODE_SET: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
-  ok(c);
-  assert.equal(c.reviews, 0);
+test('止めるモードが既定: advisory を明示したとき以外（式の評価結果が true 以外）は待って読み、完走した P0/P1 で止める', async () => {
+  for (const v of ['false', '', 'TRUE', undefined]) {
+    const c = await wait({ env: { LOCAL_LLM_ADVISORY: v }, reviews: [[bot(marker({ blocking: '3' }))]] });
+    blocked(c);
+    assert.equal(c.reviews, 1);
+  }
+});
+
+test('止めるモード: 変数に blocking・advisory 以外の値（誤記など）が入っていれば、値を出さずに警告し、止めるモードとして扱う', async () => {
+  const c = await wait({ env: { LOCAL_LLM_MODE_UNKNOWN: 'true' }, reviews: [[bot(marker({ blocking: '3' }))]] });
+  blocked(c);
   assert.equal(c.warnings.length, 1);
-  assert.match(c.warnings[0], /AI_REVIEW_LOCAL_LLM_MODE に blocking 以外の値が入っています/);
-  // 未設定・空なら警告しない
-  const none = await wait({ env: { LOCAL_LLM_BLOCKING: 'false', LOCAL_LLM_MODE_SET: 'false' } });
+  assert.match(c.warnings[0], /AI_REVIEW_LOCAL_LLM_MODE に blocking・advisory 以外の値が入っています。local-llm は止めるモードとして扱います/);
+  // 未設定・空・blocking なら警告しない
+  const none = await wait({ env: { LOCAL_LLM_MODE_UNKNOWN: 'false' }, reviews: [[bot(marker())]] });
+  ok(none);
   assert.deepEqual(none.warnings, []);
 });
 
@@ -891,9 +859,11 @@ test('ai-review.yml の preflight / post_feedback の既定は private が gha-l
 
 test('モードの切り替えは同じ変数・同じ比較で揃え、codex・antigravity には渡さない・timeout は変えない', () => {
   const text = workflow.join('\n');
+  // 参考モードにするのは == 'advisory' だけ（local-llm の advisory と gate の LOCAL_LLM_ADVISORY）。もう 1 つは警告用の判定
   const uses = [...text.matchAll(/vars\.AI_REVIEW_LOCAL_LLM_MODE(?!L)[^}]*/g)].map((m) => m[0].trim());
-  assert.equal(uses.length, 4, uses.join('\n'));
-  for (const u of uses) assert.match(u, /^vars\.AI_REVIEW_LOCAL_LLM_MODE ((==|!=) 'blocking'|!= '')/, u);
+  assert.equal(uses.length, 3, uses.join('\n'));
+  assert.equal(uses.filter((u) => u === "vars.AI_REVIEW_LOCAL_LLM_MODE == 'advisory'").length, 2, uses.join('\n'));
+  assert.ok(uses.includes("vars.AI_REVIEW_LOCAL_LLM_MODE != '' && vars.AI_REVIEW_LOCAL_LLM_MODE != 'advisory' && vars.AI_REVIEW_LOCAL_LLM_MODE != 'blocking'"), uses.join('\n'));
   for (const p of PROVIDERS) {
     const b = jobBlock(p);
     assert.ok(!b.some((l) => /AI_REVIEW_LOCAL_LLM_MODE|advisory|result-deadline-minutes/.test(l)), `${p}: local-llm のモードの値を渡している`);

@@ -10,9 +10,9 @@
 # （ジョブ ID `ai-review` が check 名の先頭になる。provider ごとの check は
 # `ai-review / codex / review` のように出る）。gate は fail-closed で、codex・antigravity が
 # レビューを実行して通ったときだけ成功する（fork の PR と skip-branch-prefixes の一致は除く）。
-# local-llm は既定で参考のレビュー（gate は待たず止めない）。org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE を
-# blocking にすると、最後までレビューして P0/P1 の指摘を出したときだけ gate を失敗させ、それ以外（時間切れ・
-# 接続不可・未完了など）は未実施として通す。local-llm の check（`ai-review / local-llm / …`）は
+# local-llm は codex・antigravity と並行に走り、最後までレビューして P0/P1 の指摘を出したときだけ gate を失敗させ、
+# それ以外（時間切れ・接続不可・未完了など）は未実施として通す。org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE を
+# advisory にすると参考のレビュー（gate は待たず止めない）になる。local-llm の check（`ai-review / local-llm / …`）は
 # 必須チェックに登録しない（判定は gate が代表する）。
 #
 # 既定では、イベント発生者が write 未満（許可 bot の dependabot[bot] を除く）だと各 provider の

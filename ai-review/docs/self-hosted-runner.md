@@ -231,11 +231,12 @@ Actions variable `AI_REVIEW_API_BASE_URLS`・secret `API_KEY` は使わず、与
   送信元を制限する
 - 要求は再実行せず 1 回だけ、上限は既定で 1,680 秒（`min(timeout-minutes × 60 − 120, 1680)`。2026-12-08 に 840 秒から延長）。
   ゲートウェイ側の上限はそれより長くしておく（非ストリーミングの要求で、ヘッダーを受け取るまで待つ）
-- **gate との関係**: 既定（参考モード。2026-12-11 から）では、local-llm の結果は multi の `ai-review-gate` の判定に入らない
-  （gate は待たず止めない）。org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`（止めるモード）のときだけ判定に入り、
-  止めるのは local-llm が最後までレビューして P0/P1 の指摘を出したときだけで、時間切れ・接続不可・未完了・失敗・取り消し
-  などは「未実施」として通る（gate は同じ run の結果を最大 30 分待って読む。[`../README.md`](../README.md)「local-llm のモード」
-  「local-llm の判定」）。`llm` のランナーが無い・埋まっていると `review` は割り当て待ちになるが、gate はそれに付き合わない
+- **gate との関係**: 既定（止めるモード）では、local-llm の結果は multi の `ai-review-gate` の判定に入る。止めるのは、
+  local-llm が最後までレビューして P0/P1 の指摘を出したときだけで、時間切れ・接続不可・未完了・失敗・取り消しなどは
+  「未実施」として通る（local-llm は codex・antigravity と同時に始まり、gate は待ちの step の開始から最大 30 分待って読む。
+  [`../README.md`](../README.md)「local-llm のモード」「local-llm の判定」）。org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が
+  `advisory`（参考モード）のときは判定に入らない（gate は待たず止めない）。`llm` のランナーが無い・埋まっていると `review` は
+  割り当て待ちになるが、gate はそれに付き合わず上限で通る
 
 確認（ランナーのコンテナ内。キーは表示しない）:
 
