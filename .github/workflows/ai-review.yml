@@ -49,7 +49,9 @@ name: AI PR review (reusable)
 # いずれの資格情報も未設定の間はレビュージョブを skip する（fail-closed な有効化スイッチ。
 # `fixed-home-dir` を指定しない直接の呼び出しでは、設定が唯一の有効化操作）。
 # `enabled: false` は ai-review-multi.yml の local-llm の構成（openai-compatible・fixed-home-dir: true・
-# inline-comments: false）でだけ全ジョブ（preflight・review・post_feedback）を実行しない（呼び出し側の `if:` で
+# inline-comments: false）と、codex・antigravity の fixed-home-dir: true の構成（multi の provider の一時無効化。
+# 2026-12-11。ai-review/README.md「provider の一時無効化の受容済み残留リスク」）でだけ
+# 全ジョブ（preflight・review・post_feedback）を実行しない（呼び出し側の `if:` で
 # 止めると check が子ジョブ名で出ないため）。ほかの構成で false にすると preflight が失敗する（skip にしない）。
 # fork からの PR では全ジョブを実行しない。また既定では、イベント
 # 発生者（github.actor）が write 以上の権限を持たない場合（許可 bot を除く）は preflight を
@@ -262,8 +264,10 @@ on:
         default: "dependabot[bot]"
       enabled:
         description: >-
-          ai-review-multi.yml の local-llm の一時停止用。false にできるのは openai-compatible の
-          設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の構成だけで、そのときは全ジョブ
+          ai-review-multi.yml の local-llm の一時停止と、provider の一時無効化（Actions 変数
+          AI_REVIEW_DISABLED_PROVIDERS。2026-12-11）用。false にできるのは openai-compatible の
+          設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の構成と、codex・antigravity の
+          fixed-home-dir: true の構成だけで、そのときは全ジョブ
           （preflight・review・post_feedback）を実行しない（各ジョブの if で skipped になり、ランナーを要求
           しない。outputs は fork の PR と同じく reviewed が "false"・skip-reason が空）。呼び出し側のジョブに
           if: を付けて止めると、呼び出しが子ジョブに展開されず check が子ジョブ名（<ジョブ ID> / preflight 等）で
@@ -320,7 +324,7 @@ on:
       reviewed:
         description: >-
           レビューが実行され結果が出たか（"true" / "false"）。資格情報未設定・skip 接頭辞一致・
-          enabled: false（local-llm の構成だけ）で skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
+          enabled: false（local-llm の構成と、codex・antigravity の fixed-home-dir: true だけ）で skip した場合は "false"（呼び出し側ジョブの result は success になるため、集約 gate は
           こちらで「実際にレビューしたか」を判定する）
         value: ${{ jobs.review.outputs.result_artifact != '' }}
       skip-reason:
@@ -337,7 +341,8 @@ jobs:
   # 入力の検証・既定値の解決・skip 判定・有効化（資格情報の有無）判定を行う。
   # 資格情報そのものには触れない（secret は「空かどうか」だけを見る）ため、
   # post_feedback と同じ runner を使う。fork PR では起動しない（後続も全て skip）。
-  # enabled: false は local-llm の構成（openai-compatible・fixed-home-dir: true・inline-comments: false）でだけ
+  # enabled: false は local-llm の構成（openai-compatible・fixed-home-dir: true・inline-comments: false）と、
+  # codex・antigravity の fixed-home-dir: true の構成（multi の provider の一時無効化）でだけ
   # 起動しない（後続も全て skip）。ほかの構成では起動し、Resolve inputs の検証で失敗する（fail-closed）。
   # collaborators-only（既定有効）では、イベント発生者が write 未満（許可 bot を除く）の場合に
   # 本ジョブを失敗させる（後続は skip。マージを止めるには本ジョブを required check にする）。
@@ -346,7 +351,7 @@ jobs:
   preflight:
     runs-on: ${{ inputs.post-feedback-runner != '' && (startsWith(inputs.post-feedback-runner, '[') && fromJSON(inputs.post-feedback-runner) || inputs.post-feedback-runner) || (github.event.repository.private && 'gha-light' || 'ubuntu-latest') }}
     timeout-minutes: 5
-    if: (inputs.enabled || !(inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) && github.event.pull_request.head.repo.full_name == github.repository
+    if: (inputs.enabled || !((inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments) || ((inputs.provider == 'codex' || inputs.provider == 'antigravity') && inputs.fixed-home-dir))) && github.event.pull_request.head.repo.full_name == github.repository
     permissions: {}
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -629,11 +634,12 @@ jobs:
             *) fail "inline-comments input が true / false のいずれでもありません（値は表示しません）" ;;
           esac
           # enabled: false で止められるのは ai-review-multi.yml の local-llm の構成（openai-compatible・fixed-home-dir: true・
-          # inline-comments: false）だけで、その構成では本ジョブ自体が if で起動しない。ここに false で来るのは
+          # inline-comments: false）と、codex・antigravity の fixed-home-dir: true の構成（provider の一時無効化）だけで、
+          # その構成では本ジョブ自体が if で起動しない。ここに false で来るのは
           # ほかの構成なので失敗にする（skipped は必須チェックを満たすため、レビューを黙って止めさせない）
           case "${ENABLED}" in
             true) ;;
-            false) fail "enabled: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false でだけ使えます" ;;
+            false) fail "enabled: false は openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false、または codex・antigravity の fixed-home-dir: true でだけ使えます" ;;
             *) fail "enabled input が true / false のいずれでもありません（値は表示しません）" ;;
           esac
           # result-deadline-minutes（結果の締切）は local-llm の構成だけ。ほかの構成のレビューを締切で止めさせない

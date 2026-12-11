@@ -209,7 +209,9 @@ test('inline-comments: false は設定ファイル方式でだけ通し、true /
   fails(decide({ ...fixedFile, INLINE_COMMENTS: 'no' }), /inline-comments input/);
 });
 
-test('enabled: false で preflight に来たら失敗（止められるのは local-llm の構成だけで、その構成では preflight 自体が起動しない）', () => {
+// 止められる構成（local-llm の構成と、codex・antigravity の fixed-home-dir: true。2026-12-11 の provider の一時無効化）では
+// preflight 自体が if で起動しない（multi-gate.test.mjs で if: の式を固定している）。その構成で preflight に来た場合も失敗にする
+test('enabled: false で preflight に来たら失敗（止められる構成では preflight 自体が起動しない）', () => {
   const fixedFile = { PROVIDER: 'openai-compatible', MODEL: 'm', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false' };
   fails(decide({ ENABLED: 'false', VAR_CODEX_HOME_DIR: '/srv/codex' }), /enabled: false/);
   fails(decide({ ENABLED: 'false', FIXED_HOME_DIR: 'true' }), /enabled: false/);

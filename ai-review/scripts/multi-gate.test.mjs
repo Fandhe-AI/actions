@@ -493,9 +493,130 @@ test('codex・antigravity の model（codex は effort も）は Actions 変数�
   assert.ok(!ag.some((l) => /AI_REVIEW_(CODEX|LOCAL_LLM)_/.test(l)), 'antigravity: 他の provider の変数を読んでいる');
 });
 
-test('enabled を渡すのは local-llm だけ（gate の対象の provider は止められない）', () => {
+// ---- provider の一時無効化（2026-12-11。org の Actions 変数 AI_REVIEW_DISABLED_PROVIDERS） ----
+// 名前 1 つと一致したときだけ外す。job の enabled と gate の X_<PROVIDER> は同じ式（gate は値から判定し直さない）
+
+const disabledExpr = (p) => `vars.AI_REVIEW_DISABLED_PROVIDERS == '${p}'`;
+
+test('codex・antigravity の enabled は変数が名前 1 つと一致したときだけ false で、gate の X_<PROVIDER> と同じ式', () => {
+  const gateJob = jobBlock('ai-review-gate');
   for (const p of PROVIDERS) {
-    assert.ok(!jobBlock(p).some((l) => /^ {6}enabled:/.test(l)), `${p}: enabled を渡している`);
+    const u = p.toUpperCase().replaceAll('-', '_');
+    assert.deepEqual(jobBlock(p).filter((l) => /^ {6}enabled:/.test(l)), [`      enabled: \${{ !(${disabledExpr(p)}) }}`], `${p}: enabled の式が想定と違う`);
+    assert.ok(gateJob.includes(`          X_${u}: \${{ ${disabledExpr(p)} }}`), `gate に X_${u} が無い・式が違う`);
+  }
+  assert.ok(gateJob.includes('          DISABLED_PROVIDERS: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS }}'), 'gate に DISABLED_PROVIDERS が無い');
+  // 変数を読むのは codex・antigravity の enabled と gate の env だけ（local-llm は対象外）
+  const uses = workflow.filter((l) => !/^\s*#/.test(l) && /vars\.AI_REVIEW_DISABLED_PROVIDERS/.test(l));
+  assert.equal(uses.length, PROVIDERS.length * 2 + 1, uses.join('\n'));
+  assert.ok(!jobBlock('local-llm').some((l) => /AI_REVIEW_DISABLED_PROVIDERS/.test(l)), 'local-llm が変数を読んでいる');
+});
+
+// 変数の値 → job と gate の X_<PROVIDER>（GitHub の式の == は大文字・小文字を問わない文字列の一致）
+const disabledEnv = (value) => ({
+  DISABLED_PROVIDERS: value,
+  ...Object.fromEntries(PROVIDERS.map((p) => [`X_${p.toUpperCase()}`, String(value.toLowerCase() === p)])),
+});
+// enabled: false で呼んだ provider の needs の値（preflight・review・post_feedback が skipped。outputs は reviewed が false・ほかは空）
+const notRun = (p, result = 'success') => {
+  const u = p.toUpperCase();
+  return { [`R_${u}`]: result, [`D_${u}`]: 'false', [`S_${u}`]: '', [`B_${u}`]: '' };
+};
+
+test('無効化: 未設定・空なら従来どおり両方を判定する', () => {
+  for (const v of [undefined, '']) {
+    const env = v === undefined ? {} : disabledEnv(v);
+    const r = gate(env);
+    passes(r);
+    assert.match(r.output, /providers-passed=true/);
+    assert.doesNotMatch(r.summary, /無効化中/);
+    assert.doesNotMatch(r.out, /::warning::/);
+    fails(gate({ ...env, ...notRun('codex') }));
+    fails(gate({ ...env, ...notRun('antigravity') }));
+  }
+});
+
+test('無効化: 名前 1 つと一致したら、その provider を外して残りで判定し、Summary に無効化中と出す', () => {
+  for (const [p, other] of [['codex', 'antigravity'], ['antigravity', 'codex']]) {
+    for (const v of [p, p.toUpperCase()]) {
+      for (const result of ['success', 'skipped']) {
+        const r = gate({ ...disabledEnv(v), ...notRun(p, result) });
+        passes(r);
+        assert.match(r.output, /providers-passed=true/);
+        assert.match(r.summary, new RegExp(`- ${p}: 無効化中`));
+        assert.match(r.summary, new RegExp(`\\| ${p} \\| ${result} \\| false \\| 無効化中 \\|`));
+        assert.doesNotMatch(r.summary, new RegExp(`- ${other}: 無効化中`));
+      }
+    }
+    // 残る provider は従来どおり（実行して通ったときだけ成功）
+    const ou = other.toUpperCase();
+    fails(gate({ ...disabledEnv(p), ...notRun(p), [`R_${ou}`]: 'failure' }));
+    fails(gate({ ...disabledEnv(p), ...notRun(p), [`D_${ou}`]: 'false', [`S_${ou}`]: 'not-configured' }));
+    fails(gate({ ...disabledEnv(p), ...notRun(p), [`D_${ou}`]: 'false', [`S_${ou}`]: '' }));
+  }
+});
+
+test('無効化: 外した provider がレビューを実行していた・ジョブ結果が success・skipped 以外なら失敗（判定不能）', () => {
+  for (const p of PROVIDERS) {
+    const u = p.toUpperCase();
+    const r = gate({ ...disabledEnv(p) });
+    fails(r);
+    assert.match(r.out, /無効化中なのにレビューが実行されています/);
+    for (const result of ['failure', 'cancelled', '']) {
+      const f = gate({ ...disabledEnv(p), ...notRun(p), [`R_${u}`]: result });
+      fails(f);
+      assert.match(f.out, /success・skipped ではありません/);
+    }
+    // enabled: false なら preflight は起動せず skip-reason は空。理由があれば job が走っている（食い違い）
+    for (const reason of ['not-configured', 'branch-prefix']) {
+      const f = gate({ ...disabledEnv(p), ...notRun(p), [`S_${u}`]: reason });
+      fails(f);
+      assert.match(f.out, /preflight が起動しています/);
+    }
+  }
+});
+
+test('無効化: 両方を外す値は受け付けず失敗する（順序・空白・大文字を問わない。fork・接頭辞の一致でも）', () => {
+  const both = ['codex,antigravity', 'antigravity,codex', ' Codex , ANTIGRAVITY ', 'codex,antigravity,', 'codex,local-llm,antigravity'];
+  for (const v of both) {
+    // 値が名前 1 つと一致しないので、どちらの job も外されずに走る（X_* は false）
+    const env = disabledEnv(v);
+    assert.equal(env.X_CODEX, 'false');
+    assert.equal(env.X_ANTIGRAVITY, 'false');
+    const r = gate(env);
+    fails(r);
+    assert.match(r.out, /両方を外そうとしています/);
+    assert.ok(!r.out.includes(v), '値を出している');
+    assert.doesNotMatch(r.output, /providers-passed/);
+    fails(gate({ ...env, HEAD_REPO: 'someone/fork', ...Object.fromEntries(PROVIDERS.map((p) => [`D_${p.toUpperCase()}`, 'false'])) }));
+    fails(gate({ ...env, ...prefixSkipped, SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }));
+  }
+});
+
+test('無効化: 名前 1 つと一致しない値は何も外さず警告し、両方を判定する（値は出さない）', () => {
+  for (const v of ['codx', 'local-llm', ' codex', 'codex,', 'codex,codex', 'gemini', 'codex antigravity', 'zz-typo-value-9']) {
+    const env = disabledEnv(v);
+    const r = gate(env);
+    passes(r);
+    assert.match(r.out, /::warning::Actions 変数 AI_REVIEW_DISABLED_PROVIDERS に/);
+    assert.ok(!(r.out + r.summary).includes('zz-typo-value-9'), '値を出している');
+    assert.doesNotMatch(r.summary, /無効化中/);
+    // 何も外さないので、走っていない provider は従来どおり失敗
+    fails(gate({ ...env, ...notRun('codex') }));
+    fails(gate({ ...env, ...notRun('antigravity') }));
+  }
+});
+
+test('無効化: fork の PR・接頭辞の一致は、残る provider で従来どおり判定する', () => {
+  for (const p of PROVIDERS) {
+    const other = PROVIDERS.find((q) => q !== p).toUpperCase();
+    // fork: どちらも走っていない
+    passes(gate({ ...disabledEnv(p), ...notRun(p), HEAD_REPO: 'someone/fork', [`D_${other}`]: 'false' }));
+    // 接頭辞: 残る provider が branch-prefix で skip し、gate の判定も一致すれば通す
+    const skipOther = { [`D_${other}`]: 'false', [`S_${other}`]: 'branch-prefix' };
+    passes(gate({ ...disabledEnv(p), ...notRun(p), ...skipOther, SKIP_PREFIXES: 'chore/', HEAD_REF: 'chore/x' }));
+    // gate の判定が一致しなければ失敗
+    fails(gate({ ...disabledEnv(p), ...notRun(p), ...skipOther, SKIP_PREFIXES: 'chore/', HEAD_REF: 'feat/x' }));
   }
 });
 
@@ -530,11 +651,15 @@ test('ai-review.yml の enabled は boolean で既定 true（multi 以外の呼�
   assert.ok(body.includes('default: true'), body.join('\n'));
 });
 
-test('ai-review.yml の preflight は local-llm の構成でだけ enabled: false で起動しない（ほかの構成では起動して失敗する）', () => {
+test('ai-review.yml の preflight は local-llm の構成と codex・antigravity の fixed-home-dir: true でだけ enabled: false で起動しない（ほかの構成では起動して失敗する）', () => {
   assert.equal(
     reviewJobIfs().get('preflight'),
-    "(inputs.enabled || !(inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments)) && github.event.pull_request.head.repo.full_name == github.repository",
+    "(inputs.enabled || !((inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments) || ((inputs.provider == 'codex' || inputs.provider == 'antigravity') && inputs.fixed-home-dir))) && github.event.pull_request.head.repo.full_name == github.repository",
   );
+  // multi の codex・antigravity はその構成で呼ぶ（provider の一時無効化で止めたときに preflight が起動しない）
+  for (const p of PROVIDERS) {
+    assert.ok(jobBlock(p).includes('      fixed-home-dir: true'), `${p}: fixed-home-dir: true が無い`);
+  }
   // multi の local-llm はその構成で呼ぶ（止めたときに preflight が起動しない）
   const b = jobBlock('local-llm');
   for (const l of ['provider: openai-compatible', 'fixed-home-dir: true', 'inline-comments: false']) {

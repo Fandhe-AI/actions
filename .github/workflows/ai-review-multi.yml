@@ -19,7 +19,12 @@ name: AI PR review multi (reusable)
 #   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する。
 #   model（codex は reasoning-effort も）は org の Actions 変数 AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT・
 #   AI_REVIEW_ANTIGRAVITY_MODEL で変えられる（2026-12-11。無い・空なら ai-review.yml の既定。値は run の作成時のもの・
-#   repo の同名変数が org より優先。誤った値では gate が落ちる）
+#   repo の同名変数が org より優先。誤った値では gate が落ちる）。
+#   provider の一時無効化（2026-12-11。枠切れ・障害のときだけオーナーが使う非常用のスイッチ）: org の Actions 変数
+#   AI_REVIEW_DISABLED_PROVIDERS が codex・antigravity の名前 1 つと一致するときだけ、その provider を enabled: false で
+#   走らせず、gate の判定から外す（Summary に「無効化中」）。両方を外す値は gate が失敗にし、名前 1 つと一致しない値は
+#   何も外さず警告する。local-llm は対象外（AI_REVIEW_LOCAL_LLM=off）。ai-review/README.md「provider の一時無効化の
+#   受容済み残留リスク」
 # - local-llm（openai-compatible。#368。2026-12-07 に一時停止し、2026-12-08 に再開〔入力 local-llm の既定 true。
 #   false を渡すと ai-review.yml の enabled: false で全ジョブを skipped にし、check は ai-review / local-llm / <子ジョブ名> で出す〕）。ai-review.yml の `fixed-home-dir: true` の
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
@@ -169,6 +174,10 @@ jobs:
       contents: read
       pull-requests: write
     with:
+      # provider の一時無効化（2026-12-11。枠切れ・障害のときだけオーナーが使う非常用のスイッチ）。org の Actions 変数
+      # AI_REVIEW_DISABLED_PROVIDERS が名前 1 つ（codex）と一致するときだけ enabled: false で走らせない（ランナーを要求せず、
+      # check は子ジョブ名のまま skipped で出る）。gate の X_CODEX は同じ式。ai-review/README.md「provider の一時無効化」
+      enabled: ${{ !(vars.AI_REVIEW_DISABLED_PROVIDERS == 'codex') }}
       provider: codex
       fixed-home-dir: true
       # model・effort は org の Actions 変数 AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT で上書きできる（2026-12-11）。
@@ -195,6 +204,8 @@ jobs:
       contents: read
       pull-requests: write
     with:
+      # provider の一時無効化（codex と同じ。gate の X_ANTIGRAVITY は同じ式）
+      enabled: ${{ !(vars.AI_REVIEW_DISABLED_PROVIDERS == 'antigravity') }}
       provider: antigravity
       fixed-home-dir: true
       # model は org の Actions 変数 AI_REVIEW_ANTIGRAVITY_MODEL で上書きできる（2026-12-11。quota が近いときに
@@ -297,20 +308,50 @@ jobs:
           D_ANTIGRAVITY: ${{ needs.antigravity.outputs.reviewed }}
           S_ANTIGRAVITY: ${{ needs.antigravity.outputs.skip-reason }}
           B_ANTIGRAVITY: ${{ needs.antigravity.outputs.blocking-count }}
+          # provider の一時無効化（2026-12-11。ai-review/README.md「provider の一時無効化の受容済み残留リスク」）。
+          # X_<PROVIDER> は上の各 provider のジョブの enabled と同じ式（名前 1 つと一致したときだけ true）。外すかはこれだけで
+          # 決め、下で値から判定し直さない。値そのもの（DISABLED_PROVIDERS）は、両方を外す値（失敗）と、名前 1 つと一致しない
+          # 値（警告して何も外さない）の区別だけに使い、出力しない
+          X_CODEX: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS == 'codex' }}
+          X_ANTIGRAVITY: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS == 'antigravity' }}
+          DISABLED_PROVIDERS: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS }}
         run: |
           set -euo pipefail
           # 値は workflow command 行へ展開しない（::error:: には固定文と数だけを出す）
+          read -r -a providers <<<"${PROVIDERS}"
+          # 外す provider（X_<PROVIDER> が true）と判定する provider に分ける
+          active=()
+          disabled=()
+          for p in "${providers[@]}"; do
+            u="${p^^}"; u="${u//-/_}"
+            x_var="X_${u}"
+            if [ "${!x_var:-}" = true ]; then
+              disabled+=("${p}")
+            else
+              active+=("${p}")
+            fi
+          done
+          is_disabled() {
+            local q
+            for q in ${disabled[@]+"${disabled[@]}"}; do
+              [ "${q}" = "$1" ] && return 0
+            done
+            return 1
+          }
           {
             echo "## AI レビュー集約"
             echo
             echo "| provider | ジョブ結果 | レビュー実行 | skip 理由 | ブロック対象の指摘 |"
             echo "|---|---|---|---|---|"
           } >> "${GITHUB_STEP_SUMMARY}"
-          read -r -a providers <<<"${PROVIDERS}"
           for p in "${providers[@]}"; do
             u="${p^^}"; u="${u//-/_}"
             r_var="R_${u}"; d_var="D_${u}"; s_var="S_${u}"; b_var="B_${u}"
-            printf '| %s | %s | %s | %s | %s |\n' "${p}" "${!r_var:--}" "${!d_var:-false}" "${!s_var:--}" "${!b_var:--}" >> "${GITHUB_STEP_SUMMARY}"
+            if is_disabled "${p}"; then
+              printf '| %s | %s | %s | %s | %s |\n' "${p}" "${!r_var:--}" "${!d_var:-false}" "無効化中" "-" >> "${GITHUB_STEP_SUMMARY}"
+            else
+              printf '| %s | %s | %s | %s | %s |\n' "${p}" "${!r_var:--}" "${!d_var:-false}" "${!s_var:--}" "${!b_var:--}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
           done
 
           if [ "${EVENT_NAME}" != pull_request ]; then
@@ -321,6 +362,34 @@ jobs:
             echo "::error::PR の head の repo を特定できません（fail-closed）"
             exit 1
           fi
+
+          # provider の一時無効化の検査（fork・接頭辞の通過より前に行う）。両方を外す値（カンマで区切った名前に全 provider を
+          # 含む。前後の空白・大文字・小文字を問わない）は受け付けない。少なくとも 1 つの外部レビュアーを残すため（fail-closed）
+          all_named=true
+          for p in "${providers[@]}"; do
+            named=false
+            while IFS= read -r q; do
+              q="${q#"${q%%[![:space:]]*}"}"
+              q="${q%"${q##*[![:space:]]}"}"
+              [ "${q,,}" = "${p}" ] && named=true
+            done < <(printf '%s\n' "${DISABLED_PROVIDERS:-}" | tr ',' '\n')
+            [ "${named}" = true ] || all_named=false
+          done
+          if [ "${all_named}" = true ]; then
+            echo "::error::Actions 変数 AI_REVIEW_DISABLED_PROVIDERS が codex と antigravity の両方を外そうとしています。少なくとも 1 つの外部レビュアーを残すため受け付けません（fail-closed。変数を消すか、外す名前を 1 つにする）"
+            exit 1
+          fi
+          if [ "${#active[@]}" -eq 0 ]; then
+            echo "::error::判定する provider が 1 つもありません（fail-closed）"
+            exit 1
+          fi
+          if [ "${#disabled[@]}" -eq 0 ] && [ -n "${DISABLED_PROVIDERS:-}" ]; then
+            echo "::warning::Actions 変数 AI_REVIEW_DISABLED_PROVIDERS に、codex・antigravity のどちらか 1 つの名前以外の値が入っています。どの provider も外さずに判定します（値は表示しません）"
+          fi
+          for p in ${disabled[@]+"${disabled[@]}"}; do
+            printf '\n- %s: 無効化中（Actions 変数 AI_REVIEW_DISABLED_PROVIDERS。枠切れ・障害のときの一時的な無効化で、判定から外す）\n' "${p}" >> "${GITHUB_STEP_SUMMARY}"
+            echo "${p}: 無効化中（Actions 変数 AI_REVIEW_DISABLED_PROVIDERS）。判定から外す"
+          done
           # fork の PR: ai-review.yml は資格情報を扱うジョブを一切実行しない（仕様）。何も実行されて
           # いないことも確かめてから通す
           if [ "${HEAD_REPO}" != "${REPOSITORY}" ]; then
@@ -351,7 +420,24 @@ jobs:
 
           failed=0
           prefix_skipped=0
-          for p in "${providers[@]}"; do
+          # 外した provider は判定から外す。ただし enabled: false で走っていないことを確かめる（レビューを実行していた・
+          # skip の理由がある〔preflight が起動した〕・ジョブ結果が success・skipped 以外なら、job と gate の扱いが
+          # 食い違っているので判定不能として失敗にする）
+          for p in ${disabled[@]+"${disabled[@]}"}; do
+            u="${p^^}"; u="${u//-/_}"
+            r_var="R_${u}"; d_var="D_${u}"; s_var="S_${u}"
+            if [ "${!d_var:-}" = true ]; then
+              echo "::error::${p}: 無効化中なのにレビューが実行されています（判定不能のため fail-closed）"
+              failed=$((failed + 1))
+            elif [ -n "${!s_var:-}" ]; then
+              echo "::error::${p}: 無効化中なのに preflight が起動しています（skip の理由がある。判定不能のため fail-closed）"
+              failed=$((failed + 1))
+            elif [ "${!r_var:-}" != success ] && [ "${!r_var:-}" != skipped ]; then
+              echo "::error::${p}: 無効化中の provider のジョブ結果が success・skipped ではありません（判定不能のため fail-closed）"
+              failed=$((failed + 1))
+            fi
+          done
+          for p in "${active[@]}"; do
             u="${p^^}"; u="${u//-/_}"
             r_var="R_${u}"; d_var="D_${u}"; s_var="S_${u}"
             result="${!r_var:-}"
@@ -373,7 +459,8 @@ jobs:
             exit 1
           fi
           if [ "${prefix_skipped}" -gt 0 ]; then
-            if [ "${prefix_skipped}" -ne "${#providers[@]}" ] || [ "${prefix_match}" != true ]; then
+            # 外した provider は数えない（残る provider がすべて接頭辞で skip したときだけ）
+            if [ "${prefix_skipped}" -ne "${#active[@]}" ] || [ "${prefix_match}" != true ]; then
               echo "::error::skip-branch-prefixes による skip の判定が provider 間または本ジョブと一致しません（fail-closed）"
               exit 1
             fi
@@ -381,7 +468,7 @@ jobs:
             printf '\n- local-llm: 未実施（skip-branch-prefixes に一致）\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
-          echo "needs の provider の判定は通過（全 ${#providers[@]} provider がレビューを実行し、失敗 0 件）。続けて local-llm の結果を確かめる"
+          echo "needs の provider の判定は通過（判定した ${#active[@]} provider がレビューを実行し、失敗 0 件。無効化中 ${#disabled[@]} 件）。続けて local-llm の結果を確かめる"
           # 次の step（local-llm）はこの経路でだけ走る。fork・接頭辞の通過と、上の失敗のときは local-llm を待たない
           echo "providers-passed=true" >> "${GITHUB_OUTPUT}"
 
