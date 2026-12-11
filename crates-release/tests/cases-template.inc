@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2163,SC2030,SC2031,SC2154,SC2155,SC2016,SC2153
-# 呼び出し側の雛形（templates/）の静的な不変条件（設計 §9.1）
+# 呼び出し側の雛形（templates/）の静的な不変条件（設計 §9.1）。uses は @latest（2026-12-11 に SHA 固定の例外を撤回。設計 §7.2）
 
 TPL_DIR="${HERE}/../templates"
 TPL_SINGLE="${TPL_DIR}/release.yml"
@@ -9,9 +9,8 @@ TPL_MULTI="${TPL_DIR}/release.multi-workspace.yml"
 check_tpl() { # <file> <multi: 0|1>
   local f="$1" multi="$2" bad n
   : > "${c}/why"
-  bad="$(grep -E '^[[:space:]]*uses:' "${f}" | grep -v -E 'crates-release\.yml@<40 桁のコミット SHA>' || true)"
-  [ -z "${bad}" ] || echo "uses が SHA プレースホルダでない: ${bad}" >> "${c}/why"
-  if grep -E '^[[:space:]]*uses:' "${f}" | grep -q -E '@(latest|main)([[:space:]]|$)'; then echo "@latest/@main がある" >> "${c}/why"; fi
+  bad="$(grep -E '^[[:space:]]*uses:' "${f}" | grep -v -E 'crates-release\.yml@latest([[:space:]]|$)' || true)"
+  [ -z "${bad}" ] || echo "uses が @latest でない: ${bad}" >> "${c}/why"
   if grep -q -E '^[[:space:]]*secrets:[[:space:]]*inherit' "${f}"; then echo "secrets: inherit がある" >> "${c}/why"; fi
   grep -q -E '^permissions: \{\}$' "${f}" || echo "トップレベルの permissions: {} が無い" >> "${c}/why"
   grep -q -E '^  cancel-in-progress: false$' "${f}" || echo "cancel-in-progress: false が無い" >> "${c}/why"
@@ -49,8 +48,10 @@ check_tpl() { # <file> <multi: 0|1>
   if check_tpl "${TPL_SINGLE}" 0; then t_ok "template: release.yml の不変条件"; else t_ng "template: release.yml" "$(cat "${c}/why")"; fi
   if check_tpl "${TPL_MULTI}" 1; then t_ok "template: release.multi-workspace.yml の不変条件"; else t_ng "template: multi" "$(cat "${c}/why")"; fi
   # 負の確認: 改変した複製を検査が拒否する
-  sed 's/crates-release\.yml@<40 桁のコミット SHA>/crates-release.yml@latest/' "${TPL_MULTI}" > "${c}/m1.yml"
-  if check_tpl "${c}/m1.yml" 1; then t_ng "template: @latest を検出できない"; else t_ok "template: @latest を検出する"; fi
+  sed 's/crates-release\.yml@latest/crates-release.yml@0123456789abcdef0123456789abcdef01234567/' "${TPL_MULTI}" > "${c}/m1.yml"
+  if check_tpl "${c}/m1.yml" 1; then t_ng "template: @latest 以外（SHA 固定）を検出できない"; else t_ok "template: @latest 以外（SHA 固定）を検出する"; fi
+  sed 's/crates-release\.yml@latest/crates-release.yml@main/' "${TPL_MULTI}" > "${c}/m3.yml"
+  if check_tpl "${c}/m3.yml" 1; then t_ng "template: @main を検出できない"; else t_ok "template: @main を検出する"; fi
   sed 's/^      id-token: write$/      id-token: write\n      actions: read/' "${TPL_MULTI}" > "${c}/m2.yml"
   if check_tpl "${c}/m2.yml" 1; then t_ng "template: 余分な権限を検出できない"; else t_ok "template: uses のジョブの余分な権限を検出する"; fi
 )

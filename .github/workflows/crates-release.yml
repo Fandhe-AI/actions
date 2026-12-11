@@ -1,7 +1,8 @@
 name: crates-release (reusable)
 
-# crates.io 公開の共通 workflow（設計の正本は docs/crates-release.md）。呼び出し側は 40 桁の
-# コミット SHA で固定し（`@latest` ではない。理由は同 §7.2）、workflow_dispatch だけで起動する。
+# crates.io 公開の共通 workflow（設計の正本は docs/crates-release.md）。呼び出し側は他の
+# Fandhe-AI/actions と同じく `@latest` で参照し（2026-12-11 に SHA 固定の例外を撤回。同 §7.2）、
+# workflow_dispatch だけで起動する。
 # concurrency は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 #
 # 実装済みのジョブは package（ダイジェストまで）・build・verify・precheck（dry-run だけ。publish の認証より前の検査）・

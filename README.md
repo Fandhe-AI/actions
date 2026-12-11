@@ -23,7 +23,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | [pages-deploy](pages-deploy/) | GitHub Pages への deploy（reusable workflow。呼び出し側 build ジョブの dist を artifact で受け取り、Pages artifact 変換〜deploy まで担う） |
 | [update-external](update-external/) | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（reusable workflow。PAT 未設定時は fail-closed、runner・submodule 更新の要否・auto-merge は呼び出し元指定。古い日次更新 PR の自動 close はオプトイン。下流は wrapper 1 ファイルのみ持つ） |
 | [lint-docs](lint-docs/) | ドキュメント／設定ファイル系 lint（reusable workflow。markdownlint・editorconfig-checker・yamllint・commitlint を個別に切替可能、reviewdog 対応は opt-in、`changed-only` で PR の markdownlint を変更ファイルだけに絞れる、runner は呼び出し元指定。required status check 向けの集約ジョブ `lint-docs-complete` 付き） |
-| [crates-release](crates-release/) | crates.io 公開の共通 workflow（reusable workflow。package → build → verify → publish〔dry-run では publish の代わりに認証なしの precheck〕、複数クレートを依存順に公開、OIDC とトークンの両対応。呼び出し側は 40 桁 SHA で固定する。雛形 `crates-release/templates/release.yml`） |
+| [crates-release](crates-release/) | crates.io 公開の共通 workflow（reusable workflow。package → build → verify → publish〔dry-run では publish の代わりに認証なしの precheck〕、複数クレートを依存順に公開、OIDC とトークンの両対応。呼び出し側も `@latest` で参照する。雛形 `crates-release/templates/release.yml`） |
 | [secret-scan](secret-scan/) | 秘密情報の混入検査（reusable workflow と Composite Action。PR の head とマージ結果の全ファイルを 7 規則で走査し、ログには規則ごとの件数だけを出す〔値・パス・件名は出さない〕。陰性対照付き・取得の失敗や走査 0 件は fail-closed。org の secrets / variables 不要。雛形 `secret-scan/templates/secret-scan.yml`） |
 
 ## ドキュメント
@@ -81,8 +81,8 @@ jobs:
 変更の隔離は失われます）。これは pin の手動更新コストを避けるための組織方針としての選択です。
 **第三者の action（`actions/checkout` 等）は従来どおりコミット SHA で固定します。**
 
-例外として `crates-release` の呼び出し側だけは `@latest` ではなく 40 桁のコミット SHA で固定します
-（Trusted Publishing が `job_workflow_ref` を見ないため。`CLAUDE.md` と `docs/crates-release.md` §7.2）。
+`crates-release` の呼び出し側も例外なく `@latest` で参照します。2026-12-06 に設けた 40 桁のコミット SHA で固定する
+例外は、2026-12-11 にオーナー判断で撤回しました（`CLAUDE.md` と `docs/crates-release.md` §7.2）。
 
 ## 前提条件
 

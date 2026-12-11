@@ -38,7 +38,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 | `skills-update/` | Composite Action | `npx skills` 導入のエージェントスキルを最新に更新し、変更があれば PR を自動作成 |
 | `ai-review/` | Reusable workflow | 複数 AI provider（codex/claude/gemini/antigravity/grok/OpenAI 互換 API）による PR 自動レビュー（provider 切替・複数モデル同時レビュー・runner/認証の provider ごと切替・2 段 fail-closed gate・多層防御・既定で write 以上の actor（と dependabot）のみ実行。workflow 本体は `.github/workflows/ai-review.yml`。複数モデル同時レビューは `.github/workflows/ai-review-multi.yml` を 1 つ呼ぶ形が推奨〔中で codex・antigravity・local-llm を `fixed-home-dir`（ランナー内の決まったパス。local-llm は設定ファイル方式）で呼び、fail-closed の集約の判定 `ai-review-gate` を持つ。gate の `needs` は codex・antigravity で、local-llm は `needs` に入れない。local-llm は codex・antigravity と並行に走り、既定（止めるモード。2026-12-11 の 2 回目の決定）では gate のステップが待ちの開始から最大 30 分待って読み、最後まで完走して P0/P1 を出したときだけ gate を落とす（時間切れ・接続不可・未完了などは未実施として通す）。org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE=advisory` で参考モード（gate は待たず止めない。local-llm の `review` も P0/P1 で赤にしない）にできる。provider の追加は actions 側だけで、ランナーを用意してからマージ〕。テンプレートは `ai-review.single.yml` / `ai-review.multi.yml`（multi を呼ぶ）/ `ai-review.per-provider.yml`（provider ごとのジョブを並べる））。本リポジトリの必須は `ai-review / ai-review-gate`（provider ごとの check は必須にしない） |
 | `rust-base-ci/` | Reusable workflow | Rust のベースライン品質ゲート（`fmt` / `clippy` / `test` / `deny` + fail-closed 集約ジョブ。runner は `runner-label` 入力で指定、`Cargo.toml` 不在時は success のまま skip。cache 有効時は incremental 抑止、cache を保存する run では保存前に workspace メンバー成果物を prune。`skip-globs` で skip 対象のパスだけの PR は fmt / clippy / test の cargo の step を skip（ジョブは success。deny は skip しない）、`affected-mode` で test を変更した crate とその逆依存に絞る（いずれも既定は無効）。workflow 本体は `.github/workflows/rust-base-ci.yml`） |
-| `crates-release/` | Reusable workflow | crates.io 公開の共通 workflow（package → build → verify → publish〔dry-run では publish の代わりに認証なしの precheck〕。複数クレートを依存順に公開、OIDC〔Trusted Publishing〕とトークンの両対応、`expected_sha` で承認したコミットを固定。呼び出し側は `@latest` ではなく 40 桁 SHA で固定。雛形 `crates-release/templates/release.yml`〔複数 workspace は `release.multi-workspace.yml`〕、設計は `docs/crates-release.md`。workflow 本体は `.github/workflows/crates-release.yml`） |
+| `crates-release/` | Reusable workflow | crates.io 公開の共通 workflow（package → build → verify → publish〔dry-run では publish の代わりに認証なしの precheck〕。複数クレートを依存順に公開、OIDC〔Trusted Publishing〕とトークンの両対応、`expected_sha` で承認したコミットを固定。呼び出し側も `@latest` で参照（2026-12-11 に SHA 固定の例外を撤回）。雛形 `crates-release/templates/release.yml`〔複数 workspace は `release.multi-workspace.yml`〕、設計は `docs/crates-release.md`。workflow 本体は `.github/workflows/crates-release.yml`） |
 | `pages-deploy/` | Reusable workflow | GitHub Pages への deploy（呼び出し側 build ジョブの dist を汎用 artifact で受け取り、Pages artifact 変換〜deploy まで共通側で実行。workflow 本体は `.github/workflows/pages-deploy.yml`） |
 | `lint-docs/` | Reusable workflow | ドキュメント／設定ファイル系 lint（markdownlint・editorconfig-checker・yamllint・commitlint を独立ジョブ + boolean input で個別に切替。reviewdog は opt-in、`changed-only` で PR の markdownlint を変更ファイルだけに絞れる（既定 false）、runner は `runner-label` で呼び出し元指定。workflow 本体は `.github/workflows/lint-docs.yml`） |
 | `update-external/` | Reusable workflow | 外部ソース（submodule 参照 / エージェントスキル）の定期更新（PAT 未設定時の fail-closed ガード・`persist-credentials: false`・`source-token` 明示・`auto-merge-immediate-fallback: 'false'` 固定。runner・submodule 要否・auto-merge は input で呼び出し元指定。workflow 本体は `.github/workflows/update-external.yml`、自己適用 wrapper は `update-external-self.yml`） |
@@ -92,7 +92,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 ## 利用側の参照方法
 
-可変タグ `@latest` で参照する（`latest` は main へ自動追従。SHA 固定・`@main` は使わない）:
+可変タグ `@latest` で参照する（`latest` は main へ自動追従。SHA 固定・`@main` は使わない。例外は無い）:
 
 ```yaml
 uses: Fandhe-AI/actions/post-comment@latest
@@ -104,18 +104,9 @@ reusable workflow も同様に `@latest` で参照する:
 uses: Fandhe-AI/actions/.github/workflows/pages-deploy.yml@latest
 ```
 
-### 例外: crates-release は 40 桁 SHA で固定
-
-`crates-release` の reusable workflow だけは `@latest` を使わず、40 桁のコミット SHA で固定する:
-
-```yaml
-uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA>
-```
-
-理由: crates.io の Trusted Publishing は `job_workflow_ref` を照合しない。`@latest` だと本リポジトリの main の
-変更が、各リポジトリの `id-token: write` と environment の下で次の公開からそのまま動き、全クレートの公開物を
-差し替えられうる。SHA で固定すれば、変更は呼び出し側の PR（SHA の更新）を経てから効く。詳細は
-`docs/crates-release.md` §7.2。
+`crates-release` の reusable workflow も例外なく `@latest` で参照する。2026-12-06 に設けた「40 桁のコミット SHA で
+固定する」例外は、2026-12-11 にオーナー判断で撤回した（理由は「Fandhe-AI org のものは安全とする」。
+`docs/crates-release.md` §7.2）。固定を残すのは第三者の action だけである。
 
 ## README 規約
 
@@ -125,7 +116,7 @@ uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミッ
 2. 前提条件
 3. セットアップ（Secrets 登録 → ワークフロー例）
 4. Inputs テーブル（名前 / 必須 / デフォルト / 説明）
-5. 参照バージョン（`@latest`。crates-release は 40 桁 SHA〔上の例外〕）
+5. 参照バージョン（`@latest`）
 6. 注意事項
 
 ドキュメントは日本語で記述する。
@@ -172,7 +163,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 |---|---|
 | `runner-policy.md` | 組織 runner 方針（public は GitHub ホステッド / private は self-hosted、対象リポジトリ一覧、ai-review（旧 codex-review）例外、rust-cache 利用時の注意） |
 | `free-org.md` | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
-| `crates-release.md` | crates.io 公開の共通 reusable workflow（`crates-release`）の設計（入力・ジョブ構成・複数クレートの公開方式・信頼モデル・各リポジトリの差分の吸収・未確認の前提）。ツリー #394 の正本。呼び出し側を 40 桁 SHA で固定する例外を含む |
+| `crates-release.md` | crates.io 公開の共通 reusable workflow（`crates-release`）の設計（入力・ジョブ構成・複数クレートの公開方式・信頼モデル・各リポジトリの差分の吸収・未確認の前提）。ツリー #394 の正本。呼び出し側の参照（`@latest`。2026-12-06 の SHA 固定の例外を 2026-12-11 に撤回）を含む |
 | `ci-complete-rollout.md` | org の repo の棚卸し（public は repo ごと、private は分類別の件数）と、集約ジョブ `ci-complete` の展開順の案、repo ごとの展開手順（取り込み・報告の確認・ruleset の置き換えと戻し）と確認票 |
 | `required-checks-migration.md` | 本リポジトリの main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票（2026-12-07 に置き換え済み〔#445〕。strict は true） |
 | `manifest-validation.md` | manifest の検証（`@latest` に入る前に action / workflow の manifest を検査する必須 workflow の仕組み、検証しないこと、必須化の設定・検証器の更新・不具合時の手順） |
