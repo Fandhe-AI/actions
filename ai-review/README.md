@@ -1024,13 +1024,18 @@ provider の枠切れ・障害のときに、オーナーが org の Actions 変
 
 実装は後続の PR で行う（先に `AGENTS.md` の「リポジトリ固有の観点」の該当項目を本節に合わせる PR を別に出し、その後に
 コードの PR を出す）。コードの PR がマージされるまでは変数を読まず、この改訂で新しく通るようになるケースは無い。
+本節と、上の local-llm 節・`skip-branch-prefixes` 節に書き足した例外は、`AGENTS.md` の該当項目（local-llm の項の受容範囲外・
+条件 2 の例外・本節に対応する新しい項目）がそろうまでは、レビューの基準として使わない。`AGENTS.md` を合わせる PR を
+マージしてから、コードの PR を出す。
 
 - 受容する設計（2026-12-11 オーナー決定）:
   - 変数は org の Actions 変数 `AI_REVIEW_DISABLED_PROVIDERS`（repo の同名の変数による上書きを含む。値は run の作成時のもの）。
     値が `codex` または `antigravity` の**名前 1 つと一致する**とき（式の `==` の比較。大文字・小文字は問わない。前後の空白・
     カンマ・ほかの名前を含む値は一致しない）だけ、その provider を外す。外すのは名前が一致した 1 つだけ
   - `ai-review-multi.yml` は、外す provider を `ai-review.yml` の `enabled: false` で呼ぶ（`preflight`・`review`・
-    `post_feedback` は skipped になり、ランナーを要求しない。check は子ジョブ名のまま skipped で出る）。そのため
+    `post_feedback` は skipped になり、ランナーを要求しない。check は子ジョブ名のまま skipped で出る。利用側の repo が
+    `ai-review / <provider> / …` を必須チェックにしていても、skipped は必須チェックを満たすので、マージは止まらず
+    利用側の追随の変更は要らない）。そのため
     `ai-review.yml` の `enabled: false` を使える構成を、local-llm の構成（openai-compatible の設定ファイル方式・
     `inline-comments: false`）に加えて、codex・antigravity の `fixed-home-dir: true` の構成へ広げる。直接の呼び出しで
     この構成を使う場合も `enabled: false` で止められる（止められるのは呼び出し側の wrapper を書ける主体だけ）
@@ -1055,7 +1060,9 @@ provider の枠切れ・障害のときに、オーナーが org の Actions 変
   から両方の判定に戻る
 - repo の同名の変数による上書き（設定できるのは repo の admin）: `AI_REVIEW_LOCAL_LLM` と同じく受容する。repo の admin は
   呼び出し側の wrapper（`with:`）・ruleset・必須チェックをもともと変えられ、上書きで新しく増える権限はない。行使できる
-  主体は対象リポジトリへ push できる主体の中にとどまり、fork の PR・外部者には広がらない
+  主体は対象リポジトリへ push できる主体の中にとどまり、fork の PR・外部者には広がらない（GitHub の repo の権限では
+  admin は write を含み、ブランチへの push と PR の作成は常にできる。ruleset が main への直接の push を禁じていても、
+  admin は ruleset 自体を変えられる。Actions 変数を設定できるのは admin だけで、write・maintain では設定できない）
 - **残留リスク**: 外している間は、外した provider だけが見つける P0/P1 がマージ候補まで届く。repo の admin は repo の変数で
   自分の repo の provider を 1 つ外せる。これを承知のうえで受容している
 - 受容範囲外: 両方の provider を外す（同時に外す・外部レビュアーを 0 にする）変更、名前 1 つと一致しない値（誤記・未知の
