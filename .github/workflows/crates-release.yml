@@ -560,8 +560,6 @@ jobs:
           CR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "${RUNNER_TEMP}/crates-release/tools/crates-release/scripts/guard-inputs.sh"
 
-      # 呼び出し側が id-token: write を渡さずに auth: oidc で呼んだら、認証より前に固定文で止める
-
       - name: Checkout
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
