@@ -496,8 +496,8 @@ jobs:
   # 不具合を dry-run で見逃した。#541）。公開の経路は持ち込まない: environment・secrets・認証のステップ・
   # id-token を持たず、permissions は contents: read だけ（呼び出し側が id-token: write を渡していても、このジョブには届かない）。
   # mode: publish では skipped で、precheck は publish ジョブの中だけで走る（二重に走らない）。設計は docs/crates-release.md §4.8。
-  # CR_PRECHECK_MODE: dry-run を渡すのはこのジョブだけ（publish ジョブには渡さない）。crates.io に無いクレート（oidc）と
-  # 全件が公開済みを notice にして続行する（初回公開・公開後の再確認の前に dry-run を流せるように）。
+  # CR_PRECHECK_MODE: dry-run を渡すのはこのジョブだけ（publish ジョブには渡さない）。crates.io に無いクレート（oidc）は
+  # その crate の owner の照合を飛ばして続行する（初回公開の前に dry-run を通せるように）。全件が公開済みは dry-run でも失敗。
   precheck:
     name: precheck
     needs: package

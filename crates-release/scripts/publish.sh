@@ -2,7 +2,7 @@
 # 公開（docs/crates-release.md §4.7・§6.2・§6.5）。作業ディレクトリは workspace-dir。
 #   precheck  認証の前。ダイジェストの再照合、crates.io の owner の照合（§7.7）、公開状況の確認。トークンは持たない。
 #             CR_PRECHECK_MODE=dry-run（dry-run 専用の precheck ジョブだけが渡す。§4.8）のときに限り、「crates.io に無い
-#             クレート（auth: oidc）」と「全件が公開済み」を失敗にせず notice にして続行する。ほかの失敗は変えない。
+#             クレート（auth: oidc）」の owner の照合を飛ばして続行する。ほかの失敗は変えない（全件が公開済みも失敗）。
 #   publish   公開順に 1 件ずつ、再確認 → 単独で作り直して照合 → 予算の確認 → cargo publish
 #             → index の cksum で事後照合（次の件へ進む前の index 反映待ちを兼ねる）。429 は有界に再試行する。
 # トークンは publish の開始直後にシェル変数へ移し、cargo publish の起動時だけ環境に渡す。
@@ -110,11 +110,6 @@ cmd_precheck() {
   done
   if [ "${count}" -eq 0 ]; then
     rm -f -- "${tmp}"
-    if [ "${dry_run}" -eq 1 ]; then
-      echo "::notice::crates-release: nothing to publish: all targets are already published at this version (dry-run)"
-      echo "ready to publish: 0 crate(s) (skipped: ${skipped})"
-      return 0
-    fi
     fail "all targets are already published at this version"
   fi
   mv -f -- "${tmp}" "${to_publish}"

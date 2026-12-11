@@ -303,7 +303,7 @@ for auth in oidc token; do
 done
 
 # dry-run の precheck（CR_PRECHECK_MODE=dry-run。dry-run 専用の precheck ジョブだけが渡す。設計 §4.8）: crates.io に無い
-# クレート（auth: oidc）と全件が公開済みは notice にして続行する。指定が無ければ、どちらも従来どおり失敗する
+# クレート（auth: oidc）は owner の照合を飛ばして続行する。指定が無ければ従来どおり失敗する。全件が公開済みは指定があっても失敗する
 (
   pub_setup
   rm -f "${work}/to-publish"
@@ -324,28 +324,28 @@ done
   run_sut publish.sh precheck
   expect_fail "dry-run precheck の指定なし: oidc で crates.io に無いクレートは失敗" "does not exist on crates.io; publish the first version with auth: token"
 )
+# dry-run の指定があっても、全件が公開済み（verify の published も同じ条件で失敗する）・ほかの失敗は従来どおり失敗する
+for mode in dry-run ""; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+    idx_add core "${V}" "$(crate_sha core "${V}")"
+    idx_add apps "${V}" "$(crate_sha apps "${V}")"
+    export CR_PRECHECK_MODE="${mode}"
+    run_sut publish.sh precheck
+    expect_fail "dry-run precheck（指定: ${mode:-なし}）: 全件が公開済みは失敗" "all targets are already published at this version"
+    expect_absent "dry-run precheck（指定: ${mode:-なし}）: 全件が公開済みなら to-publish を書かない" "${work}/to-publish"
+  )
+done
 (
   pub_setup
   rm -f "${work}/to-publish"
   idx_add core "${V}" "$(crate_sha core "${V}")"
-  idx_add apps "${V}" "$(crate_sha apps "${V}")"
   export CR_PRECHECK_MODE=dry-run
   run_sut publish.sh precheck
-  expect_ok "dry-run precheck: 全件が公開済み（cksum 一致）は続行"
-  expect_out "dry-run precheck: 公開するものが無い notice" "::notice::crates-release: nothing to publish: all targets are already published at this version (dry-run)"
-  expect_out "dry-run precheck: 件数" "ready to publish: 0 crate(s) (skipped: 2)"
-  expect_no_out "dry-run precheck: 全件が公開済みで error を出さない" "::error::"
-  expect_absent "dry-run precheck: 全件が公開済みなら to-publish を書かない" "${work}/to-publish"
+  expect_ok "dry-run precheck: 一部が公開済み（cksum 一致）は続行"
+  expect_out "dry-run precheck: 残りだけ" "ready to publish: 1 crate(s) (skipped: 1)"
 )
-(
-  pub_setup
-  rm -f "${work}/to-publish"
-  idx_add core "${V}" "$(crate_sha core "${V}")"
-  idx_add apps "${V}" "$(crate_sha apps "${V}")"
-  run_sut publish.sh precheck
-  expect_fail "dry-run precheck の指定なし: 全件が公開済みは失敗" "all targets are already published at this version"
-)
-# dry-run の指定があっても、ほかの失敗は従来どおり失敗する
 (
   pub_setup
   rm -f "${work}/to-publish"

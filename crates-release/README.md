@@ -11,7 +11,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 `precheck` は `mode: dry-run-only` のときだけ動き、publish ジョブの認証より前の検査（`publish.sh precheck`。ダイジェストの再照合・crates.io の owner の照合・公開状況の確認）を実 cargo で流す。
 トークン・ID トークン・environment は持たず、`contents: read` だけで動く（`mode: publish` では skipped で、同じ検査は publish ジョブの中で走る）。
 そのため publish で止まる設定（`auth: oidc` で `crates-io-owners` が空・ダイジェストや公開済みの cksum の不一致・owner の不一致）は、dry-run でも先に止まる。
-ただし dry-run だけは、`auth: oidc` で crates.io に無いクレート（初回公開の前）と全件が公開済み（公開後の再確認・途中再開の前）を notice にして続行する（`mode: publish` は従来どおり失敗する）。
+ただし dry-run だけは、`auth: oidc` で crates.io に無いクレート（初回公開の前）を、その crate の owner の照合を飛ばした notice にして続行する（`mode: publish` は従来どおり失敗する）。全件が公開済みは dry-run でも失敗する（verify ジョブも同じ条件で失敗する）。
 
 ## 前提条件
 
