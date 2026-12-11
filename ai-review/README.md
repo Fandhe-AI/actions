@@ -1040,8 +1040,10 @@ provider の枠切れ・障害のときに、オーナーが org の Actions 変
     `inline-comments: false`）に加えて、codex・antigravity の `fixed-home-dir: true` の構成へ広げる。直接の呼び出しで
     この構成を使う場合も `enabled: false` で止められる（止められるのは呼び出し側の wrapper を書ける主体だけ）
   - `ai-review-gate` の `needs`・`PROVIDERS` は codex・antigravity のまま。外した provider は判定から外し、Summary に
-    「無効化中」と出す。job と gate は同じ式（`vars.AI_REVIEW_DISABLED_PROVIDERS == '<名前>'`）で外すかを決め、gate が
-    別の規則で判定し直さない。残る provider は従来どおり「実行して通ったときだけ成功」（skip を認めるのは fork の PR と
+    「無効化中」と出す。**どの provider を外すか**は、job と gate が同じ式（`vars.AI_REVIEW_DISABLED_PROVIDERS == '<名前>'`）
+    で決め、gate が別の規則で外す provider を決め直さない。ただし、この式では「両方の名前を含む値」を表せないため、
+    gate はこれとは別に、値をカンマで区切って両方の名前を含むかを調べる**追加の fail-closed の検査**を持つ（下の
+    「fail-closed の維持」。この検査は gate を失敗にするだけで、外す provider を増やさない）。残る provider は従来どおり「実行して通ったときだけ成功」（skip を認めるのは fork の PR と
     `skip-branch-prefixes` の一致だけ。接頭辞の一致は残る provider の数で数える）
   - fail-closed の維持:
     - 両方を外す値（カンマで区切った名前に codex と antigravity の両方を含む。順序・前後の空白・大文字・小文字を問わない）は
