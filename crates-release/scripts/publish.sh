@@ -15,6 +15,9 @@ export LC_ALL=C
 : "${RUNNER_TEMP:?}"
 require_cmd cargo jq curl timeout
 cd -- "${CR_WORKSPACE_DIR:?}"
+# 子の package-digest.sh も同じ値で cd するので、相対パスのままだと workspace-dir の下へもう一度入ってしまう
+CR_WORKSPACE_DIR="$(pwd -P)"
+export CR_WORKSPACE_DIR
 
 work="${RUNNER_TEMP}/crates-release"
 to_publish="${work}/to-publish"
