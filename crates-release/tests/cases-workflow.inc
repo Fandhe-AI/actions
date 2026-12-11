@@ -131,6 +131,43 @@ if [ -n "${WORKFLOW}" ]; then
       pa_want "O2: ${s} の CR_CRATES_JSON が needs.package.outputs.crates_json だけでない" 1 "$(pa_cnt publish "${s}" eq '          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}')"
       pa_want "O2: ${s} の CR_CRATES_JSON の行が 1 つでない" 1 "$(pa_cnt publish "${s}" pre '          CR_CRATES_JSON:')"
     done
+    # ---- precheck ジョブ（#541）。mode: dry-run-only のときだけ publish.sh precheck を認証なしで流す ----
+    # 公開の経路（environment・secrets・認証・id-token）を持ち込まず、contents: read だけで動く
+    local N_pv N_pco N_pcfg N_prs N_prr N_ppre
+    pa_want "R1: precheck の needs が package だけでない" 1 "$(pa_cnt precheck - eq '    needs: package')"
+    pa_want "R1: precheck の needs の行が 1 つでない" 1 "$(pa_cnt precheck - pre '    needs:')"
+    pa_want "R2: precheck の if が inputs.mode == 'dry-run-only' だけでない" 1 "$(pa_cnt precheck - eq "    if: inputs.mode == 'dry-run-only'")"
+    pa_want "R2: precheck の if の行が 1 つでない" 1 "$(pa_cnt precheck - pre '    if:')"
+    pa_want "R3: precheck が environment を持つ" 0 "$(pa_cnt precheck - pre '    environment:')"
+    pa_want "R4: precheck の permissions が contents: read だけでない" 1 "$(pa_cnt precheck - eq '    permissions:')"
+    pa_want "R4: precheck の permissions の中身が contents: read の 1 行だけでない" 1 "$(pa_cnt precheck - eq '      contents: read')"
+    pa_want "R4: precheck のジョブ直下に permissions 以外の入れ子がある" 1 "$(pa_cnt precheck - pre '      ')"
+    for s in 'secrets' 'id-token' 'steps.auth' 'CARGO_REGISTRY_TOKEN' 'crates-io-auth-action' 'id-token-guard.sh' 'ACTIONS_ID_TOKEN' 'publish.sh" publish'; do
+      pa_want "R5: precheck が ${s} を参照する" 0 "$(pa_cnt precheck '*' sub "${s}")"
+    done
+    N_pv="$(pa_one precheck 'guard-inputs.sh' 'Validate inputs')"
+    N_pco="$(pa_one precheck 'actions/checkout@' 'Checkout')"
+    N_pcfg="$(pa_one precheck 'config-guard.sh' 'Check config')"
+    N_prs="$(pa_one precheck 'rustup-setup.sh' 'Set up Rust')"
+    N_prr="$(pa_one precheck 'resolve.sh' 'Resolve targets')"
+    N_ppre="$(pa_one precheck 'publish.sh" precheck' 'Precheck (dry-run)')"
+    if [ -n "${N_pv}" ] && [ -n "${N_pco}" ] && [ -n "${N_pcfg}" ] && [ -n "${N_prs}" ] && [ -n "${N_prr}" ] && [ -n "${N_ppre}" ]; then
+      { [ "${N_pv}" -lt "${N_pco}" ] && [ "${N_pco}" -lt "${N_pcfg}" ] && [ "${N_pcfg}" -lt "${N_prs}" ] \
+        && [ "${N_prs}" -lt "${N_prr}" ] && [ "${N_prr}" -lt "${N_ppre}" ]; } \
+        || echo "R6: precheck のステップの順が Validate inputs < Checkout < Check config < Set up Rust < Resolve targets < Precheck でない" >> "${PW}"
+    else
+      echo "R6: precheck のステップを特定できず順序を判定できない" >> "${PW}"
+    fi
+    for s in 'Validate inputs' 'Precheck (dry-run)'; do
+      pa_want "R7: precheck の ${s} が if を持つ" 0 "$(pa_cnt precheck "${s}" pre '        if:')"
+      pa_want "R7: precheck の ${s} が continue-on-error を持つ" 0 "$(pa_cnt precheck "${s}" pre '        continue-on-error:')"
+    done
+    pa_want "R8: precheck の CR_CRATES_JSON が needs.package.outputs.crates_json だけでない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_CRATES_JSON: ${{ needs.package.outputs.crates_json }}')"
+    pa_want "R8: precheck の CR_CRATES_JSON の行が 1 つでない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' pre '          CR_CRATES_JSON:')"
+    pa_want "R8: precheck の CR_AUTH が inputs.auth でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_AUTH: ${{ inputs.auth }}')"
+    pa_want "R8: precheck の CR_WORKSPACE_DIR が inputs.workspace-dir でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}')"
+    pa_want "R8: precheck の CARGO_TARGET_DIR が絶対パス（runner.temp 配下）でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-precheck-target')"
+    pa_want "R9: publish.sh precheck を呼ぶステップが publish と precheck の 2 つでない" 2 "$(pa_cnt '*' '*' sub 'publish.sh" precheck')"
     [ ! -s "${PW}" ]
   }
 
@@ -223,8 +260,8 @@ if [ -n "${WORKFLOW}" ]; then
     # crates-io-owners（設計 §7.7）。全ジョブの Validate inputs と、認証より前の precheck に渡す
     if grep -q -E '^      crates-io-owners:' "${WORKFLOW}"; then t_ok "workflow: crates-io-owners の input がある"; else t_ng "workflow: crates-io-owners の input が無い"; fi
     owners_env_n="$(grep -c -E '^[[:space:]]+CR_CRATES_IO_OWNERS: \$\{\{ inputs\.crates-io-owners \}\}$' "${WORKFLOW}" || true)"
-    if [ "${owners_env_n}" -eq $((validate_n + 1)) ]; then
-      t_ok "workflow: CR_CRATES_IO_OWNERS は Validate inputs の数 + precheck"
+    if [ "${owners_env_n}" -eq $((validate_n + 2)) ]; then
+      t_ok "workflow: CR_CRATES_IO_OWNERS は Validate inputs の数 + precheck 2 か所（publish・dry-run）"
     else
       t_ng "workflow: CR_CRATES_IO_OWNERS の数" "env=${owners_env_n} validate=${validate_n}"
     fi
@@ -288,7 +325,7 @@ if [ -n "${WORKFLOW}" ]; then
     : > "${OUT}"
     m="${c}/mutated.yml"
     EA="$(printf '      - name: Early auth\n        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6')"
-    if check_publish_structure "${WORKFLOW}"; then t_ok "workflow: publish ジョブの構造（needs・if・environment・順序・認証方式の分離・checkout・crates_json）"; else t_ng "workflow: publish ジョブの構造" "$(cat "${c}/why")"; fi
+    if check_publish_structure "${WORKFLOW}"; then t_ok "workflow: publish・precheck ジョブの構造（needs・if・environment・権限・順序・認証方式の分離・checkout・crates_json）"; else t_ng "workflow: publish ジョブの構造" "$(cat "${c}/why")"; fi
     mut sub publish '*' 'needs: [package, build, verify]' 'needs: [package, build]'; neg P1 "needs から verify を外す"
     mut sub publish '*' "if: inputs.mode == 'publish'" "if: inputs.mode == 'publish' || always()"; neg P2 "if に || always() を足す"
     mut del publish '*' "if: inputs.mode == 'publish'" ''; neg P2 "if を消す"
@@ -308,5 +345,25 @@ if [ -n "${WORKFLOW}" ]; then
     mut del build '*' 'needs: package' ''; neg O1 "build の needs を消す"
     mut del package '*' 'crates_json: ${{ steps.digest.outputs.crates_json }}' ''; neg O2 "package の crates_json の output を消す"
     mut sub publish 'Publish (token)' 'needs.package.outputs.crates_json' 'needs.verify.outputs.crates_json'; neg O2 "Publish (token) の crates_json の参照先を変える"
+    # precheck ジョブ（#541）
+    mut sub precheck '*' 'needs: package' 'needs: [package, build]'; neg R1 "precheck の needs に build を足す"
+    mut del precheck '*' 'needs: package' ''; neg R1 "precheck の needs を消す"
+    mut sub precheck '*' "if: inputs.mode == 'dry-run-only'" "if: inputs.mode == 'dry-run-only' || always()"; neg R2 "precheck の if に || always() を足す"
+    mut sub precheck '*' "if: inputs.mode == 'dry-run-only'" "if: inputs.mode != 'publish'"; neg R2 "precheck の if を != 'publish' にする"
+    mut del precheck '*' "if: inputs.mode == 'dry-run-only'" ''; neg R2 "precheck の if を消す"
+    mut after precheck '*' 'needs: package' '    environment: ${{ inputs.environment }}'; neg R3 "precheck に environment を足す"
+    mut sub precheck '*' 'contents: read' 'contents: write'; neg R4 "precheck の permissions を contents: write にする"
+    mut after precheck '*' 'contents: read' '      id-token: write'; neg R4 "precheck の permissions に id-token を足す"
+    mut del precheck '*' 'contents: read' ''; neg R4 "precheck の permissions の中身を消す"
+    mut after precheck 'Precheck (dry-run)' 'CR_AUTH: ${{ inputs.auth }}' '          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}'; neg R5 "precheck のステップに secret を渡す"
+    mut before precheck '*' '      - name: Validate inputs' "${EA}"; neg R5 "precheck に認証のステップを足す"
+    mv_step precheck 'Checkout' 'Precheck (dry-run)'; neg R6 "precheck の Checkout を precheck の後ろへ"
+    mv_step precheck 'Resolve targets' 'Precheck (dry-run)'; neg R6 "precheck の Resolve targets を precheck の後ろへ"
+    mut after precheck 'Precheck (dry-run)' 'shell: bash' '        continue-on-error: true'; neg R7 "precheck のステップに continue-on-error を足す"
+    mut after precheck 'Validate inputs' 'shell: bash' "        if: inputs.auth == 'oidc'"; neg R7 "precheck の Validate inputs に if を足す"
+    mut sub precheck 'Precheck (dry-run)' 'needs.package.outputs.crates_json' 'needs.verify.outputs.crates_json'; neg R8 "precheck の crates_json の参照先を変える"
+    mut sub precheck 'Precheck (dry-run)' 'CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}' 'CR_WORKSPACE_DIR: .'; neg R8 "precheck の workspace-dir を固定値にする"
+    mut sub precheck 'Precheck (dry-run)' '${{ runner.temp }}/crates-release-precheck-target' 'crates-release-precheck-target'; neg R8 "precheck の CARGO_TARGET_DIR を相対パスにする"
+    mut sub precheck 'Precheck (dry-run)' 'publish.sh" precheck' 'publish.sh" publish'; neg R5 "precheck のステップが publish を呼ぶ"
   )
 fi

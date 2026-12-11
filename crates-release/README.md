@@ -4,9 +4,13 @@ crates.io への公開を共通化する reusable workflow。設計の正本は
 [`docs/crates-release.md`](../docs/crates-release.md)。
 
 ジョブは `package`（入力の検証・承認 SHA の照合・対象の解決）→ `build`（`build-runners` の matrix で検証ビルド）
-→ `verify` → `publish`（`mode: publish` のときだけ。複数クレートは依存順に 1 件ずつ公開し、公開済みで
+→ `verify` →（`mode: dry-run-only` のときだけ）`precheck` → `publish`（`mode: publish` のときだけ。複数クレートは依存順に 1 件ずつ公開し、公開済みで
 cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行する）の順に動く。
 テストは `tests/test.sh` と `.github/workflows/crates-release-test.yml`。
+
+`precheck` は `mode: dry-run-only` のときだけ動き、publish ジョブの認証より前の検査（`publish.sh precheck`。ダイジェストの再照合・crates.io の owner の照合・公開状況の確認）を実 cargo で流す。
+トークン・ID トークン・environment は持たず、`contents: read` だけで動く（`mode: publish` では skipped で、同じ検査は publish ジョブの中で走る）。
+そのため publish で止まる設定（`auth: oidc` で `crates-io-owners` が空・crates.io に無いクレート・全件が公開済み・公開済みの cksum の不一致）は、dry-run でも先に止まる。
 
 ## 前提条件
 
@@ -18,7 +22,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 - `mode: publish` は呼び出し側の default branch（`refs/heads/<default branch>`）から起動したときだけ進む。他のブランチ・タグからは認証より前に固定文で失敗する（追加の権限は要らない。`mode: dry-run-only` は ref を見ない）。
 - `auth: token` のときは `CARGO_REGISTRY_TOKEN` secret を渡す。`auth: oidc` はトークン不要。
   secret は `secrets:` で名指しして渡し、`secrets: inherit` は使わない。
-- publish ジョブは permissions を宣言せず、呼び出し側の job の permissions をそのまま使う（package・build・verify は
+- publish ジョブは permissions を宣言せず、呼び出し側の job の permissions をそのまま使う（package・build・verify・precheck は
   `contents: read` だけを宣言する）。呼び出し側の job には `auth` に合わせて次だけを付ける。
   - `auth: oidc`: `contents: read` と `id-token: write`
   - `auth: token`: `contents: read` だけ（`id-token: write` は要らない）
@@ -154,7 +158,7 @@ Trusted Publishing の登録（リポジトリ・`release.yml`・environment）�
 
 ### 4. 実行する
 
-1. まず `mode: dry-run-only` で実行する。
+1. まず `mode: dry-run-only` で実行する（`precheck` ジョブが publish の認証より前の検査も流す）。
 2. 承認したコミットの 40 桁 SHA（`gh api repos/<owner>/<repo>/commits/main --jq .sha` など）を `expected_sha` に入れ、
    同じコミットを指す default branch（`main`）から `mode: publish` で実行する。
 3. 承認（environment の required reviewers）は、通常は 1 run で 1 回。`auth: oidc` のトークンは期限の前にスクリプトが
@@ -239,7 +243,7 @@ Fandhe-AI/fandhe-db#4107）。`permissions` は式を受け付けず、`auth` �
 
 - `.github/workflows/crates-release.yml` のトップレベルに `permissions` を置かず、publish ジョブも
   `permissions` を宣言しない。publish は呼び出し側の `uses:` の job の権限をそのまま使う
-- package・build・verify は各ジョブで `contents: read` だけを宣言する（ビルドコードと呼び出し側の
+- package・build・verify・precheck は各ジョブで `contents: read` だけを宣言する（ビルドコードと呼び出し側の
   スクリプトを動かすのはこの 2 つ〔build・verify〕だけで、そこには呼び出し側の権限が入らない）
 - 呼び出し側の job の権限は `auth` で分ける。`auth: oidc` は `contents: read` と `id-token: write`、
   `auth: token` は `contents: read` だけ。呼び出し側は自分の契約テストでこの permissions を固定する
@@ -263,7 +267,7 @@ Fandhe-AI/fandhe-db#4107）。`permissions` は式を受け付けず、`auth` �
   policy）は、この設計でも従来どおり publish ジョブに効く
 - 上限の代わりに、呼び出し側の契約テストで job の permissions を固定する
 
-受容の範囲外（従来どおり P0/P1）: package・build・verify の `contents: read` の明示をやめる・広げる
+受容の範囲外（従来どおり P0/P1）: package・build・verify・precheck の `contents: read` の明示をやめる・広げる
 変更、publish 以外のジョブを宣言なしにする変更、`auth: oidc` で ID トークンが無いときに認証へ進む
 fail-open 化、呼び出し側の雛形（`templates/release.yml`）で `auth` ごとの最小の権限を超える権限を
 既定にする変更。

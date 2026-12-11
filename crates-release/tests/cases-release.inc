@@ -276,6 +276,32 @@ for label in sub a/b decoy; do
   )
 done
 
+# mode: dry-run-only の precheck ジョブ（#541）と同じ条件: トークンも ID トークンの要求も無い環境で、workspace-dir が
+# サブディレクトリでも、認証の前の検査だけが通り、公開（cargo publish）も書き込みの API も呼ばない
+for auth in oidc token; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+    unset CARGO_REGISTRY_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+    export CR_AUTH="${auth}"
+    ws_cwd_setup a/b
+    run_sut publish.sh precheck
+    expect_ok "publish precheck（dry-run の条件・${auth}）: トークンなしで通る"
+    expect_out "publish precheck（dry-run の条件・${auth}）: ダイジェストを照合" "digests verified: 2 packages"
+    expect_cargo_cwd "publish precheck（dry-run の条件・${auth}）: workspace-dir で cargo が動く" a/b
+    if [ -f "${CARGO_LOG}" ] && ! grep -q '^cargo publish' "${CARGO_LOG}" && ! grep -q 'token=<set>' "${CARGO_LOG}"; then
+      t_ok "publish precheck（dry-run の条件・${auth}）: cargo publish を呼ばず、トークンも渡らない"
+    else
+      t_ng "publish precheck（dry-run の条件・${auth}）: cargo の呼び出し" "$(cat "${CARGO_LOG}" 2> /dev/null)"
+    fi
+    if ! grep -qE '^curl (POST|PUT|DELETE|PATCH) ' "${STUB_STATE}/curl.log" 2> /dev/null; then
+      t_ok "publish precheck（dry-run の条件・${auth}）: 書き込みの要求をしない"
+    else
+      t_ng "publish precheck（dry-run の条件・${auth}）: 書き込みの要求" "$(cat "${STUB_STATE}/curl.log")"
+    fi
+  )
+done
+
 # ---- publish.sh publish ----
 (
   pub_setup
