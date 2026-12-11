@@ -887,10 +887,12 @@ fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベ
 決めた「local-llm が完走して出した P0/P1 で gate を止める」形は取り消し、org の Actions 変数で選べる「止めるモード」
 として残す。codex・antigravity のように「実行して通ったときだけ成功」とはしない点は従来どおり。
 
-実装は後続の PR で行う。その PR がマージされるまでは、下の「止めるモード」の挙動（2026-12-08 の形。今より厳しい側）で動く。
+実装は後続の PR で行う（先に `AGENTS.md` の「リポジトリ固有の観点」の該当項目を本節に合わせる PR を別に出し、その後に
+コードの PR を出す）。コードの PR がマージされるまでは、下の「止めるモード」の挙動（2026-12-08 の形。今より厳しい側）で動く。
 
 - 受容する設計（2026-12-11 オーナー決定。参考モード。既定）: org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`
-  以外（未設定・空・ほかの値）のとき、次のとおりにする
+  以外（未設定・空・ほかの値）のとき、次のとおりにする。`blocking` 以外の値（`block` などの誤記を含む）は参考モードとして
+  扱い、未設定・空以外のときは gate が警告を出す（止めるモードへ戻したつもりで戻っていないことに気付けるように）
   - gate は local-llm の結果を待たない（「Wait for local-llm result」の step は PR レビューを読まずに「参考」と
     Summary に書いて終わる）。local-llm の結果では gate を失敗にしない
   - local-llm の `review` ジョブは、ブロック対象（P0/P1 など）の指摘では失敗（赤）にしない。そのための入力を
@@ -898,10 +900,10 @@ fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベ
     `inline-comments: false` の構成（multi の local-llm）だけに限る（ほかの構成で使うと `preflight` が失敗する。
     `enabled`・`result-deadline-minutes` と同じ限り方）。指摘の数の出力と状態マーカーの `blocking` は従来どおり出し、
     レビュー未完了（`review_completed` が true でない）・実行失敗は従来どおり失敗にする
-  - 結果の締切（`result-deadline-minutes`）を渡さない（0。gate が待たないため）
-  - local-llm だけ上限を延ばす: `review` ジョブの timeout は 60 分、1 回の要求の上限は約 3,300 秒（`ai-review.yml` の
-    固定値 1,680 秒を、呼び出し側が渡す上限から決める形に変える。既定は 1,680 秒のまま）。codex・antigravity の
-    timeout（30 分）は変えない。接続先（ゲートウェイ）側の上限は 3,600 秒に上げる（local-server 側の作業）
+  - 結果の締切（`result-deadline-minutes`）を渡さない（0。gate が待たないので締切の意味がない）。締切で要求の上限を
+    縮めないので、local-llm は `llm` のランナーの割り当て待ちの長さに関係なく、1 回の要求の上限（1,680 秒）まで使える
+  - `review` ジョブの timeout（multi の入力 `timeout-minutes`。既定 30 分）と 1 回の要求の上限
+    （`min(timeout-minutes × 60 − 120, 1680)` 秒）は変えない
 - 受容する設計（同上。止めるモード）: `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`（式の比較なので大文字・小文字は問わない）の
   とき、2026-12-08 の形に戻す。gate は codex・antigravity の後に最大 30 分 local-llm の結果を待ち、完走して出した
   ブロック対象の指摘で失敗する。local-llm の `review` は P0/P1 で失敗し、`timeout-minutes` は multi の入力の値（既定 30）・
@@ -923,8 +925,7 @@ fail-open 化・fork PR への拡大・接頭辞以外の条件（actor・ラベ
   （repo の admin が新しく得る権限はない）。モデルの入れ替えを、特定の repo だけで試してから org 全体へ広げるために使う
 - 根拠（2026-12-11）: 過去の PR 10 本で local-llm の候補のモデル（DeepSeek・GLM・Qwen4）が出した指摘を、モデル名を伏せて
   判定した。P0・P1 は計 18 件あり、どれも「マージを止めるほどの重さではない」だった。local-llm の P0/P1 で止めても、
-  誤ってマージを止めるだけになる。また effort high では 1 本 13〜25 分かかり、30 分の待ち・1,680 秒の上限では完走しない
-  レビューが多い（参考のレビューとして完走させるため上限を延ばし、gate はそれを待たない）
+  誤ってマージを止めるだけになる
 - 根拠（2026-12-08。止めるモードの「未実施」で通す扱い）: マージが止まるのを避ける（Fandhe-AI/actions#512）。local-llm は
   `needs` に入れず、gate のステップが最大 30 分だけ待つ。`llm` のランナーが止まっても、`needs` に入れた場合のように
   割り当て待ちで gate が最大 24 時間止まることはない
