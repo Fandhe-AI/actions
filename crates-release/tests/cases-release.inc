@@ -242,6 +242,40 @@ for dup in same first last; do
   )
 done
 
+# workspace-dir がサブディレクトリでも、precheck が起動する package-digest.sh check を含め cargo は全部
+# workspace-dir で動く。cargo の実行ディレクトリは cwdbin の wrapper が記録する（decoy は同名の入れ子）
+ws_cwd_setup() { # <workspace-dir>
+  mkdir -p "${CWD}/$1" "${c}/cwdbin"
+  export CR_WORKSPACE_DIR="$1"
+  printf '#!/usr/bin/env bash\npwd -P >> "%s"\nexec "%s" "$@"\n' "${c}/cargo.cwd" "${ROOT}/bin/cargo" > "${c}/cwdbin/cargo"
+  chmod +x "${c}/cwdbin/cargo"
+  SUT_PATH="${c}/cwdbin:${PATH}"
+}
+expect_cargo_cwd() { # <desc> <workspace-dir>
+  local want
+  want="$(cd "${CWD}/$2" && pwd -P)"
+  if [ -s "${c}/cargo.cwd" ] && [ "$(grep -cvxF -- "${want}" "${c}/cargo.cwd")" -eq 0 ]; then
+    t_ok "$1"
+  else
+    t_ng "$1" "cargo ran outside the workspace-dir"
+  fi
+}
+for label in sub a/b decoy; do
+  (
+    pub_setup
+    rm -f "${work}/to-publish"
+    ws="${label}"
+    [ "${label}" != decoy ] || ws=sub
+    ws_cwd_setup "${ws}"
+    [ "${label}" != decoy ] || mkdir -p "${CWD}/sub/sub"
+    run_sut publish.sh precheck
+    expect_ok "publish precheck: workspace-dir（${label}）"
+    expect_out "publish precheck: workspace-dir（${label}）でダイジェストを照合" "digests verified: 2 packages"
+    if [ "$(cat "${work}/to-publish" 2> /dev/null)" = "$(printf 'core\napps')" ]; then t_ok "publish precheck: workspace-dir（${label}）の to-publish"; else t_ng "publish precheck: workspace-dir（${label}）の to-publish"; fi
+    expect_cargo_cwd "publish precheck: workspace-dir（${label}）で cargo が動く" "${ws}"
+  )
+done
+
 # ---- publish.sh publish ----
 (
   pub_setup
@@ -263,6 +297,13 @@ done
   expect_file_lacks "publish: token が記録に出ない" "${CARGO_LOG}" "${TOKEN}"
   expect_file_has "publish: Step Summary" "${GITHUB_STEP_SUMMARY}" "| core | ${V} | $(crate_sha core "${V}") | published |"
   expect_exists "publish: 公開後に index へ版が現れる" "$(idx_file apps)"
+)
+(
+  pub_setup
+  ws_cwd_setup a/b
+  run_sut publish.sh publish
+  expect_ok "publish: workspace-dir がサブディレクトリでも公開する"
+  expect_cargo_cwd "publish: workspace-dir（a/b）で cargo が動く" a/b
 )
 (
   pub_setup
