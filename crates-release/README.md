@@ -226,7 +226,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 2 件以上のパッケージを公開する場合は cargo 1.91 以上が必要。
 - 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
 - `auth: oidc` のトークンは 30 分有効。`cargo publish` の直前に残りが足りなければ、スクリプトが ID トークンを要求して crates.io のトークンを取り直す（`id-token: write` の範囲内。追加の権限・secret は不要）。取り直せないとき（ID トークンを要求できない・要求や交換の失敗・取り直しの上限）だけ、公開を始めずに止まり、Re-run failed jobs で再開する。`auth: token` では取り直さない。設計は `docs/crates-release.md` §6.6。
-- owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は手元から。`docs/crates-release.md` §12.6）。設計は `docs/crates-release.md` §7.7。
+- owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は手元から。`docs/crates-release.md` §12.6）。通ったときは `owners verified: N crate(s)` を 1 行出す（N は照合したクレート数。飛ばしたクレートは数えない。owner の値は出さない）。設計は `docs/crates-release.md` §7.7。
 - この入力を足す前の SHA から更新する呼び出し側（`auth: oidc`）は、SHA を上げる PR で `crates-io-owners` を足す必要がある（足さないと `mode: publish` が先頭で失敗する）。
 - 新規クレートの初回公開のレート制限（429）は、手元の初回公開（§12.6）で当たる。共通ワークフローの 429 の再試行は、既存クレートの新しい版の公開に効く。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。複数 workspace の雛形（`release.multi-workspace.yml`）も呼び出し側では `release.yml` として置く。

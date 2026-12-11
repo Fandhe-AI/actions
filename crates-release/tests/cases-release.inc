@@ -658,6 +658,49 @@ ow_case "一致（user）" ok ""
   expect_file_has "owner: 2 件目も引く" "${c}/owners.log" "apps"
   expect_file_has "owner: クレートの間に sleep 1" "${c}/sleep.log" "1"
 )
+# 照合が通ったことのログ（「owners verified: N crate(s)」。N は照合して一致した数。飛ばしたクレートは数えない。owner の値は出さない）
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  run_sut publish.sh precheck
+  expect_ok "owner: 通ったことをログに出す（precheck 成功）"
+  expect_out "owner: 照合した件数を出す（2 件）" "owners verified: 2 crate(s)"
+  expect_no_out "owner: 通ったログに owner の値を出さない" "relowner"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  run_sut publish.sh precheck
+  expect_ok "owner: dry-run で 1 件を飛ばしても続行"
+  expect_out "owner: 飛ばしたクレートは数えない（1 件）" "owners verified: 1 crate(s)"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_AUTH=token
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  run_sut publish.sh precheck
+  expect_ok "owner: token で 1 件が crates.io に無くても続行"
+  expect_out "owner: token で飛ばしたクレートは数えない（1 件）" "owners verified: 1 crate(s)"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_AUTH=token CR_CRATES_IO_OWNERS=""
+  run_sut publish.sh precheck
+  expect_ok "owner: token で owners が空なら続行"
+  expect_no_out "owner: token で owners が空なら通ったログを出さない" "owners verified"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  owners_set core intruder
+  run_sut publish.sh precheck
+  expect_fail "owner: 不一致のとき失敗" "has an owner that is not in crates-io-owners"
+  expect_no_out "owner: 失敗したら通ったログを出さない" "owners verified"
+)
 (
   pub_setup
   rm -f "${work}/to-publish"

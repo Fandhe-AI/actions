@@ -561,6 +561,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
   - dry-run の precheck（§4.8）だけは、`CR_PRECHECK_MODE=dry-run` のとき、この失敗を notice（その crate の owner の照合を飛ばしたこと）にして続行する。初回公開の前に dry-run の success を根拠にできるようにするため。公開（`mode: publish`）は従来どおり止まる。
 - `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
 - ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
+- 通ったとき: 全件の処理が終わったところで `owners verified: N crate(s)` を 1 行出す。N は owners API で照合して一致したクレートの数で、crates.io に無くて飛ばしたクレート（dry-run の oidc と token の 404）は数えない（全件を飛ばせば 0）。`auth: token` で `crates-io-owners` が空のときは照合そのものを飛ばすので、この行は出さず notice だけを出す。失敗したときも出さない。件数だけで、owner の値は出さない。dry-run・publish のログで、照合を通ったことを直接読める。
 
 残留リスク: login の改名と再取得（期待値の login を別人が取る）・照合から公開までの間の owner の変更（precheck は認証の直前だが、公開ループの途中で再照合しない）・crates.io の API 自体を信頼していること（TLS が前提）。dry-run でも precheck ジョブ（§4.8）が同じ owner の照合を認証なしで流す。
 
