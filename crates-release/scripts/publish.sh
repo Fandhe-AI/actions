@@ -47,9 +47,10 @@ expected_sha() {
 }
 
 # owner の照合（§7.7）。index で公開済みのものも含め全件を、認証より前に照合する。
-# dry_run=1（dry-run の precheck）のときだけ、auth: oidc で crates.io に無いクレートの照合を飛ばして続行する
+# dry_run=1（dry-run の precheck）のときだけ、auth: oidc で crates.io に無いクレートの照合を飛ばして続行する。
+# 通ったら「owners verified: N crate(s)」を 1 行出す（N は照合して一致したクレートの数。飛ばしたものは数えない。owner の値は出さない）
 owners_precheck() {
-  local n first=1 rc
+  local n first=1 rc verified=0
   [ "${CR_AUTH-}" = "oidc" ] || [ "${CR_AUTH-}" = "token" ] || fail "auth must be oidc or token"
   local owners="${CR_CRATES_IO_OWNERS-}"
   if [ -z "${owners//[[:space:]]/}" ]; then
@@ -76,8 +77,11 @@ owners_precheck() {
       fi
       echo "::notice::crates-release: a target crate does not exist on crates.io yet; the owner check is skipped for it (token auth)"
       echo "crate: ${n}"
+    else
+      verified=$((verified + 1))
     fi
   done
+  echo "owners verified: ${verified} crate(s)"
 }
 
 cmd_precheck() {
