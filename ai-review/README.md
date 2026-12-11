@@ -593,9 +593,11 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   使い、終わったら変数を消す（または `on`）。repo の同じ名前の変数は org の変数より優先される。
   **変数の値は run の作成時のものが使われる**（2026-12-10 の実測: `off` にする前に作られた run では、`off` の後に始まった
   local-llm も走って要求を送った。`off` の間に作られた run は、`on` に戻した後に始まったジョブでも `off` のまま）。
-  そのため `off` にする前に作られた run の local-llm は従来どおり走り、すでに送った要求も打ち切らない（どちらも、止めるモードでは
-  結果の締切〔gate の待ちの上限 30 分〕まで、参考モードでは `review` の timeout〔既定 30 分〕までに終わる）。保守の前は、`off` にした時刻より前に作られた run の local-llm が
-  終わるのを待ち、接続先の処理中の件数が 0 になったことを確かめる
+  そのため `off` にする前に作られた run の local-llm は従来どおり走り、すでに送った要求も打ち切らない。止めるモードでは
+  どちらも結果の締切〔gate の待ちの上限 30 分〕までに終わる。参考モードでは締切が無いので、`off` にする前に作られた run の
+  local-llm は、`llm` のランナーの割り当て待ちが明けた時点で始まって要求を送り、`review` の timeout（既定 30 分）まで続く
+  （PR が閉じた・マージされた後でも止まらない）。保守の前は、`off` にした時刻より前に作られた run の local-llm が
+  終わるのを待ち（参考モードでは割り当て待ちの `review` が残っていないことも見る）、接続先の処理中の件数が 0 になったことを確かめる
 - local LLM のモデルの切り替え（2026-12-10）: Actions 変数 `AI_REVIEW_LOCAL_LLM_MODEL`・`AI_REVIEW_LOCAL_LLM_EFFORT` で、
   local-llm の `model`・`reasoning-effort` を変えられる（`model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}`・
   `reasoning-effort: ${{ vars.AI_REVIEW_LOCAL_LLM_EFFORT || 'low' }}`）。変数が無い・空なら既定の `deepseek-v4.1-flash`・`low` のまま。
@@ -634,7 +636,10 @@ org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` で、local-llm を参考の�
 | `blocking`（大文字・小文字は問わない。止めるモード） | 下の「local-llm の判定」（最大 30 分待ち、完走したブロック対象の指摘で失敗） | P0/P1 の指摘で失敗 | 30 分 |
 
 - どちらのモードでも、`review` の timeout（入力 `timeout-minutes`。既定 30 分）と 1 回の要求の上限
-  （`min(timeout-minutes × 60 − 120, 1680)` 秒）は同じ。延ばさない（2026-12-11 のユーザー決定）
+  （`min(timeout-minutes × 60 − 120, 1680)` 秒）は同じ。延ばさない（2026-12-11 のオーナー決定）
+- 参考モードでは結果の締切が無いので、`llm` のランナーの割り当て待ちが長引いた `review` も、始まればそのまま要求を送る
+  （止めるモードのように、締切を過ぎた `review` を要求を送らずに終わらせて割り当て待ちを早く空ける動きは無い）。古い run の
+  local-llm を止めるのは、利用側の wrapper の `concurrency`（新しい push で古い run を取り消す設定）による
 - `blocking` 以外の値（`block` などの誤記を含む）は参考モードとして扱う。未設定・空以外の値なら、gate の待ちの step が
   警告を出す（値は出さない）。止める形に戻したつもりで戻っていないことに、gate の警告で気付ける
 - 参考モードでは gate が local-llm より先に終わり、local-llm は gate の後も走って結果を PR に投稿する（run は local-llm が
