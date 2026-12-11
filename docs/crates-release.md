@@ -293,7 +293,11 @@ publish ジョブでは呼び出し側のスクリプトを動かさず、ビル
 - `needs: package`（`crates_json` を受け取るため）。build・verify を待たず並行して動く。`mode: publish` では skipped で、precheck は publish ジョブの中だけで走る（二重に走らない）。publish の `needs` には入れない。
 - 認証・公開の経路を持ち込まない: `environment`・`secrets`・`Authenticate`・`id-token-guard.sh`・`publish.sh publish` を持たず、トークンも ID トークンも受け取らない。`permissions` は `contents: read` だけを宣言する（呼び出し側が `id-token: write` を渡していても、このジョブには届かない）。
 - `publish.sh precheck` が行うのは認証なしの読み取りだけ（`cargo package --no-verify --locked`・crates.io の owners API と sparse index への GET）。書き込みの API は無い。ネットワークは verify の `published` と同じ crates.io への読み取りで、owners API の呼び出しだけが dry-run にとって新しい。
-- publish と同じ判定を dry-run でも行うので、publish で止まる設定は dry-run で先に止まる。例: `auth: oidc` で `crates-io-owners` が空、`auth: oidc` で crates.io に無いクレート（初回公開は token で手元から。§12.6）、全件が公開済み、公開済みの cksum が package ジョブの値と違う。呼び出し側の雛形（`templates/release.yml`）は `crates-io-owners` を常に渡すので、雛形どおりなら追加の入力は要らない。
+- publish と同じ判定を dry-run でも行うので、publish で止まる設定は dry-run で先に止まる。例: `auth: oidc` で `crates-io-owners` が空、ダイジェストの不一致、owner の不一致、公開済みの cksum が package ジョブの値と違う、`workspace-dir` に `cd` できない。呼び出し側の雛形（`templates/release.yml`）は `crates-io-owners` を常に渡すので、雛形どおりなら追加の入力は要らない。
+- 例外は 2 つだけ。dry-run の precheck は `publish.sh` に `CR_PRECHECK_MODE: dry-run` を渡し、この指定があるときに限り次を失敗にせず `::notice::` にして続行する（exit 0）。dry-run が成功した run は、新しいクレートの初回公開（§12.6）や、公開後の再確認・途中再開の前の確認の根拠に使われるため、これらで dry-run を赤にしない。
+  1. `auth: oidc` で対象のクレートが crates.io に無い（owner の照合を飛ばし、クレート名を出す。公開は publish の precheck が従来どおり止める。初回公開は token で手元から）
+  2. 全件が公開済みで、cksum が一致する（「公開するものが無い」と出す。`to-publish` は書かない）
+- `CR_PRECHECK_MODE` を渡すのはこのジョブの precheck のステップだけで、publish ジョブには渡さない（静的検査 R10 が固定する）。値は空か `dry-run` だけで、それ以外は `publish.sh precheck` が失敗する。`publish.sh publish` は読まない。publish ジョブ（`mode: publish`）の挙動は変わらず、上の 2 つは従来どおり認証より前に失敗する。ダイジェストの不一致・公開済みの cksum の不一致・owner の不一致・`crates-io-owners` が空（oidc）・`cd` の失敗などは、dry-run でも失敗のまま。
 - 時間の上限はジョブが 30 分。ステップの上限は publish と同じ（checkout 3 分・Rust の準備 5 分・対象の解決 2 分・precheck 10 分）。
 - 静的な検査は `cases-workflow.inc` の `check_publish_structure` の R1〜R9（§5）。実 cargo では `crates-release-test.yml` の `dry-run`（`workspace-dir: crates-release/tests/fixture`）が通す。
 
@@ -331,9 +335,10 @@ publish ジョブの構造（#482）と precheck ジョブの構造（#541）。
 | R1・R2・R3 | precheck ジョブの `needs: package`・`if: inputs.mode == 'dry-run-only'`・`environment` が無いこと（行全体の一致） |
 | R4・R5 | precheck の `permissions` が `contents: read` の 1 行だけで、precheck の中に `secrets`・`id-token`・`steps.auth`・`CARGO_REGISTRY_TOKEN`・`crates-io-auth-action`・`id-token-guard.sh`・`publish.sh" publish` が無い |
 | R6・R7 | precheck のステップの順が `Validate inputs` → `Checkout` → `Check config` → `Set up Rust` → `Resolve targets` → `Precheck (dry-run)`。`Validate inputs` と `Precheck (dry-run)` は `if` と `continue-on-error` を持たない |
-| R8・R9 | precheck の `CR_CRATES_JSON`・`CR_AUTH`・`CR_WORKSPACE_DIR`・`CARGO_TARGET_DIR`（`runner.temp` 配下の絶対パス）の渡し方。`publish.sh" precheck` を呼ぶステップがファイル全体で publish と precheck の 2 つ |
+| R8・R9 | precheck の `CR_CRATES_JSON`・`CR_AUTH`・`CR_WORKSPACE_DIR`・`CARGO_TARGET_DIR`（`runner.temp` 配下の絶対パス）・`CR_PRECHECK_MODE: dry-run` の渡し方。`publish.sh" precheck` を呼ぶステップがファイル全体で publish と precheck の 2 つ |
+| R10 | `CR_PRECHECK_MODE` がファイル全体で 1 行（precheck ジョブの precheck のステップ）だけで、publish ジョブ（と verify）には無い |
 
-スクリプトの層では、`cases-release.inc` が dry-run の precheck ジョブと同じ条件（`CARGO_REGISTRY_TOKEN`・`ACTIONS_ID_TOKEN_REQUEST_*` が無い環境、`workspace-dir` が `a/b`、`auth` が oidc・token）で `publish.sh precheck` を流し、通ること・`cargo publish` を呼ばないこと・トークンが cargo に渡らないこと・書き込みの要求をしないことを確かめる。
+スクリプトの層では、`cases-release.inc` が dry-run の precheck ジョブと同じ条件（`CARGO_REGISTRY_TOKEN`・`ACTIONS_ID_TOKEN_REQUEST_*` が無い環境、`workspace-dir` が `a/b`、`auth` が oidc・token）で `publish.sh precheck` を流し、通ること・`cargo publish` を呼ばないこと・トークンが cargo に渡らないこと・書き込みの要求をしないことを確かめる。あわせて `CR_PRECHECK_MODE=dry-run` の指定ありで「crates.io に無いクレート（oidc）」と「全件が公開済み」が通ること、指定なしでは従来どおり失敗すること、指定があってもダイジェスト・cksum・owner の不一致・`crates-io-owners` が空・`cd` の失敗・不明な値は失敗すること、`publish.sh publish` が指定の影響を受けないことを確かめる。
 
 固定しないもの。`Record auth time` の `if`（期限の計算の補助で、公開の安全性に影響しない）、verify の `needs`（package と並列に動く設計で、publish の `needs` に 3 つ全部があれば足りる）、既存の検査（SHA 固定・`permissions`）への負のケース（本 issue の範囲外）。
 
@@ -555,6 +560,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 - 応答の `users` が 1 件以上で、全員の `kind` と `login`（小文字）が `crates-io-owners` の集合に含まれるときだけ一致。期待の owner が 1 人いればよい、という判定にはしない（先取りしたクレートに共同 owner として足されるだけで通るため）。期待の一部が owner に居なくてもよい。
 - fail-closed: 取得の失敗・5xx・429 は 3 回まで（間に 2 秒）再試行して失敗。その他の 4xx・3xx・空の本文・形式不正・`users` が空は即失敗。クレート間は 1 秒空ける（最大 50 件で約 50 秒。ステップの上限 10 分に収まる）。
 - 404（crates.io に無い）: `auth: oidc` は失敗（初回公開は共通ワークフローを通さず所有者が手元から行う。§12.6、§12.3 の「登録は既存クレートにだけ」という前提が崩れても、oidc で存在しない名前へ公開する状況は先取りされうる時間帯なので、どちらでも止まる）。`auth: token` は notice を出して進む（先取りされても token の公開は 403 で止まる）。
+  - dry-run の precheck（§4.8）だけは、`CR_PRECHECK_MODE=dry-run` のとき、この失敗を notice（その crate の owner の照合を飛ばしたこと）にして続行する。初回公開の前に dry-run の success を根拠にできるようにするため。公開（`mode: publish`）は従来どおり止まる。
 - `auth: oidc` で `crates-io-owners` が空なら、全ジョブの先頭（`guard-inputs.sh`）と precheck で失敗する。`auth: token` で空なら照合を飛ばし notice を出す。
 - ログ: `::error::` は固定文だけ。応答の本文と login（第三者が制御できる値）は出さず、期待外の owner は件数だけを出す。検証済みのクレート名は別の行に出す。ステップにトークンは無く、API は認証なしで呼ぶ。
 
@@ -581,6 +587,7 @@ reusable workflow の中のジョブでも、`repository` と `workflow_ref` は
 | 全件が公開済み | verify / publish | 失敗 |
 | 公開済みで cksum が一致しない | publish の照合 | 認証より前に失敗 |
 | owner が `crates-io-owners` に含まれない | publish の照合 | 認証より前に失敗（件数だけ出す。§7.7） |
+| `auth: oidc` で対象のクレートが crates.io に無い・全件が公開済み | publish の照合 | 認証より前に失敗。dry-run の precheck（§4.8）だけは notice にして続行する |
 | owners API の取得の失敗・形式不正・`users` が空 | publish の照合 | 認証より前に失敗（取得失敗は 3 回まで再試行） |
 | `auth: oidc` で対象が crates.io に無い（owners API が 404） | publish の照合 | 認証より前に失敗。初回公開は手元から（§12.6） |
 | index の取得の失敗・想定外の HTTP・JSON の解析不能 | verify / publish の照合 | 失敗（「未公開」とみなさない） |

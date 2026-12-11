@@ -167,6 +167,9 @@ if [ -n "${WORKFLOW}" ]; then
     pa_want "R8: precheck の CR_AUTH が inputs.auth でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_AUTH: ${{ inputs.auth }}')"
     pa_want "R8: precheck の CR_WORKSPACE_DIR が inputs.workspace-dir でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}')"
     pa_want "R8: precheck の CARGO_TARGET_DIR が絶対パス（runner.temp 配下）でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CARGO_TARGET_DIR: ${{ runner.temp }}/crates-release-precheck-target')"
+    pa_want "R8: precheck の CR_PRECHECK_MODE が dry-run でない" 1 "$(pa_cnt precheck 'Precheck (dry-run)' eq '          CR_PRECHECK_MODE: dry-run')"
+    pa_want "R10: CR_PRECHECK_MODE がファイル全体で 1 行（precheck ジョブの precheck のステップ）でない" 1 "$(pa_cnt '*' '*' sub 'CR_PRECHECK_MODE')"
+    pa_want "R10: publish ジョブが CR_PRECHECK_MODE を持つ" 0 "$(pa_cnt publish '*' sub 'CR_PRECHECK_MODE')"
     pa_want "R9: publish.sh precheck を呼ぶステップが publish と precheck の 2 つでない" 2 "$(pa_cnt '*' '*' sub 'publish.sh" precheck')"
     [ ! -s "${PW}" ]
   }
@@ -364,6 +367,12 @@ if [ -n "${WORKFLOW}" ]; then
     mut sub precheck 'Precheck (dry-run)' 'needs.package.outputs.crates_json' 'needs.verify.outputs.crates_json'; neg R8 "precheck の crates_json の参照先を変える"
     mut sub precheck 'Precheck (dry-run)' 'CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}' 'CR_WORKSPACE_DIR: .'; neg R8 "precheck の workspace-dir を固定値にする"
     mut sub precheck 'Precheck (dry-run)' '${{ runner.temp }}/crates-release-precheck-target' 'crates-release-precheck-target'; neg R8 "precheck の CARGO_TARGET_DIR を相対パスにする"
+    mut del precheck 'Precheck (dry-run)' 'CR_PRECHECK_MODE: dry-run' ''; neg R8 "precheck から CR_PRECHECK_MODE を消す"
+    mut sub precheck 'Precheck (dry-run)' 'CR_PRECHECK_MODE: dry-run' 'CR_PRECHECK_MODE: ${{ inputs.mode }}'; neg R8 "precheck の CR_PRECHECK_MODE を入力にする"
+    mut after publish 'Check digest and published' 'CR_AUTH: ${{ inputs.auth }}' '          CR_PRECHECK_MODE: dry-run'; neg R10 "publish の precheck に CR_PRECHECK_MODE を渡す"
+    mut after publish 'Publish (token)' 'CR_AUTH: ${{ inputs.auth }}' '          CR_PRECHECK_MODE: dry-run'; neg R10 "publish の Publish (token) に CR_PRECHECK_MODE を渡す"
+    mut after publish 'Publish (oidc)' 'CR_AUTH: ${{ inputs.auth }}' '          CR_PRECHECK_MODE: dry-run'; neg R10 "publish の Publish (oidc) に CR_PRECHECK_MODE を渡す"
+    mut after verify 'Dry run' 'CR_WORKSPACE_DIR: ${{ inputs.workspace-dir }}' '          CR_PRECHECK_MODE: dry-run'; neg R10 "verify に CR_PRECHECK_MODE を渡す"
     mut sub precheck 'Precheck (dry-run)' 'publish.sh" precheck' 'publish.sh" publish'; neg R5 "precheck のステップが publish を呼ぶ"
   )
 fi

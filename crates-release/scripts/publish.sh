@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 公開（docs/crates-release.md §4.7・§6.2・§6.5）。作業ディレクトリは workspace-dir。
 #   precheck  認証の前。ダイジェストの再照合、crates.io の owner の照合（§7.7）、公開状況の確認。トークンは持たない。
+#             CR_PRECHECK_MODE=dry-run（dry-run 専用の precheck ジョブだけが渡す。§4.8）のときに限り、「crates.io に無い
+#             クレート（auth: oidc）」と「全件が公開済み」を失敗にせず notice にして続行する。ほかの失敗は変えない。
 #   publish   公開順に 1 件ずつ、再確認 → 単独で作り直して照合 → 予算の確認 → cargo publish
 #             → index の cksum で事後照合（次の件へ進む前の index 反映待ちを兼ねる）。429 は有界に再試行する。
 # トークンは publish の開始直後にシェル変数へ移し、cargo publish の起動時だけ環境に渡す。
@@ -28,6 +30,7 @@ oidc_need=$((630 + 60))
 renew_max=0
 poll_attempts=15
 poll_interval=20
+dry_run=0
 
 # 開始時刻などを書いたファイルの値（epoch 秒）。無い・形式不正は失敗
 read_epoch() {
@@ -43,7 +46,8 @@ expected_sha() {
   printf '%s' "${CR_CRATES_JSON-}" | jq -r --arg n "$1" '.[] | select(.name == $n) | .sha256'
 }
 
-# owner の照合（§7.7）。index で公開済みのものも含め全件を、認証より前に照合する
+# owner の照合（§7.7）。index で公開済みのものも含め全件を、認証より前に照合する。
+# dry_run=1（dry-run の precheck）のときだけ、auth: oidc で crates.io に無いクレートの照合を飛ばして続行する
 owners_precheck() {
   local n first=1 rc
   [ "${CR_AUTH-}" = "oidc" ] || [ "${CR_AUTH-}" = "token" ] || fail "auth must be oidc or token"
@@ -60,6 +64,11 @@ owners_precheck() {
     rc=0
     crates_io_owners_check "${n}" || rc=$?
     if [ "${rc}" -eq 1 ]; then
+      if [ "${CR_AUTH}" = "oidc" ] && [ "${dry_run}" -eq 1 ]; then
+        echo "::notice::crates-release: a target crate does not exist on crates.io; the owner check is skipped for it (dry-run; publish the first version with auth: token)"
+        echo "crate: ${n}"
+        continue
+      fi
       if [ "${CR_AUTH}" = "oidc" ]; then
         echo "::error::crates-release: a target crate does not exist on crates.io; publish the first version with auth: token"
         echo "crate: ${n}"
@@ -73,6 +82,13 @@ owners_precheck() {
 
 cmd_precheck() {
   local n sha tmp skipped=0 count=0
+  # dry-run の precheck ジョブだけが dry-run を渡す（publish ジョブは渡さない。値は空か dry-run だけ）
+  dry_run=0
+  case "${CR_PRECHECK_MODE-}" in
+    "") ;;
+    dry-run) dry_run=1 ;;
+    *) fail "invalid precheck mode" ;;
+  esac
   plan_load
   bash "$(dirname "${BASH_SOURCE[0]}")/package-digest.sh" check
   owners_precheck
@@ -94,6 +110,11 @@ cmd_precheck() {
   done
   if [ "${count}" -eq 0 ]; then
     rm -f -- "${tmp}"
+    if [ "${dry_run}" -eq 1 ]; then
+      echo "::notice::crates-release: nothing to publish: all targets are already published at this version (dry-run)"
+      echo "ready to publish: 0 crate(s) (skipped: ${skipped})"
+      return 0
+    fi
     fail "all targets are already published at this version"
   fi
   mv -f -- "${tmp}" "${to_publish}"

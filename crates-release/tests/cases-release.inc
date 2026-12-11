@@ -302,6 +302,106 @@ for auth in oidc token; do
   )
 done
 
+# dry-run の precheck（CR_PRECHECK_MODE=dry-run。dry-run 専用の precheck ジョブだけが渡す。設計 §4.8）: crates.io に無い
+# クレート（auth: oidc）と全件が公開済みは notice にして続行する。指定が無ければ、どちらも従来どおり失敗する
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  export CR_PRECHECK_MODE=dry-run
+  run_sut publish.sh precheck
+  expect_ok "dry-run precheck: oidc で crates.io に無いクレートは続行"
+  expect_out "dry-run precheck: owner の照合を飛ばした notice" "::notice::crates-release: a target crate does not exist on crates.io; the owner check is skipped for it (dry-run"
+  expect_out "dry-run precheck: 飛ばしたクレート名" "crate: apps"
+  expect_no_out "dry-run precheck: error を出さない" "::error::"
+  expect_file_has "dry-run precheck: 存在するクレートの owner は照合する" "${c}/owners.log" "core"
+  if [ "$(cat "${work}/to-publish" 2> /dev/null)" = "$(printf 'core\napps')" ]; then t_ok "dry-run precheck: 無いクレートも公開対象に残る"; else t_ng "dry-run precheck: to-publish"; fi
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  rm -f "${STUB_OWNERS_DIR}/apps"
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck の指定なし: oidc で crates.io に無いクレートは失敗" "does not exist on crates.io; publish the first version with auth: token"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  idx_add apps "${V}" "$(crate_sha apps "${V}")"
+  export CR_PRECHECK_MODE=dry-run
+  run_sut publish.sh precheck
+  expect_ok "dry-run precheck: 全件が公開済み（cksum 一致）は続行"
+  expect_out "dry-run precheck: 公開するものが無い notice" "::notice::crates-release: nothing to publish: all targets are already published at this version (dry-run)"
+  expect_out "dry-run precheck: 件数" "ready to publish: 0 crate(s) (skipped: 2)"
+  expect_no_out "dry-run precheck: 全件が公開済みで error を出さない" "::error::"
+  expect_absent "dry-run precheck: 全件が公開済みなら to-publish を書かない" "${work}/to-publish"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  idx_add core "${V}" "$(crate_sha core "${V}")"
+  idx_add apps "${V}" "$(crate_sha apps "${V}")"
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck の指定なし: 全件が公開済みは失敗" "all targets are already published at this version"
+)
+# dry-run の指定があっても、ほかの失敗は従来どおり失敗する
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run STUB_CRATE_SALT=changed
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck: ダイジェストの不一致は失敗" "package digest mismatch"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run
+  idx_add core "${V}" "$(crate_sha core "${V}" other)"
+  idx_add apps "${V}" "$(crate_sha apps "${V}")"
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck: 公開済みの cksum の不一致は失敗" "the published version differs from the package job digest"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run
+  owners_set apps relowner stranger
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck: owner の不一致は失敗" "a target crate has an owner that is not in crates-io-owners"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run CR_CRATES_IO_OWNERS=""
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck: oidc で crates-io-owners が空は失敗" "crates-io-owners is required when auth is oidc"
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=dry-run
+  ws_cwd_setup a/b
+  rm -rf "${CWD}/a"
+  run_sut publish.sh precheck
+  if [ "${RC}" -ne 0 ]; then t_ok "dry-run precheck: workspace-dir に cd できなければ失敗"; else t_ng "dry-run precheck: cd の失敗"; fi
+)
+(
+  pub_setup
+  rm -f "${work}/to-publish"
+  export CR_PRECHECK_MODE=yes
+  run_sut publish.sh precheck
+  expect_fail "dry-run precheck: 不明な CR_PRECHECK_MODE は失敗" "invalid precheck mode"
+)
+# publish サブコマンドは CR_PRECHECK_MODE を見ない（指定があっても公開の挙動は変わらない）
+(
+  pub_setup
+  export CR_PRECHECK_MODE=dry-run
+  run_sut publish.sh publish
+  expect_ok "dry-run precheck: publish は CR_PRECHECK_MODE の影響を受けない"
+  if [ "$(grep -c 'cargo publish --registry crates-io -p' "${CARGO_LOG}")" -eq 2 ]; then t_ok "dry-run precheck: publish は 2 件を公開する"; else t_ng "dry-run precheck: publish の件数"; fi
+)
+
 # ---- publish.sh publish ----
 (
   pub_setup
