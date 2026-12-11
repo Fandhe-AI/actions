@@ -281,8 +281,8 @@ on:
           0 以外にできるのは openai-compatible の設定ファイル方式（fixed-home-dir: true）かつ inline-comments: false の
           構成だけ（ほかの構成では preflight が失敗する）。締切の 3 分前を過ぎてから始まった review と、要求の直前に
           締切まで残り 3 分を切った review は要求を送らずに失敗し（post_feedback は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi は
-          止めるモード（Actions 変数 AI_REVIEW_LOCAL_LLM_MODE が blocking）では gate が local-llm の結果を待つ上限（30 分）に合わせて 30 を渡し、
-          gate が読まない結果のために llm のランナー・接続先を使い続けない。参考モード（既定）では gate が待たないので 0 を渡す。
+          2026-12-11 から渡さない（0。local-llm を codex・antigravity と並行に走らせると、開始時にほかの reviewer の総括がまだ無く、
+          起点が PR の更新時刻に落ちて re-run で要求を送らなくなるため。待ちの上限は multi の gate の側で持つ）。
           0 または 5〜1440 の整数
         type: number
         required: false
