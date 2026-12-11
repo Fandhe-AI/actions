@@ -474,15 +474,17 @@ claude・grok や、multi と別の接続方式の local LLM〔variable 方式�
 - gate の対象の provider（現在は codex と antigravity。2026-12-06 に gemini から置き換え）はすべて必須。
   `ai-review-gate` はそれらがレビューを実行して通ったときだけ成功し、skip を認めるのは fork の PR と
   `skip-branch-prefixes` の一致だけ（fail-closed）
-- local-llm（`openai-compatible`。#368）は 2026-12-08 から gate の判定に含める。codex・antigravity のような
-  必須の provider とは違い、完走して P0/P1 を出したときだけ止める形で、未実施は通す（決定時の呼び名
-  「Phase 3: local-llm の必須化」の「必須」は、この意味で読む。受容した点と、2026-12-11 の参考のレビューへの変更〔後続の PR で実装〕は「local-llm の判定の受容済み残留リスク」節）。
-  マージを止めるのは、local-llm が最後までレビューしてブロック対象（P0/P1 など）の指摘を出したときだけで、
+- local-llm（`openai-compatible`。#368）は 2026-12-11 から既定で**マージを止めない参考のレビュー**（参考モード）。
+  gate は local-llm を待たず、結果（完走して出した P0/P1 を含む）で止めない。local-llm の `review` も P0/P1 の指摘では
+  失敗にしない（`advisory: true`）。org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` を `blocking` にすると、2026-12-08 の
+  形（止めるモード）に戻る（次節の「local-llm のモード」。受容した点は「local-llm の判定の受容済み残留リスク」節）。
+  止めるモードでは、マージを止めるのは local-llm が最後までレビューしてブロック対象（P0/P1 など）の指摘を出したときだけで、
   時間切れ・接続不可・未完了・失敗・取り消し・skipped・入力 `local-llm: false`・待ちの上限は「未実施」として
-  gate を通す（gate の Summary に理由を出す）。gate の `needs` には入れず、codex・antigravity の後に最大 30 分
-  待って読む（次節「local-llm の判定」）。指摘はまとめのコメントだけに載せ、スレッドを作らず触らない
-  （`inline-comments: false`）。`review` は P0/P1 の指摘・要求の失敗・レビュー未完了で失敗（赤）になるので、
-  local-llm の check は利用側の必須チェックに登録しない（判定は gate が代表する）
+  gate を通す（gate の Summary に理由を出す。決定時の呼び名「Phase 3: local-llm の必須化」の「必須」は、この意味で読む）。
+  どちらのモードでも gate の `needs` には入れない（止めるモードでは codex・antigravity の後に最大 30 分待って読む。次節
+  「local-llm の判定」）。指摘はまとめのコメントだけに載せ、スレッドを作らず触らない（`inline-comments: false`）。
+  `review` は要求の失敗・レビュー未完了で失敗（赤）になり（止めるモードでは P0/P1 の指摘でも）、local-llm の check は
+  利用側の必須チェックに登録しない（判定は gate が代表する）
 - 資格情報は各 provider のランナーのコンテナ内の決まったパス（codex: `/opt/codex` / antigravity:
   `/opt/antigravity`〔読み取り専用〕/ local-llm: `/opt/llm/llm.json`〔読み取り専用〕）から読む。ランナーの
   ラベルは provider 名（local-llm は `llm`）。ランナーの用意は
@@ -523,7 +525,7 @@ required にする運用のどちらかを選ぶ。
 - quota・API 課金は reviewer の数だけ消費される
 - 構成例（provider ごとのジョブを並べる場合）: `codex + gemini + local LLM`（agentic 2 種 + API 1 種で
   見落としの型を分散し、local LLM で従量課金を抑える）。`ai-review-multi.yml` が呼ぶ provider とは別
-  （multi は codex と antigravity、それに local-llm〔ブロック対象の指摘のときだけ gate を止める〕）。gemini は OAuth ログインでは動かない（#382）
+  （multi は codex と antigravity、それに local-llm〔既定は参考のレビューで gate を止めない。止めるモードではブロック対象の指摘のときだけ止める〕）。gemini は OAuth ログインでは動かない（#382）
 
 ## ai-review-multi.yml（複数の provider を 1 回の呼び出しで）
 
@@ -551,7 +553,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
 |---|---|---|
 | `codex` | `fixed-home-dir: true`（変数 `CODEX_HOME_DIR` があれば変数、無ければ `/opt/codex`） | `codex`（用途ラベル） |
 | `antigravity` | `fixed-home-dir: true`（変数は持たず、常に `/opt/antigravity`。読み取り専用で mount する） | `antigravity`（用途ラベル） |
-| `local-llm`（`openai-compatible`。ブロック対象の指摘のときだけ gate を止める） | `fixed-home-dir: true` の設定ファイル方式（`/opt/llm/llm.json`。読み取り専用で mount する）。`model`・`reasoning-effort` は既定 `deepseek-v4.1-flash`・`low`（Actions 変数で変えられる。下の「local LLM のモデルの切り替え」）。`reviewer-name: Local LLM`・`inline-comments: false` | `llm` |
+| `local-llm`（`openai-compatible`。既定は参考のレビューで gate を止めない。止めるモードではブロック対象の指摘のときだけ止める） | `fixed-home-dir: true` の設定ファイル方式（`/opt/llm/llm.json`。読み取り専用で mount する）。`model`・`reasoning-effort` は既定 `deepseek-v4.1-flash`・`low`（Actions 変数で変えられる。下の「local LLM のモデルの切り替え」）。`reviewer-name: Local LLM`・`inline-comments: false` | `llm` |
 
 - GitHub 側の Actions variable・secret では provider を有効にしない（`API_KEY` は渡さない）。決まったパスが
   ランナーに無ければ、その provider の `review` が失敗し、`ai-review-gate` も失敗する
@@ -566,40 +568,44 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   check は `ai-review / local-llm / preflight`・`review`・`post_feedback`（いずれも skipped）で出る（呼び出し側の `if:` で
   止めると子ジョブに展開されず、子ジョブ名の無い `ai-review / local-llm` 1 件になる）。`llm` のランナーは要求しない
 - local-llm は `ai-review-gate` の `needs`・`PROVIDERS` に入れない（GitHub の割り当て待ちは timeout に数えられず、
-  `llm` のランナーが止まると最大 24 時間 gate が止まるため）。gate の判定には入る（次節「local-llm の判定」）。
+  `llm` のランナーが止まると最大 24 時間 gate が止まるため）。止めるモードでは gate の判定に入る（次節「local-llm の判定」）。
   `inline-comments: false` は外さない（スレッドを作ると、未実施の run で旧スレッドが残り、スレッドの全解決の
-  条件でマージが止まるため）。local-llm の check（`ai-review / local-llm / …`）は P0/P1 の指摘・要求の失敗・
-  レビュー未完了のときは失敗（赤）になるので、利用側の必須チェックにはしない
+  条件でマージが止まるため）。local-llm の check（`ai-review / local-llm / …`）は要求の失敗・レビュー未完了のとき
+  （止めるモードでは P0/P1 の指摘のときも）失敗（赤）になるので、利用側の必須チェックにはしない
 - local-llm は codex・antigravity の後に走る（local-llm のジョブの `needs`。2026-12-10）。両方がレビューを実行して
   通った（または全 provider が `skip-branch-prefixes` に一致した）ときだけ走り、それ以外（gate の失敗が決まった
   とき）は `enabled: false` で `preflight`・`review`・`post_feedback` を skipped にする（`llm` のランナー・接続先へ
   要求しない）。gate の失敗が決まっているのに `llm` の割り当て待ち・実行で run が終わらず、PR の CI が実行中に
   見え続けるのを避けるため。gate の判定（「local-llm の判定」節）は変えない。呼び出し側は `if: ${{ !cancelled() }}`
   で必ず呼ぶ（`needs` の失敗で呼び出しごと skipped にすると子ジョブ名の check が出ない）
-- local-llm には結果の締切 `result-deadline-minutes: 30`（gate の待ちの上限と同じ。起点は codex・antigravity の最後の総括の投稿時刻で、gate の待ちの開始以前）を渡す
-  （2026-12-10）。`llm` のランナーの割り当て待ちで締切の 3 分前を過ぎてから始まった `review` は要求を送らずに失敗し
+- 止めるモードでは、local-llm には結果の締切 `result-deadline-minutes: 30`（gate の待ちの上限と同じ。起点は codex・antigravity の最後の総括の投稿時刻で、gate の待ちの開始以前）を渡す
+  （2026-12-10）。参考モードでは `0`（締切なし。2026-12-11）を渡す。gate が待たないので締切の意味がなく、締切で要求の上限を
+  縮めないので、`llm` のランナーの割り当て待ちの長さに関係なく、1 回の要求の上限（`min(timeout-minutes × 60 − 120, 1680)` 秒）
+  まで使える。以下は止めるモードの締切の動き。`llm` のランナーの割り当て待ちで締切の 3 分前を過ぎてから始まった `review` は要求を送らずに失敗し
   （`post_feedback` は投稿しない。gate はすでに「未実施」として通しているか、締切で通す）、始まった要求は締切の
   60 秒前に打ち切る。gate が読まない結果のために `llm` のランナー・接続先を使い続けず、割り当て待ちを早く空けるため。
   割り当て待ちのままの `review` は GitHub の仕様で run の中から取り消せない（利用側が `actions: write` を渡していない）ので、
   ランナーが空いて始まった時点ですぐ終わる
 - local LLM の停止（2026-12-10）: org の Actions 変数 `AI_REVIEW_LOCAL_LLM` を `off`（大文字・小文字は問わない）にすると、
   新しい run の local-llm は `enabled: false` で走らず（接続先へ要求しない）、gate の待ちの step は待たずに、出ている
-  結果（前の attempt・off にする前に完走した結果）だけを 1 回読んで判定し（完走した P0/P1 は off でも止める）、無ければ
-  「未実施」として通す。変数が無い・`off` 以外は従来どおり走る。local LLM のサーバーの保守やモデルの入れ替えのときに
+  結果（前の attempt・off にする前に完走した結果）だけを 1 回読んで判定し（止めるモードでは完走した P0/P1 は off でも止める。
+  参考モードでは読まずに通す）、無ければ「未実施」として通す。変数が無い・`off` 以外は従来どおり走る。local LLM のサーバーの保守やモデルの入れ替えのときに
   使い、終わったら変数を消す（または `on`）。repo の同じ名前の変数は org の変数より優先される。
   **変数の値は run の作成時のものが使われる**（2026-12-10 の実測: `off` にする前に作られた run では、`off` の後に始まった
   local-llm も走って要求を送った。`off` の間に作られた run は、`on` に戻した後に始まったジョブでも `off` のまま）。
-  そのため `off` にする前に作られた run の local-llm は従来どおり走り、すでに送った要求も打ち切らない（どちらも結果の
-  締切〔gate の待ちの上限 30 分〕までに終わる）。保守の前は、`off` にした時刻より前に作られた run の local-llm が
-  終わるのを待ち、接続先の処理中の件数が 0 になったことを確かめる
+  そのため `off` にする前に作られた run の local-llm は従来どおり走り、すでに送った要求も打ち切らない。止めるモードでは
+  どちらも結果の締切〔gate の待ちの上限 30 分〕までに終わる。参考モードでは締切が無いので、`off` にする前に作られた run の
+  local-llm は、`llm` のランナーの割り当て待ちが明けた時点で始まって要求を送り、`review` の timeout（既定 30 分）まで続く
+  （PR が閉じた・マージされた後でも止まらない）。保守の前は、`off` にした時刻より前に作られた run の local-llm が
+  終わるのを待ち（参考モードでは割り当て待ちの `review` が残っていないことも見る）、接続先の処理中の件数が 0 になったことを確かめる
 - local LLM のモデルの切り替え（2026-12-10）: Actions 変数 `AI_REVIEW_LOCAL_LLM_MODEL`・`AI_REVIEW_LOCAL_LLM_EFFORT` で、
   local-llm の `model`・`reasoning-effort` を変えられる（`model: ${{ vars.AI_REVIEW_LOCAL_LLM_MODEL || 'deepseek-v4.1-flash' }}`・
   `reasoning-effort: ${{ vars.AI_REVIEW_LOCAL_LLM_EFFORT || 'low' }}`）。変数が無い・空なら既定の `deepseek-v4.1-flash`・`low` のまま。
   `AI_REVIEW_LOCAL_LLM` と同じく、**値は run の作成時のもの**が使われ（切り替える前に作られた run は旧い値のまま走る）、
   **repo の同じ名前の変数は org の変数より優先される**（org の値を変えずに、特定の repo だけを別のモデルへ向けられる）。
   値の形は `ai-review.yml` の preflight が検査する（model は英数字と `. _ : / @ + -`、effort は `minimal`〜`max` か
-  `default`〔送らない〕）。形が合わないと local-llm の `preflight` が失敗し、`post_feedback` は投稿しないため、gate は
-  30 分の待ちの上限まで待って「未実施」として通す。接続先に無いモデル名は要求の失敗（「未完了」）になる。どちらも
+  `default`〔送らない〕）。形が合わないと local-llm の `preflight` が失敗し、`post_feedback` は投稿しないため、止めるモードの
+  gate は 30 分の待ちの上限まで待って「未実施」として通す（参考モードの gate は待たない）。接続先に無いモデル名は要求の失敗（「未完了」）になる。どちらも
   gate は止まらないので、変えた後は local-llm の `review` のログ（`API 応答を受信しました` の行）で確かめる
 
 ### 集約の判定（`ai-review-gate`）
@@ -618,7 +624,33 @@ fail-closed。`needs` に並べた provider（codex・antigravity。local-llm �
 失敗にする。gate は `if: always()` で、provider のジョブが失敗・取り消しでも必ず走る（走らずに skipped に
 なると、skipped は必須チェックを満たしてしまうため）。
 
-### local-llm の判定（2026-12-08 から）
+### local-llm のモード（2026-12-11 から）
+
+org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` で、local-llm を参考のレビューにするか、gate を止める形にするかを選ぶ
+（オーナー決定 2026-12-11。受容は「local-llm の判定の受容済み残留リスク」節）。`AI_REVIEW_LOCAL_LLM` と同じく、
+**値は run の作成時のもの**が使われ、repo の同じ名前の変数は org の変数より優先される。
+
+| `AI_REVIEW_LOCAL_LLM_MODE` | gate | local-llm の `review` | 結果の締切 |
+|---|---|---|---|
+| `blocking` 以外（未設定・空を含む。既定。参考モード） | 待たず、PR レビューを読まず、結果で止めない（Summary に「参考のレビュー」と出す） | P0/P1 の指摘では失敗にしない（`advisory: true`。警告を出し、まとめに「参考のレビュー」と書く）。要求の失敗・レビュー未完了は失敗 | なし（`0`） |
+| `blocking`（大文字・小文字は問わない。止めるモード） | 下の「local-llm の判定」（最大 30 分待ち、完走したブロック対象の指摘で失敗） | P0/P1 の指摘で失敗 | 30 分 |
+
+- どちらのモードでも、`review` の timeout（入力 `timeout-minutes`。既定 30 分）と 1 回の要求の上限
+  （`min(timeout-minutes × 60 − 120, 1680)` 秒）は同じ。延ばさない（2026-12-11 のオーナー決定）
+- 参考モードでは結果の締切が無いので、`llm` のランナーの割り当て待ちが長引いた `review` も、始まればそのまま要求を送る
+  （止めるモードのように、締切を過ぎた `review` を要求を送らずに終わらせて割り当て待ちを早く空ける動きは無い）。古い run の
+  local-llm を止めるのは、利用側の wrapper の `concurrency`（新しい push で古い run を取り消す設定）による
+- `blocking` 以外の値（`block` などの誤記を含む）は参考モードとして扱う。未設定・空以外の値なら、gate の待ちの step が
+  警告を出す（値は出さない）。止める形に戻したつもりで戻っていないことに、gate の警告で気付ける
+- 参考モードでは gate が local-llm より先に終わり、local-llm は gate の後も走って結果を PR に投稿する（run は local-llm が
+  終わるまで実行中のまま）。gate を必須チェックにした repo のマージは local-llm を待たない
+- 変数を `blocking` にする・外すときは `gh variable set AI_REVIEW_LOCAL_LLM_MODE --org Fandhe-AI --body blocking --visibility all`・
+  `gh variable delete AI_REVIEW_LOCAL_LLM_MODE --org Fandhe-AI`（org の変数の変更は org のオーナー）
+
+### local-llm の判定（2026-12-08 から。止めるモード）
+
+参考モード（既定）では、gate の 2 つ目の step（`Wait for local-llm result`）は PR レビューを読まずに「参考のレビュー」として
+通す（上の「local-llm のモード」）。以下は止めるモード（`AI_REVIEW_LOCAL_LLM_MODE` が `blocking`）の判定。
 
 `needs` の provider の判定が「全 provider がレビューを実行して通過」で終わったときだけ、gate の 2 つ目の step
 （`Wait for local-llm result`）が local-llm の結果を読む。fork の PR・`skip-branch-prefixes` の一致・`needs` の
@@ -650,6 +682,7 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 | 完了だが数が無い（`blocking=none`） | 通過（未実施・判定不能） |
 | 30 分の上限までに結果が出ない（`llm` のランナーの割り当て待ち・実行中・投稿の失敗） | 通過（未実施）。上限の後に出た結果は見ない |
 | 入力 `local-llm: false` | 待たずに通過（未実施） |
+| org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が `blocking` 以外（run の作成時の値。既定） | 待たず、読まずに通過（参考のレビュー。上の「local-llm のモード」） |
 | org の Actions 変数 `AI_REVIEW_LOCAL_LLM` が `off`（run の作成時の値） | 待たない。出ている結果を 1 回だけ読んで上の行と同じく判定し、無ければ通過（未実施。local LLM の停止） |
 | PR レビューを読めない（権限・不存在）・run 等を特定できない | 通過（未実施・判定不能） |
 
@@ -675,8 +708,8 @@ workflow が決め、利用側の入力からは変えない（local-llm の `mo
 | `collaborators-only` | - | `true` | `ai-review.yml` の同名 input と同じ。満たさない actor では各 provider の `preflight` と `ai-review-gate` が失敗する |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
 | `post-feedback-runner` | - | （空 → private: `gha-light` / public: `ubuntu-latest`） | 資格情報に触れないジョブのうち、各 provider の `preflight` / `post_feedback` の runner（`ai-review-gate` には効かない） |
-| `gate-runner` | - | （空 → private: `gha-light` / public: `ubuntu-latest`） | `ai-review-gate` の runner。単一ラベルまたは JSON 配列。gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有する。`post-feedback-runner` には従わない。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
-| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する） |
+| `gate-runner` | - | （空 → private: `gha-light` / public: `ubuntu-latest`） | `ai-review-gate` の runner。単一ラベルまたは JSON 配列。止めるモードでは gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有する。`post-feedback-runner` には従わない。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。止めるモードでは local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する）。参考モードでは local-llm の `review` も gate も失敗させない |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
@@ -757,7 +790,8 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `collaborators-only` | - | `true` | イベント発生者（`github.actor`）が対象リポジトリに write 以上（admin / maintain / write）の権限を持つ場合、または `allowed-bot-actors` に一致する場合だけレビューする。満たさない場合・判定不能時は `preflight` を失敗させる（fail-closed）。`false` で無効化 |
 | `allowed-bot-actors` | - | `dependabot[bot]` | `collaborators-only` 有効時に権限によらず許可する bot の login（カンマ区切り、完全一致）。各要素は `<name>[bot]` 形式必須で、満たさなければ fail-closed で拒否する（人間のアカウントは入れられない）。空にすると bot も権限判定に回す |
 | `enabled` | - | `true` | `ai-review-multi.yml` の local-llm の一時停止用。`false` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけで、そのときは全ジョブ（`preflight`・`review`・`post_feedback`）を実行しない（各ジョブの `if` で skipped になり、ランナーを要求しない。outputs は fork の PR と同じく `reviewed` が `"false"`・`skip-reason` が空）。呼び出し側のジョブに `if:` を付けて止めると子ジョブに展開されず、check が子ジョブ名（`<ジョブ ID> / preflight` 等）で出ないため、check 名を保ったまま止めるときに使う。ほかの構成で `false` にすると `preflight` が失敗する（skipped は必須チェックを満たすため、必須チェックの対象になりうるレビューは止めさせない） |
-| `result-deadline-minutes` | - | `0` | `ai-review-multi.yml` の local-llm 用の結果の締切（分数。起点は同じ run・attempt のほかの reviewer の最後の総括の投稿時刻〔gate の待ちの開始以前〕、読めなければこの run のきっかけの PR の更新時刻〔同じく以前〕、どちらも読めなければ要求を送らない。`preflight` の開始のほうが早ければそちらを使う。0 は締切なし、0 以外は 5〜1440 の整数）。0 以外にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する）。締切の 3 分前を過ぎてから始まった `review`、または要求の直前に締切まで残り 3 分を切った `review` は要求を送らずに失敗し（`post_feedback` は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi は gate の待ちの上限と同じ 30 を渡す（gate が読まない結果のために `llm` のランナー・接続先を使い続けない） |
+| `result-deadline-minutes` | - | `0` | `ai-review-multi.yml` の local-llm 用の結果の締切（分数。起点は同じ run・attempt のほかの reviewer の最後の総括の投稿時刻〔gate の待ちの開始以前〕、読めなければこの run のきっかけの PR の更新時刻〔同じく以前〕、どちらも読めなければ要求を送らない。`preflight` の開始のほうが早ければそちらを使う。0 は締切なし、0 以外は 5〜1440 の整数）。0 以外にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する）。締切の 3 分前を過ぎてから始まった `review`、または要求の直前に締切まで残り 3 分を切った `review` は要求を送らずに失敗し（`post_feedback` は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi は止めるモード（Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` が `blocking`）では gate の待ちの上限と同じ 30 を渡し（gate が読まない結果のために `llm` のランナー・接続先を使い続けない）、参考モード（既定）では 0 を渡す（gate が待たないため。締切で要求の上限を縮めない） |
+| `advisory` | - | `false` | `ai-review-multi.yml` の local-llm の参考モード用（2026-12-11）。`true` のとき、ブロック対象（`block-priorities`）の指摘があっても `review` を失敗させない（警告を出す。`blocking-count` と状態マーカーの数は従来どおり出し、まとめに「参考のレビュー」と書く。レビュー未完了・実行失敗は従来どおり失敗）。`true` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する。gate の対象になりうるレビューを指摘で失敗させない形にはしない） |
 
 ### Secrets
 
