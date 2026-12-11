@@ -479,6 +479,20 @@ test('codex・antigravity が失敗しても gate は local-llm を待たずに�
   }
 });
 
+test('codex・antigravity の model（codex は effort も）は Actions 変数で上書きでき、無ければ空（ai-review.yml の既定）', () => {
+  // 2026-12-11。変数が無い・空なら '' を渡す（入力の既定も '' で、ai-review.yml の preflight が provider の既定を使う）
+  const codex = jobBlock('codex');
+  assert.deepEqual(codex.filter((l) => /^ {6}model: /.test(l)), ["      model: ${{ vars.AI_REVIEW_CODEX_MODEL || '' }}"]);
+  assert.deepEqual(codex.filter((l) => /^ {6}reasoning-effort: /.test(l)), ["      reasoning-effort: ${{ vars.AI_REVIEW_CODEX_EFFORT || '' }}"]);
+  const ag = jobBlock('antigravity');
+  assert.deepEqual(ag.filter((l) => /^ {6}model: /.test(l)), ["      model: ${{ vars.AI_REVIEW_ANTIGRAVITY_MODEL || '' }}"]);
+  // antigravity の effort は slug の末尾で選ぶ（reasoning-effort を渡すと preflight が失敗する）
+  assert.ok(!ag.some((l) => /^ {6}reasoning-effort:/.test(l)), 'antigravity: reasoning-effort を渡している');
+  // provider ごとの変数を取り違えない
+  assert.ok(!codex.some((l) => /AI_REVIEW_(ANTIGRAVITY|LOCAL_LLM)_/.test(l)), 'codex: 他の provider の変数を読んでいる');
+  assert.ok(!ag.some((l) => /AI_REVIEW_(CODEX|LOCAL_LLM)_/.test(l)), 'antigravity: 他の provider の変数を読んでいる');
+});
+
 test('enabled を渡すのは local-llm だけ（gate の対象の provider は止められない）', () => {
   for (const p of PROVIDERS) {
     assert.ok(!jobBlock(p).some((l) => /^ {6}enabled:/.test(l)), `${p}: enabled を渡している`);

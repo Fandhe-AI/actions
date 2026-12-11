@@ -398,7 +398,8 @@ Google の Antigravity CLI（`agy`）を、ランナーでログインした個�
   `--print-timeout` 切れとして失敗にする。ログには `status`・`finished_reason`・`error` の要約だけを
   出し、`response`・`conversation_id` は出さない
 - **model / effort**: 既定 `gemini-4-neon-medium`（2026-12-07 オーナー判断で全 repo の既定を medium に変更。
-  2026-12-05 のオーナー判断で `gemini-4-neon-low` から始めた）。`model` で上書きできる。
+  2026-12-05 のオーナー判断で `gemini-4-neon-low` から始めた）。`model` で上書きできる。multi では org の
+  Actions 変数 `AI_REVIEW_ANTIGRAVITY_MODEL` で一時的に切り替えられる（2026-12-11。「モデルの切り替え（Actions 変数）」）。
   effort は slug の末尾で選び、`reasoning-effort` は受け付けない（`--effort` と slug の組み合わせは
   確かめていないため）
 - **作業ツリー**: `.agents` に加えて `.agent`・`_agents`・`_agent` を消し（試験で、4 つとも hooks・MCP・
@@ -604,6 +605,32 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   `default`〔送らない〕）。形が合わないと local-llm の `preflight` が失敗し、`post_feedback` は投稿しないため、止めるモードの
   gate は 30 分の待ちの上限まで待って「未実施」として通す（参考モードの gate は待たない）。接続先に無いモデル名は要求の失敗（「未完了」）になる。どちらも
   gate は止まらないので、変えた後は local-llm の `review` のログ（`API 応答を受信しました` の行）で確かめる
+  （変数の一覧は次節「モデルの切り替え（Actions 変数）」）
+
+### モデルの切り替え（Actions 変数）
+
+各 provider の `model`（と effort）は Actions 変数で一時的に切り替えられる（codex・antigravity は 2026-12-11、
+local-llm は 2026-12-10）。変数が無い・空なら、下の既定のまま（codex・antigravity は multi が `''` を渡し、
+`ai-review.yml` の preflight が provider の既定を使う。入力の既定も `''` なので、渡さないのと同じ）。
+
+| provider | 変数 | 既定（変数が無い・空） | 許す値 | 誤った値のとき | 戻し方 |
+|---|---|---|---|---|---|
+| codex | `AI_REVIEW_CODEX_MODEL` | `gpt-6.1-sol` | codex CLI（既定 0.170.0）が受け付ける model（例 `gpt-6.1-sol`・`gpt-6.2-sol`）。形は英数字と `. _ : / @ + -`（128 文字以内） | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_CODEX_MODEL --org Fandhe-AI` |
+| codex | `AI_REVIEW_CODEX_EFFORT` | `low` | `low`・`medium`・`high`・`xhigh`・`max`・`ultra`・`default`（送らずモデル既定） | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_CODEX_EFFORT --org Fandhe-AI` |
+| antigravity | `AI_REVIEW_ANTIGRAVITY_MODEL` | `gemini-4-neon-medium` | `agy models` の slug（`gemini-4-neon-low`・`gemini-4-neon-medium`・`gemini-4-neon-high`。effort は slug の末尾で選び、effort の変数は無い）。形は codex と同じ | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_ANTIGRAVITY_MODEL --org Fandhe-AI` |
+| local-llm | `AI_REVIEW_LOCAL_LLM_MODEL` | `deepseek-v4.1-flash` | 接続先（ゲートウェイ）にあるモデル名。形は codex と同じ | gate は止まらない（local-llm が「未実施」になる。上の「local LLM のモデルの切り替え」） | `gh variable delete AI_REVIEW_LOCAL_LLM_MODEL --org Fandhe-AI` |
+| local-llm | `AI_REVIEW_LOCAL_LLM_EFFORT` | `low` | `minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`default` | 同上 | `gh variable delete AI_REVIEW_LOCAL_LLM_EFFORT --org Fandhe-AI` |
+
+- 設定の例（antigravity の quota が近いときに low へ下げる）: `gh variable set AI_REVIEW_ANTIGRAVITY_MODEL --org Fandhe-AI --visibility all --body gemini-4-neon-low`。
+  戻すときは変数を消す（表の「戻し方」）。消した後に作られた run から既定に戻る
+- **値は run の作成時のもの**が使われる（切り替える前に作られた run は旧い値のまま走る。上の `AI_REVIEW_LOCAL_LLM` と同じ）。
+  **repo の同じ名前の変数は org の変数より優先される**（repo の変数で上書きしているときは `-R Fandhe-AI/<repo>` で消す）
+- codex・antigravity は `ai-review-gate` の `needs` に入る（fail-closed）。誤った値では、multi を使う全 repo の PR の gate が落ちる:
+  - 形が合わない値（空白・引用符を含む、codex の effort が表に無い値など）は `preflight` で失敗する
+    （`skip-branch-prefixes` に一致するブランチでも、skip の判定より前に失敗する）
+  - 形は合うが存在しない model（slug の打ち間違いなど）は、`review` の CLI の実行で失敗する
+  - どちらも gate が失敗するので、変数を消し（または直し）、落ちた PR は変数を直した後に作られた run（新しい push など）で通す。
+    変えた後は、次の run の総括の見出し（``## … PR レビュー（`<model>`）``）か `preflight` の出力 `model` で値を確かめ、`review` の完走も見る
 
 ### 集約の判定（`ai-review-gate`）
 

@@ -387,6 +387,45 @@ test('antigravity: reasoning-effort は失敗（default は省略として通す
   reviews(decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', EFFORT: 'default' }), 'home-dir', '/opt/antigravity');
 });
 
+// ---- multi の Actions 変数によるモデルの切り替え（2026-12-11。AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT・
+// AI_REVIEW_ANTIGRAVITY_MODEL）。変数が無い・空なら multi は '' を渡し、既定のまま ----
+
+test('multi の変数: 空の model・reasoning-effort は既定（codex: gpt-6.1-sol・low / antigravity: gemini-4-neon-medium）', () => {
+  const c = decide({ FIXED_HOME_DIR: 'true', MODEL: '', EFFORT: '' });
+  reviews(c, 'home-dir', '/opt/codex');
+  assert.equal(c.outputs.model, 'gpt-6.1-sol');
+  assert.equal(c.outputs.effort, 'low');
+  const a = decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', MODEL: '' });
+  reviews(a, 'home-dir', '/opt/antigravity');
+  assert.equal(a.outputs.model, 'gemini-4-neon-medium');
+});
+
+test('multi の変数: antigravity は gemini-4-neon-low・high を通す', () => {
+  for (const m of ['gemini-4-neon-low', 'gemini-4-neon-high']) {
+    const r = decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', MODEL: m });
+    reviews(r, 'home-dir', '/opt/antigravity');
+    assert.equal(r.outputs.model, m);
+  }
+});
+
+test('multi の変数: codex の effort は low〜ultra と default を通す', () => {
+  for (const e of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    const r = decide({ FIXED_HOME_DIR: 'true', EFFORT: e });
+    reviews(r, 'home-dir', '/opt/codex');
+    assert.equal(r.outputs.effort, e);
+  }
+  assert.equal(decide({ FIXED_HOME_DIR: 'true', EFFORT: 'default' }).outputs.effort, '');
+});
+
+test('multi の変数: 形の合わない値は preflight で失敗する（skip-branch-prefixes に一致するブランチでも）', () => {
+  const skipBranch = { SKIP_PREFIXES: 'chore/skills-update-', HEAD_REF: 'chore/skills-update-1' };
+  for (const extra of [{}, skipBranch]) {
+    fails(decide({ FIXED_HOME_DIR: 'true', MODEL: 'gpt 6.1', ...extra }), /model input/);
+    fails(decide({ FIXED_HOME_DIR: 'true', EFFORT: 'minimal', ...extra }), /reasoning-effort/);
+    fails(decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', MODEL: 'gemini-4-neon-low ', ...extra }), /model input/);
+  }
+});
+
 test('既存の provider の fixed-home-dir は変わらない', () => {
   reviews(decide({ FIXED_HOME_DIR: 'true' }), 'home-dir', '/opt/codex');
   reviews(decide({ PROVIDER: 'gemini', FIXED_HOME_DIR: 'true' }), 'home-dir', '/opt/gemini');
