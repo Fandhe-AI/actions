@@ -969,7 +969,7 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
   形の合わない値では local-llm が「未実施」になり、`AI_REVIEW_LOCAL_LLM` の `off` と同じ効果になる。根拠は上の `off` と同じ
   （repo の admin が新しく得る権限はない）。モデルの入れ替えを、特定の repo だけで試してから org 全体へ広げるために使う
 - 根拠（2026-12-11 の 2 回目）: ユーザーの指示（「llm も codex・gemini と並行で実行し、時間内にレビューが届き、指摘が
-  ある場合は ai-review-gate を error にする」）。止める指摘は P0/P1 だけ（codex・gemini と同じ基準）、待つ時間は
+  ある場合は ai-review-gate を error にする」）。止める指摘は P0/P1 だけ（codex・antigravity と同じ基準。指示の「gemini」は 2026-12-06 に置き換えた antigravity のこと）、待つ時間は
   「local-llm の開始から 30 分まで」と、ユーザーが選んだ
 - 根拠（2026-12-11 の 1 回目。参考モード）: 過去の PR 10 本で local-llm の候補のモデル（DeepSeek・GLM・Qwen4）が出した
   指摘を、モデル名を伏せて判定した。P0・P1 は計 18 件あり、どれも「マージを止めるほどの重さではない」だった。誤って
