@@ -16,7 +16,10 @@ name: AI PR review multi (reusable)
 # - codex と antigravity（2026-12-06 に gemini から置き換え。#387）。どちらも ai-review.yml の
 #   `fixed-home-dir: true` で、ランナーのコンテナ内の決まったパス（/opt/codex・/opt/antigravity）から
 #   資格情報を読む。GitHub 側の Actions variable・secret で
-#   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する
+#   provider を有効にしない（API_KEY は渡さない）。決まったパスがランナーに無ければ review が失敗する。
+#   model（codex は reasoning-effort も）は org の Actions 変数 AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT・
+#   AI_REVIEW_ANTIGRAVITY_MODEL で変えられる（2026-12-11。無い・空なら ai-review.yml の既定。値は run の作成時のもの・
+#   repo の同名変数が org より優先。誤った値では gate が落ちる）
 # - local-llm（openai-compatible。#368。2026-12-07 に一時停止し、2026-12-08 に再開〔入力 local-llm の既定 true。
 #   false を渡すと ai-review.yml の enabled: false で全ジョブを skipped にし、check は ai-review / local-llm / <子ジョブ名> で出す〕）。ai-review.yml の `fixed-home-dir: true` の
 #   設定ファイル方式で、ランナーのコンテナ内の /opt/llm/llm.json から接続先とキーを読む（GitHub 側の
@@ -168,6 +171,12 @@ jobs:
     with:
       provider: codex
       fixed-home-dir: true
+      # model・effort は org の Actions 変数 AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT で上書きできる（2026-12-11）。
+      # 無い・空なら '' を渡し、ai-review.yml の既定（gpt-6.1-sol・low）のまま（入力の既定も '' で、渡さないのと同じ）。
+      # 値は run の作成時のもの・repo の同名変数が org より優先。値の形は ai-review.yml の preflight が検査する。
+      # codex は gate の needs に入るため、誤った値では全 repo の gate が落ちる（ai-review/README.md「モデルの切り替え」）
+      model: ${{ vars.AI_REVIEW_CODEX_MODEL || '' }}
+      reasoning-effort: ${{ vars.AI_REVIEW_CODEX_EFFORT || '' }}
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}
@@ -179,7 +188,7 @@ jobs:
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
   # Gemini CLI（gemini provider）は OAuth ログインでのリクエストを受け付けなくなったため、Antigravity CLI に
-  # 置き換えた（#382・#387）。model は ai-review.yml の既定（gemini-4-neon-medium）
+  # 置き換えた（#382・#387）。model の既定は ai-review.yml の既定（gemini-4-neon-medium）
   antigravity:
     uses: Fandhe-AI/actions/.github/workflows/ai-review.yml@latest
     permissions:
@@ -188,6 +197,11 @@ jobs:
     with:
       provider: antigravity
       fixed-home-dir: true
+      # model は org の Actions 変数 AI_REVIEW_ANTIGRAVITY_MODEL で上書きできる（2026-12-11。quota が近いときに
+      # gemini-4-neon-low へ一時的に下げるなど）。effort は slug の末尾で選ぶ（reasoning-effort は渡さない）。
+      # 無い・空なら '' を渡し、ai-review.yml の既定のまま。値は run の作成時のもの・repo の同名変数が org より優先。
+      # antigravity は gate の needs に入るため、誤った値では全 repo の gate が落ちる（ai-review/README.md「モデルの切り替え」）
+      model: ${{ vars.AI_REVIEW_ANTIGRAVITY_MODEL || '' }}
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}
