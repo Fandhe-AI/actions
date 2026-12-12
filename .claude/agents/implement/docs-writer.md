@@ -21,7 +21,7 @@ tools: [Read, Write, Edit, Grep, Glob]
 2. 前提条件
 3. セットアップ（Secrets 登録 → ワークフロー例）
 4. Inputs / Outputs テーブル（名前 / 必須 / デフォルト / 説明）
-5. SHA の更新方法
+5. 参照バージョン（`@latest`）
 6. 注意事項
 
 ## 制約

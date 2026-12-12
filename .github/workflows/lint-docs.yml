@@ -4,7 +4,7 @@ name: Docs lint (reusable)
 # commitlint）を束ねた reusable workflow。Fandhe-AI/local-server の check-pr.yml
 # （reviewdog 4 種）・team-hub の ci.yml（editorconfig-checker）・agent-*-skills の
 # npx 直呼びで個別実装されていたものを workflow_call 化して集約したもの。
-# 呼び出し側リポジトリは SHA 固定の薄い wrapper から使う:
+# 呼び出し側リポジトリは薄い wrapper から使う（参照は `@latest`）:
 #
 #   jobs:
 #     lint-docs:

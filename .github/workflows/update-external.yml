@@ -3,7 +3,7 @@ name: Update external sources (reusable)
 # 外部ソース（submodule 参照 / エージェントスキル）の定期更新を束ねた reusable workflow。
 # Fandhe-AI/agent-cli-skills の update-external.yml で構築・強化した内容（同リポジトリの
 # イシュー #244 / #247 / #250 / #251）を workflow_call 化して移設したもの。
-# 呼び出し側リポジトリは SHA 固定の薄い wrapper から使う:
+# 呼び出し側リポジトリは薄い wrapper から使う（参照は他の Fandhe-AI/actions と同じく `@latest`）:
 #
 #   jobs:
 #     update-external:
@@ -24,8 +24,8 @@ name: Update external sources (reusable)
 # auto-merge-immediate-fallback の fail-open が 19 リポ）。
 #
 # reusable 化すると下流が持つのは wrapper 1 ファイルだけになり、強化はこのファイルの
-# 更新だけで全リポへ届く（wrapper の pin SHA 更新は別途必要。README の「pin SHA の
-# 更新」節を参照）。
+# 更新だけで全リポへ届く（wrapper は `@latest` で参照するため、呼び出し側での参照の更新は
+# 不要。README の「参照バージョン」節を参照）。
 #
 # --------------------------------------------------------------------------
 # 呼び出し側の差分をどこで吸収するか
@@ -530,11 +530,9 @@ jobs:
         # 残った過去日付の PR は常に superseded になる。最新日付の 1 件だけ残して閉じる。
         #
         # composite action ではなく本 workflow のジョブステップとして実装している。
-        # composite action は本ファイルから別 SHA で pin されており、action.yml を
-        # 編集しても pin を上げるまで実行内容が変わらない。しかも未知の input は警告
-        # のみで job が緑のまま素通りするため「緑なのに機能しない」状態を作りやすい
-        # （skills-version の注記と同じ理由）。ここに置けば pin と無関係に本体と
-        # 同じコミットで動く。
+        # composite action は未知の input が警告のみで job が緑のまま素通りする
+        # ため「緑なのに機能しない」状態を作りやすい（skills-version の注記と同じ
+        # 理由）。ここに置けば本体と同じファイルで完結する。
         #
         # always() は先行ステップが失敗しても後片付けを走らせるため。今日の PR 作成が
         # 失敗した場合でも newest は前日ブランチに解決されて保持されるため、唯一の
@@ -719,7 +717,7 @@ jobs:
           # 既定の true は書き込み PAT を .git/config の資格情報として残すため、
           # 後続で走る外部 npm パッケージ (`npx skills`) とその依存が本リポへの
           # push 権限を握れてしまう。skills-update は push 前に origin を自前の
-          # AUTH_URL へ張り替える実装（pin 先 action.yml の Commit and push branch
+          # AUTH_URL へ張り替える実装（呼び先 action.yml の Commit and push branch
           # ステップで実測確認）なので、資格情報を残さなくても push は成立する。
           # submodule ジョブ側は private submodule の fetch に checkout の資格情報を
           # 使うため既定のままとする（対称化しないこと）。
@@ -766,12 +764,12 @@ jobs:
           # skills CLI のバージョン固定。latest 追従だと上流リリースで挙動が
           # 無告知に変わるため明示する。1.5.22 は固定時点の npm latest と同一
           # （`npm view skills version` → 1.5.22 を 2026-08-16 に実測）。
-          # input 名は pin 先 SHA の action.yml で実在確認済み（未知の input は
+          # input 名は確認時点の action.yml で実在確認済み（未知の input は
           # 警告のみで job が緑のまま素通りし固定が無効化されるため要検証）。
           # node-version と同じく集中管理項目とし、呼び出し側では上書きさせない。
           skills-version: '1.5.22'
           # 更新対象スキルの限定。空（既定）なら composite action 側が全スキル更新へ倒す。
-          # input 名は pin 先 SHA fed9c07 の action.yml で実在確認済み
+          # input 名は確認時点（commit fed9c07）の action.yml で実在確認済み
           # （未知の input は警告のみで job が緑のまま素通りするため、透過は必ず実在確認とセット）。
           skills: ${{ inputs.skills }}
           # auto-merge の ON/OFF。理由は submodule ジョブ側の注記を参照。
