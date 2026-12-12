@@ -20,6 +20,11 @@ name: AI PR review multi (reusable)
 #   model（codex は reasoning-effort も）は org の Actions 変数 AI_REVIEW_CODEX_MODEL・AI_REVIEW_CODEX_EFFORT・
 #   AI_REVIEW_ANTIGRAVITY_MODEL で変えられる（2026-12-11。無い・空なら ai-review.yml の既定。値は run の作成時のもの・
 #   repo の同名変数が org より優先。誤った値では gate が落ちる）。
+#   再 push のレビュー（2026-12-12）: pull_request の synchronize の 1 回目の試行（github.run_attempt が 1）では、
+#   AI_REVIEW_CODEX_MODEL_REPUSH・AI_REVIEW_CODEX_EFFORT_REPUSH・AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH があればそちらを使う
+#   （無い・空なら上の通常の変数にそろえる）。opened・reopened・ready_for_review・workflow_dispatch と、手動の再実行
+#   （re-run は元の event を引き継ぐため run_attempt で区別する）は最初のレビューとして通常の変数を使う。
+#   github.event は呼び出し元（wrapper）の event のまま reusable workflow へ渡る。local-llm は対象外
 #   provider の一時無効化（2026-12-11。枠切れ・障害のときだけオーナーが使う非常用のスイッチ）: org の Actions 変数
 #   AI_REVIEW_DISABLED_PROVIDERS が codex・antigravity の名前 1 つと一致するときだけ、その provider を enabled: false で
 #   走らせず、gate の判定から外す（Summary に「無効化中」）。両方を外す値は gate が失敗にし、名前 1 つと一致しない値は
@@ -184,8 +189,10 @@ jobs:
       # 無い・空なら '' を渡し、ai-review.yml の既定（gpt-6.1-sol・low）のまま（入力の既定も '' で、渡さないのと同じ）。
       # 値は run の作成時のもの・repo の同名変数が org より優先。値の形は ai-review.yml の preflight が検査する。
       # codex は gate の needs に入るため、誤った値では全 repo の gate が落ちる（ai-review/README.md「モデルの切り替え」）
-      model: ${{ vars.AI_REVIEW_CODEX_MODEL || '' }}
-      reasoning-effort: ${{ vars.AI_REVIEW_CODEX_EFFORT || '' }}
+      # 再 push のレビュー（pull_request の synchronize の 1 回目の試行。2026-12-12）では、_REPUSH の変数があればそちらを使う
+      # （無い・空なら通常の変数にそろえる。判定の式は 3 か所で同じ。上のヘッダー「再 push のレビュー」）
+      model: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.AI_REVIEW_CODEX_MODEL_REPUSH || vars.AI_REVIEW_CODEX_MODEL || '' }}
+      reasoning-effort: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.AI_REVIEW_CODEX_EFFORT_REPUSH || vars.AI_REVIEW_CODEX_EFFORT || '' }}
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}
@@ -212,7 +219,8 @@ jobs:
       # gemini-4-neon-low へ一時的に下げるなど）。effort は slug の末尾で選ぶ（reasoning-effort は渡さない）。
       # 無い・空なら '' を渡し、ai-review.yml の既定のまま。値は run の作成時のもの・repo の同名変数が org より優先。
       # antigravity は gate の needs に入るため、誤った値では全 repo の gate が落ちる（ai-review/README.md「モデルの切り替え」）
-      model: ${{ vars.AI_REVIEW_ANTIGRAVITY_MODEL || '' }}
+      # 再 push のレビューでは AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH があればそちらを使う（codex と同じ判定の式）
+      model: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH || vars.AI_REVIEW_ANTIGRAVITY_MODEL || '' }}
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}

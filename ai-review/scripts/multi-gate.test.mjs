@@ -481,16 +481,71 @@ test('codex・antigravity が失敗しても gate は local-llm を待たずに�
 
 test('codex・antigravity の model（codex は effort も）は Actions 変数で上書きでき、無ければ空（ai-review.yml の既定）', () => {
   // 2026-12-11。変数が無い・空なら '' を渡す（入力の既定も '' で、ai-review.yml の preflight が provider の既定を使う）
+  // 2026-12-12 から、再 push のレビュー（synchronize の 1 回目の試行）では _REPUSH の変数を先に見る（下のテスト）
   const codex = jobBlock('codex');
-  assert.deepEqual(codex.filter((l) => /^ {6}model: /.test(l)), ["      model: ${{ vars.AI_REVIEW_CODEX_MODEL || '' }}"]);
-  assert.deepEqual(codex.filter((l) => /^ {6}reasoning-effort: /.test(l)), ["      reasoning-effort: ${{ vars.AI_REVIEW_CODEX_EFFORT || '' }}"]);
+  assert.deepEqual(codex.filter((l) => /^ {6}model: /.test(l)), [`      model: \${{ ${repushExpr('AI_REVIEW_CODEX_MODEL')} }}`]);
+  assert.deepEqual(codex.filter((l) => /^ {6}reasoning-effort: /.test(l)), [`      reasoning-effort: \${{ ${repushExpr('AI_REVIEW_CODEX_EFFORT')} }}`]);
   const ag = jobBlock('antigravity');
-  assert.deepEqual(ag.filter((l) => /^ {6}model: /.test(l)), ["      model: ${{ vars.AI_REVIEW_ANTIGRAVITY_MODEL || '' }}"]);
+  assert.deepEqual(ag.filter((l) => /^ {6}model: /.test(l)), [`      model: \${{ ${repushExpr('AI_REVIEW_ANTIGRAVITY_MODEL')} }}`]);
   // antigravity の effort は slug の末尾で選ぶ（reasoning-effort を渡すと preflight が失敗する）
   assert.ok(!ag.some((l) => /^ {6}reasoning-effort:/.test(l)), 'antigravity: reasoning-effort を渡している');
   // provider ごとの変数を取り違えない
   assert.ok(!codex.some((l) => /AI_REVIEW_(ANTIGRAVITY|LOCAL_LLM)_/.test(l)), 'codex: 他の provider の変数を読んでいる');
   assert.ok(!ag.some((l) => /AI_REVIEW_(CODEX|LOCAL_LLM)_/.test(l)), 'antigravity: 他の provider の変数を読んでいる');
+});
+
+// ---- 再 push のレビューの model・effort（2026-12-12。AI_REVIEW_*_REPUSH） ----
+// 判定は pull_request の synchronize の 1 回目の試行だけ。re-run は元の event を引き継ぐため run_attempt で最初のレビュー扱いにする
+
+function repushExpr(base) {
+  return `github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.${base}_REPUSH || vars.${base} || ''`;
+}
+
+// with: の値の式（==・&&・||・文字列・github.*・vars.* だけ）を Actions と同じ規則で評価する。
+// && / || は JS と同じく値を返し、空文字は偽。無い変数・プロパティは空文字（Actions の vars も無いと空文字）
+function evalWith(line, ctx) {
+  const m = /^\s*[a-z-]+: \$\{\{ (.*) \}\}$/.exec(line);
+  assert.ok(m, `式の形ではない: ${line}`);
+  const src = m[1];
+  assert.match(src, /^(?:\s|==|&&|\|\||'[^']*'|(?:github|vars)(?:\.[A-Za-z_][A-Za-z0-9_]*)+)+$/, `想定外のトークン: ${src}`);
+  const get = (path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx) ?? '';
+  const js = src.replace(/\b(?:github|vars)(?:\.[A-Za-z_][A-Za-z0-9_]*)+/g, (p) => `get(${JSON.stringify(p)})`).replace(/==/g, '===');
+  return new Function('get', `return (${js});`)(get);
+}
+
+const withLine = (job, key) => jobBlock(job).find((l) => l.startsWith(`      ${key}: `));
+const ctxOf = (action, attempt, vars, eventName = 'pull_request') => ({ github: { event_name: eventName, event: action === undefined ? {} : { action }, run_attempt: attempt }, vars });
+
+test('再 push: synchronize の 1 回目の試行だけ _REPUSH を使い、それ以外は通常の変数（最初のレビュー）', () => {
+  const cases = [
+    ['codex', 'model', 'AI_REVIEW_CODEX_MODEL'],
+    ['codex', 'reasoning-effort', 'AI_REVIEW_CODEX_EFFORT'],
+    ['antigravity', 'model', 'AI_REVIEW_ANTIGRAVITY_MODEL'],
+  ];
+  for (const [job, key, base] of cases) {
+    const line = withLine(job, key);
+    const both = { [base]: 'first', [`${base}_REPUSH`]: 'repush' };
+    assert.equal(evalWith(line, ctxOf('synchronize', '1', both)), 'repush', `${job} ${key}: synchronize`);
+    for (const a of ['opened', 'reopened', 'ready_for_review', undefined]) {
+      assert.equal(evalWith(line, ctxOf(a, '1', both)), 'first', `${job} ${key}: ${a}`);
+    }
+    // 手動の再実行（元の event の synchronize を引き継ぐ）は最初のレビュー扱い
+    assert.equal(evalWith(line, ctxOf('synchronize', '2', both)), 'first', `${job} ${key}: re-run`);
+    // workflow_dispatch など pull_request 以外
+    assert.equal(evalWith(line, ctxOf('synchronize', '1', both, 'pull_request_target')), 'first', `${job} ${key}: 他の event`);
+    // _REPUSH が無い・空なら通常の変数にそろえる（今の挙動を変えない）
+    assert.equal(evalWith(line, ctxOf('synchronize', '1', { [base]: 'first' })), 'first', `${job} ${key}: _REPUSH 無し`);
+    assert.equal(evalWith(line, ctxOf('synchronize', '1', { [base]: 'first', [`${base}_REPUSH`]: '' })), 'first', `${job} ${key}: _REPUSH 空`);
+    // _REPUSH だけあるときは最初のレビューは既定（''）のまま
+    assert.equal(evalWith(line, ctxOf('opened', '1', { [`${base}_REPUSH`]: 'repush' })), '', `${job} ${key}: 通常の変数無し`);
+    assert.equal(evalWith(line, ctxOf('synchronize', '1', {})), '', `${job} ${key}: 変数無し`);
+  }
+});
+
+test('再 push: local-llm は _REPUSH を読まず、antigravity に reasoning-effort を足さない', () => {
+  assert.ok(!jobBlock('local-llm').some((l) => /_REPUSH/.test(l)), 'local-llm が _REPUSH を読んでいる');
+  assert.ok(!jobBlock('antigravity').some((l) => /reasoning-effort|AI_REVIEW_ANTIGRAVITY_EFFORT/.test(l)), 'antigravity に effort の指定がある');
+  assert.ok(!jobBlock('ai-review-gate').some((l) => /_REPUSH/.test(l)), 'gate が _REPUSH を読んでいる');
 });
 
 // ---- provider の一時無効化（2026-12-11。org の Actions 変数 AI_REVIEW_DISABLED_PROVIDERS） ----
