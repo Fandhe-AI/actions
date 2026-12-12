@@ -628,8 +628,11 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
   戻すときは変数を消す（表の「戻し方」）。消した後に作られた run から既定に戻る
 - **再 push のレビュー**（2026-12-12。`_REPUSH` の 3 つ）: wrapper の event が `pull_request` の `synchronize` で、
   run の 1 回目の試行（`github.run_attempt` が 1）のときだけ、`_REPUSH` の変数があればそちらを使う（無い・空なら通常の変数にそろえる。
-  通常の変数も無ければ既定）。`opened`・`reopened`・`ready_for_review`・`workflow_dispatch` と手動の再実行
-  （re-run は元の event を引き継ぐので `run_attempt` で区別する）は最初のレビューとして通常の変数を使う。
+  通常の変数も無ければ既定）。`opened`・`reopened`・`ready_for_review`・`workflow_dispatch` は最初のレビューとして通常の変数を使う。
+  re-run は元の event を引き継ぐので `run_attempt` で区別する。「全 job の re-run」は `preflight`（`ai-review.yml`。`review` は
+  `preflight` に依存する）も走り直して `run_attempt` が 2 以上になるため、最初のレビューの設定（通常の変数）になる。
+  「失敗した job だけの re-run」は成功済みの `preflight` を走り直さないので、1 回目の値のまま（再 push の run なら `_REPUSH` の値）に
+  なる見込み（未確認）。medium で見直したいときは全 job を re-run する。
   判定は multi の `with:` の式だけで行い、API は呼ばない（`github.event` は呼び出し元の wrapper の event のまま渡る）。
   そのため、最初の run が取り消し（`cancel-in-progress`）・失敗のまま次の push が来ると、その PR は最初のレビューの設定を一度も
   使わずに再 push の設定でレビューされる（イベントだけで判定し、前のレビューの有無は見ない）。local-llm は対象外。
