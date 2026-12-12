@@ -63,9 +63,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   **`Fandhe-AI/actions`（自リポジトリ）への参照は例外で、可変タグ `@latest` を使う**
   （オーナー判断。pin の手動更新コストを避けるための組織方針であり、`@latest` への
   統一を指摘しない）。`latest` は `.github/workflows/move-latest-tag.yml` が main への
-  push ごとに付け替える。**ただし `crates-release.yml` の呼び出し側だけは 40 桁のコミット SHA 固定が
-  正しく、`@latest` への統一を指摘しない**（Trusted Publishing が `job_workflow_ref` を見ないため。
-  `docs/crates-release.md` §7.2）
+  push ごとに付け替える。`crates-release.yml` の呼び出し側も `@latest` で、例外は無い（2026-12-06 の
+  40 桁 SHA 固定の例外は 2026-12-11 のオーナー判断で撤回。`docs/crates-release.md` §7.2）
 - **権限最小化（P0/P1）**: ジョブ・ステップの `permissions` は必要最小限を明示する。
   `write` 権限の追加・`GITHUB_TOKEN` で足りる箇所への PAT 要求・secrets の注入範囲拡大は
   根拠なしなら P0、根拠付きでも要精査（P1）
@@ -102,7 +101,7 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   workflow 本体へハードコードしない。リポジトリ差は inputs（デフォルト値付き）で吸収する
 - **後方互換性（P1）**: 既存 inputs / outputs / secrets の改名・削除・意味変更は破壊的変更。
   消費側は `@latest` で参照し、`latest` は main への push で先端へ移るため、マージすると
-  全消費側へ即時に影響する（`crates-release` は SHA 固定のため、呼び出し側の SHA 更新時に出る）。PR に影響範囲（消費側リポジトリと必要な追随変更）を明記する。
+  全消費側へ即時に影響する。PR に影響範囲（消費側リポジトリと必要な追随変更）を明記する。
   互換の追加（デフォルト値付き input の追加）を優先する
 - **README 規約（P1）**: 各アクションの README は統一構造（概要 / 前提条件 /
   セットアップ / Inputs テーブル / SHA の更新方法 / 注意事項）に従う（`CLAUDE.md`）。

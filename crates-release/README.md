@@ -17,7 +17,7 @@ cksum が一致するものは飛ばし、429 は `rate-limit-*` で再試行す
 
 - 呼び出し側は `workflow_dispatch` だけで起動する。
 - `workspace-dir`（Cargo の workspace のルート）に `Cargo.lock` をコミットしておく。無いと各ジョブの設定の検査で固定文で失敗し、公開へ進まない（`Cargo.lock` をコミットしないリポジトリは非対応。`cargo generate-lockfile` で作ってコミットしてから移る。設計文書 §6.7）。
-- 呼び出し側は 40 桁のコミット SHA で固定して参照する（`@latest` は使わない。理由は設計文書 §7.2）。
+- 呼び出し側は他の `Fandhe-AI/actions` と同じく `@latest` で参照する（2026-12-11 に SHA 固定の例外を撤回。設計文書 §7.2）。
 - `concurrency` は reusable workflow のトップレベルでは機能しないため、呼び出し側で設定する。
 - `mode: publish` では承認したコミットの 40 桁 SHA を `expected_sha` に渡し、`github.sha` と一致すること。
 - `mode: publish` は呼び出し側の default branch（`refs/heads/<default branch>`）から起動したときだけ進む。他のブランチ・タグからは認証より前に固定文で失敗する（追加の権限は要らない。`mode: dry-run-only` は ref を見ない）。
@@ -154,8 +154,8 @@ Trusted Publishing の登録（リポジトリ・`release.yml`・environment）�
 
 承認と再開: environment の承認は呼び出しごとの publish ジョブで求められる見込み（未確認。設計 §10）。前の呼び出しが
 失敗したら「Re-run failed jobs」で再開する。後ろの呼び出しも依存として再実行される見込み（未確認）で、公開済みは飛ばされる。
-既存の呼び出し側が固定している SHA が #491〜#493 を含まないときは、SHA を上げてから効く。`auth: oidc` で上げる PR には
-`crates-io-owners` の追加が要る。
+既存の呼び出し側は `@latest` で参照するので、#491〜#493 は本リポジトリへのマージ後の次の run から効く。`auth: oidc` の
+呼び出し側には、先に `crates-io-owners` の追加が要る。
 
 ### 4. 実行する
 
@@ -201,19 +201,18 @@ Trusted Publishing の登録（リポジトリ・`release.yml`・environment）�
 
 ## 参照バージョン
 
-他のアクションと異なり `@latest` ではなく、40 桁のコミット SHA で固定する（設計文書 §7.2）。
+他のアクションと同じく `@latest`（`latest` は main への push ごとに付け替わる）。2026-12-06 に決めた
+40 桁のコミット SHA で固定する例外は、2026-12-11 に撤回した（ユーザー判断。理由は「Fandhe-AI org のものは安全とする」。
+設計文書 §7.2）。
 
-SHA の取得（`main` の最新のコミットを使う場合）:
-
-```sh
-gh api repos/Fandhe-AI/actions/commits/main --jq .sha
+```yaml
+uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@latest
 ```
 
-更新するときは、呼び出し側のワークフローの `uses: ...crates-release.yml@<SHA>` の SHA を上のコマンドで得た
-新しい 40 桁の値に書き換え、PR でレビューしてからマージする。
-
-`@latest` にしない理由: Trusted Publishing は `job_workflow_ref` を見ないため、`@latest` だと本リポジトリの
-変更が各リポジトリの公開権限の下でそのまま動く。SHA で固定すれば変更は呼び出し側の PR を経てから効く。
+tools（スクリプト）は `job.workflow_sha` から取得するので、`@latest` で呼んでも、解決されたコミットの
+workflow とスクリプトが組で動く。Trusted Publishing は `job_workflow_ref` を見ないため、本リポジトリの main の
+変更は、各リポジトリの公開権限の下で次の公開からそのまま動く（org の中のものは安全とする判断で受け入れた）。
+呼び出し側の防御は `expected_sha`・environment の保護ルール・リポジトリへの書き込み権限である。
 
 ## 注意事項
 
@@ -227,7 +226,7 @@ gh api repos/Fandhe-AI/actions/commits/main --jq .sha
 - 複数件を公開するときの `publish-timeout-minutes` は、`1320 + 件数 × (310 + 1360 + 取り直し 90) + 240` 秒（最悪値。通常はずっと短い。分に直して切り上げる。上限 360）を目安に、件数に合わせて引き上げる。予算が足りなければ公開を始めずに止まり、Re-run failed jobs で続きから再開する（公開済みは飛ばされる）。
 - `auth: oidc` のトークンは 30 分有効。`cargo publish` の直前に残りが足りなければ、スクリプトが ID トークンを要求して crates.io のトークンを取り直す（`id-token: write` の範囲内。追加の権限・secret は不要）。取り直せないとき（ID トークンを要求できない・要求や交換の失敗・取り直しの上限）だけ、公開を始めずに止まり、Re-run failed jobs で再開する。`auth: token` では取り直さない。設計は `docs/crates-release.md` §6.6。
 - owner の照合は「対象クレートの全 owner が `crates-io-owners` に含まれる」ことを見る（部分集合。期待の一部が owner に居なくてもよいが、期待外の owner が 1 人でもいれば失敗）。crates.io の owner を変えたら `crates-io-owners` も同時に更新する。`auth: oidc` で crates.io に無いクレートは失敗する（初回公開は手元から。`docs/crates-release.md` §12.6）。通ったときは `owners verified: N crate(s)` を 1 行出す（N は照合したクレート数。飛ばしたクレートは数えない。owner の値は出さない）。設計は `docs/crates-release.md` §7.7。
-- この入力を足す前の SHA から更新する呼び出し側（`auth: oidc`）は、SHA を上げる PR で `crates-io-owners` を足す必要がある（足さないと `mode: publish` が先頭で失敗する）。
+- `auth: oidc` の呼び出し側は `crates-io-owners` を書く必要がある。`@latest` なので、この入力を足したマージの後は、書いていない呼び出し側の `mode: publish` が先頭で失敗する。
 - 新規クレートの初回公開のレート制限（429）は、手元の初回公開（§12.6）で当たる。共通ワークフローの 429 の再試行は、既存クレートの新しい版の公開に効く。
 - 雛形のファイル名（`release.yml`）を変えたり `release-all.yml` のように別ファイルへ分けたりしない（Trusted Publishing の登録が 1 本に対応する）。複数 workspace の雛形（`release.multi-workspace.yml`）も呼び出し側では `release.yml` として置く。
 

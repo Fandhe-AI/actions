@@ -11,7 +11,7 @@
 | 起動 | 呼び出し側は `workflow_dispatch` だけで起動する。タグの push による起動（移行前の fandhe-backend）はやめた | ユーザー判断（2026-12-06） |
 | 承認 SHA | `expected_sha` は `mode: publish` で必須。`github.sha` と一致しなければ全ジョブを止める | ユーザー判断（2026-12-06） |
 | 公開を許す ref | `mode: publish` は呼び出し側の default branch からだけ（共通側の `guard-inputs.sh` で固定。入力にしない）。environment の保護の確認は共通側に入れず、呼び出し側の guard を推奨する（§7.4） | #480（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
-| 参照 | 呼び出し側は 40 桁のコミット SHA で固定する。本リポジトリの「`@latest` で参照する」規約に、本ワークフローだけの例外を設ける（理由は §7.2） | ユーザー判断（2026-12-06） |
+| 参照 | 呼び出し側は他の `Fandhe-AI/actions` の参照と同じく `@latest` で参照する。2026-12-06 に決めた「40 桁のコミット SHA で固定する」例外は撤回した（理由は §7.2） | ユーザー判断（2026-12-11）。2026-12-06 の SHA 固定の例外を撤回 |
 | 認証 | OIDC（Trusted Publishing。`rust-lang/crates-io-auth-action`）とトークン（`CARGO_REGISTRY_TOKEN`）の両方に対応する。Phase 3（#418）で全呼び出し側を `auth: oidc` に移した（2026-12-07）。`auth: token` は移行用に残す（org secret の `CARGO_REGISTRY_TOKEN` は削除済み）。新規クレートの初回公開は共通ワークフローを通さない（§12.6） | ユーザー判断（2026-12-06） |
 | action の固定 | 使う action はすべて 40 桁 SHA で固定する。可変参照の action は `GITHUB_PATH` / `GITHUB_ENV` で後続の cargo を差し替え、ダイジェストの照合や dry-run を偽装できるため（fandhe-frontend #3925 と同じ理由）。`Fandhe-AI/actions` の composite action（`rust-toolchain-setup` など）も使わない | #397 |
 | 複数の workspace | 1 回の呼び出しで扱う workspace は 1 つ。workspace ごとに呼び出しを分け、順序・条件の推奨形を雛形 `release.multi-workspace.yml` と README で固める。workflow は変えない（§9.1） | #479（エージェントの既定案。issue の決定事項により owner の承認を待たずに進めた、元に戻せる技術判断） |
@@ -87,7 +87,7 @@ jobs:
     permissions: # この権限がそのまま publish ジョブの権限になる（§7.5）
       contents: read
       id-token: write # auth: oidc のときだけ。auth: token では contents: read だけにする
-    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁の SHA> # main YYYY-MM-DD
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@latest
     with:
       crates: ${{ inputs.crate }}
       version: ${{ inputs.version }}
@@ -101,7 +101,7 @@ jobs:
     #   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 ```
 
-SHA は `gh api repos/Fandhe-AI/actions/commits/main --jq .sha` で取得し、呼び出し側の PR で更新する。
+`@latest` は main への push ごとに付け替わる（`.github/workflows/move-latest-tag.yml`）。呼び出し側に SHA の更新は要らない。tools（スクリプト）は `job.workflow_sha` から取得するので、`@latest` で呼んでも、解決されたコミットの workflow とスクリプトで動く（§4.1 の 1）。
 
 ### 3.2 入力
 
@@ -473,7 +473,7 @@ B は §7.1 の「公開するコード・`Cargo.lock` は `expected_sha` で固
 - `config-guard.sh`: `workspace-dir/Cargo.lock` が無ければ `Cargo.lock is not found in workspace-dir (…)`、あるが通常ファイルでない（symlink・ディレクトリ）なら `workspace-dir/Cargo.lock must be a regular file`。symlink を拒むのは checkout の外のファイルを読ませないため。
 - `resolve.sh`: `cargo metadata` の `workspace_root` を物理パスにしたものが `workspace-dir` と一致しなければ `workspace-dir must be the root of the Cargo workspace` で失敗する。Cargo は lockfile を workspace のルートから読むので、`workspace-dir` が祖先の workspace のメンバーだと、検査した `Cargo.lock` は使われない。これまでも、メンバーが `workspace-dir` の外なら失敗していた（§4.2）。新たに止まるのは、祖先の仮想 workspace の全メンバーが `workspace-dir` の配下にある構成だけ。
 
-呼び出し側は、移行の前に `cargo generate-lockfile` で `Cargo.lock` を作ってコミットする。呼び出し側は SHA で固定しているので、この変更は SHA を上げる PR から効く。
+呼び出し側は、移行の前に `cargo generate-lockfile` で `Cargo.lock` を作ってコミットする。呼び出し側は `@latest` で参照するので、この変更は本リポジトリへのマージ後の次の run から効く。
 
 ## 7. 信頼モデル
 
@@ -481,23 +481,26 @@ B は §7.1 の「公開するコード・`Cargo.lock` は `expected_sha` で固
 
 | 対象 | 取得元 | 固定のしかた |
 |---|---|---|
-| 本ワークフロー | `Fandhe-AI/actions` | 呼び出し側の `uses:` の 40 桁の SHA |
-| スクリプト | 同上 | `job.workflow_sha`（呼び出し側が固定した SHA と同じコミット） |
+| 本ワークフロー | `Fandhe-AI/actions` | 呼び出し側の `uses:` の `@latest`（解決されたコミットが `job.workflow_sha`） |
+| スクリプト | 同上 | `job.workflow_sha`（`@latest` が解決されたコミット。本ワークフローと同じ） |
 | `actions/checkout`・`crates-io-auth-action` | 第三者 | 本ワークフローの中の 40 桁の SHA |
 | 公開するコード・`Cargo.lock`（必須。§6.7）・設定・呼び出し側のスクリプト | 呼び出し側 | `expected_sha` = `github.sha` |
 | ツールチェーン | rustup（runner に導入済み） | 呼び出し側の `rust-toolchain.toml`（任意で sha256 を固定） |
 
-### 7.2 呼び出し側を SHA で固定する理由
+### 7.2 呼び出し側の参照（`@latest`。SHA 固定の例外は 2026-12-11 に撤回）
 
-- crates.io の Trusted Publishing は、どの reusable workflow が動いたか（`job_workflow_ref`）を見ない（§7.3）。`@latest` のままだと、本リポジトリの main に入った変更が、各リポジトリの `id-token: write` と environment の下で、次の公開からそのまま動く。誤りでも侵害でも、全リポジトリの全クレートの公開物を差し替えられる。
-- SHA で固定すれば、本ワークフローの変更は呼び出し側の PR（SHA の更新）を経てから効く。差分は呼び出し側のレビューで見える。
-- GitHub の文書も「Using the commit SHA is the safest option for stability and security.」とする（[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)）。
-- 代わりに SHA の更新の手間が増える。公開は頻度が低く、更新を急ぐ必要がない処理なので受け入れる。
+決定: ユーザー判断（2026-12-11）。2026-12-06 の「呼び出し側は 40 桁のコミット SHA で固定する」例外を撤回した。理由は「Fandhe-AI org のものは安全とする」。`Fandhe-AI/actions` への参照は例外なく `@latest`（組織の方針。2026-08-18）に揃える。
 
-この例外は本ワークフローだけに適用する。次の規約の文書に例外を書いた（#406）。
+- 撤回した例外の理由は、crates.io の Trusted Publishing が、どの reusable workflow が動いたか（`job_workflow_ref`）を見ないこと（§7.3）だった。`@latest` では、本リポジトリの main に入った変更が、各リポジトリの `id-token: write` と environment の下で、次の公開からそのまま動く。誤りでも侵害でも、全リポジトリの全クレートの公開物を差し替えられる。この事実は変わらず、本リポジトリの main への変更が公開に直接効くことを、org の中のものは安全とする判断で受け入れた。
+- tools（スクリプト）は `job.workflow_sha` から取得する（§4.1 の 1）。`@latest` で呼んでも、`latest` タグが解決されたコミットの workflow とスクリプトが組で動き、片方だけ別の版になることは無い。
+- 互換のない変更は呼び出し側の次の公開から効く。入力の改名・削除・意味の変更は、本リポジトリの PR に消費側と必要な追随変更を書く（`AGENTS.md` §3 の「後方互換性」）。
+- 呼び出し側に残る防御は、`expected_sha`（承認したコミットの照合。§3.4）、environment の保護ルール（承認者・ブランチの制限。§7.4）、呼び出し側のリポジトリへの書き込み権限である。
+- 第三者の action（`actions/checkout`・`crates-io-auth-action`）の 40 桁 SHA での固定は変えない（§1 の「action の固定」）。
+
+参照の方針は次の文書に書いた（#406 で例外を書き、2026-12-11 に撤回の形へ直した）。
 
 - `CLAUDE.md` の「利用側の参照方法」
-- `AGENTS.md` §1 の「アクション参照」（AI レビューの基準。base の版が読まれるので、#406 より前に呼び出し側の SHA 固定を持ち込む PR があると指摘されうる）
+- `AGENTS.md` §1 の「アクション参照」（AI レビューの基準）
 - `.claude/rules/coding-actions.md` の「利用側の参照」
 
 ### 7.3 Trusted Publishing が照合するもの
@@ -511,7 +514,7 @@ crates.io の実装（[`trustpub/tokens/exchange`](https://github.com/rust-lang/
 
 reusable workflow の中のジョブでも、`repository` と `workflow_ref` は呼び出し側のもの（GitHub の [OIDC with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)）。したがって登録は「呼び出し側のリポジトリ・`release.yml`・environment 名」で、本ワークフローのファイルは登録しない。実機では未確認（§10）。
 
-帰結として、crates.io から見ると呼び出し側の `release.yml` を書き換えられる者は誰でも公開できる。呼び出し側のリポジトリへの書き込み権限と environment の保護ルール（承認者・ブランチの制限）が防御で、本ワークフローの SHA 固定は本リポジトリ側の変更から守るためのもの。
+帰結として、crates.io から見ると呼び出し側の `release.yml` を書き換えられる者は誰でも公開できる。呼び出し側のリポジトリへの書き込み権限と environment の保護ルール（承認者・ブランチの制限）が防御で、本リポジトリ側の変更は `@latest` により次の公開からそのまま効く（§7.2。org の中のものは安全とする判断）。
 
 ### 7.4 environment
 
@@ -653,7 +656,7 @@ workspace ごとの扱い:
 | environment secret が、呼び出し側が渡さなくても publish ジョブで読める（`on.workflow_call.secrets` の宣言との関係を含む） | 文書は「environment を呼ばれる側のジョブに書く」とだけ書く | 上の (1) の形のジョブで、environment secret のダミー値について `secrets.X != ''` の真偽だけを出す。fandhe-db（#415）の移行前に行う |
 | `github.event.repository.default_branch` が、workflow_dispatch から呼ばれた reusable workflow の中で空でない | workflow_dispatch のイベントの payload には `repository` が入り、reusable workflow の `github.*` は呼び出し側のもの（§7.3 と同じ前提）。実機は未確認 | 最初の `mode: publish`。空なら認証より前に固定文（`could not determine the default branch`）で止まる（fail-closed）。`mode: dry-run-only` は見ないので影響しない |
 | `contents: read` だけの `GITHUB_TOKEN` で `GET /repos/{owner}/{repo}/environments/{name}` が読める | 文書の権限表では `actions: read` の欄。実機は未確認 | 公開しない使い捨てのジョブ（permissions は `contents: read` だけ、publish なし）で HTTP ステータスだけを出す |
-| `job.workflow_sha` が、呼び出し側が `uses:` に書いた SHA と一致する | secret-scan・ai-review が同じ方式で動いている。SHA 固定の呼び出しでの実測は無い | Phase 2 の最初の dry-run で、ログの `tools: <repo>@<sha>` を `uses:` の SHA と比べる |
+| `job.workflow_sha` が、`uses: ...@latest` で解決されたコミット（その時点の `latest` タグの指す先）と一致する | secret-scan・ai-review が同じ方式で動いている。2026-12-11 までは呼び出し側が SHA で固定しており、`@latest` の呼び出しでの実測は無い | `@latest` に切り替えた後の最初の dry-run で、ログの `tools: <repo>@<sha>` を、そのときの `latest` タグのコミット（`gh api repos/Fandhe-AI/actions/git/ref/tags/latest`）と比べる |
 | owners API（`/api/v1/crates/<name>/owners`）の応答が `users[].kind`（`user` / `team`）と `login` を持つ | 2026-12-07 に公開クレートへの 1 回の GET で形を見た記憶に基づく。この実装ではネットワーク確認をしていない（組織のクレート名は外へ出さない） | 公開の有名クレートで GET し、`kind`・`login` を確かめる |
 | 公開済みの依存を crates.io から解決して単独で作り直した .crate が、複数パッケージで作ったものと一致する | local-registry で一致を確認（§6.3）。本物の crates.io の sparse index では未確認 | Phase 2 の最初の複数件の公開（fandhe-ai か fandhe-browser）。不一致ならそのクレートの公開前に止まる（§6.2 の 3.2）。#405 では対象外（local-registry の組み立てが大きいため）|
 | macOS の runner で作った .crate の sha256 が Linux のものと一致する | 未確認（tar のヘッダの差がありうる） | #405 の fixture のテストで `build-runners` に `macos-latest` を入れる。不一致なら build ジョブが失敗するので、macOS では照合の対象を変える設計に直す |
@@ -666,7 +669,7 @@ workspace ごとの扱い:
 | `rustup show` が `rust-toolchain.toml` のツールチェーンを導入する | 抽出元が `ubuntu-latest` で動いている。rustup の版による挙動の差は未調査 | #405 の fixture に `rust-toolchain.toml` を置き、ログで導入されたツールチェーンを見る |
 | 前の呼び出しが失敗して後ろが skipped の run で、Re-run failed jobs が後ろの呼び出し（reusable workflow の中のジョブ）も再実行する（§9.1） | 未確認 | 最初の複数 workspace の公開で、失敗後の再実行を見る |
 | environment の承認が呼び出しごとの publish ジョブで求められ、2 呼び出しなら 1 run で 2 回になる（§9.1） | 未確認 | 同上で承認の回数を数える |
-| `needs` の上流が skipped のとき、`!failure() && !cancelled()` で後ろのジョブが進む（§9.1 の雛形の `if`） | GitHub の式の仕様の理解。実機は未確認 | fandhe-browser の SHA を上げた後の dry-run と最初の publish |
+| `needs` の上流が skipped のとき、`!failure() && !cancelled()` で後ろのジョブが進む（§9.1 の雛形の `if`） | GitHub の式の仕様の理解。実機は未確認 | fandhe-browser を `@latest` に切り替えた後の dry-run と最初の publish |
 
 ## 11. 後続の issue との対応
 

@@ -27,5 +27,5 @@
 
 - 利用側は `Fandhe-AI/actions` を**可変タグ `@latest`** で参照する（`latest` は main へ
   自動追従する）。第三者の action は従来どおり**コミット SHA で固定**する
-- 例外: `crates-release` の reusable workflow だけは例外で、40 桁のコミット SHA で固定する（Trusted Publishing が `job_workflow_ref` を見ないため。`docs/crates-release.md` §7.2）
+- `crates-release` の reusable workflow も `@latest` で参照する（例外は無い。2026-12-06 の 40 桁 SHA 固定の例外は 2026-12-11 に撤回。`docs/crates-release.md` §7.2）
 - 既存アクション（`submodule-update/`・`skills-update/`）の構造・命名に揃える

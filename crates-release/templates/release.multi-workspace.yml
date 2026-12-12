@@ -1,7 +1,8 @@
 # 複数の workspace を持つ呼び出し側の雛形（crates-release/README.md、設計は docs/crates-release.md §9.1）。
 # 呼び出し側のリポジトリの .github/workflows/release.yml として置き、ファイル名は変えない（設計 §7.3）。
 # workspace が 1 つなら release.yml の雛形を使う。1 回の呼び出しで扱う workspace は 1 つなので、workspace ごとに uses のジョブを並べる。
-# uses の SHA は 40 桁に固定する（@latest は使わない。設計 §7.2）。<…> のプレースホルダはすべて置き換える。
+# uses は他の Fandhe-AI/actions と同じく `@latest`（2026-12-11 に SHA 固定の例外を撤回。設計 §7.2）。
+# <…> のプレースホルダはすべて置き換える。
 # guard ジョブは README の「Check environment protection」と同じ内容を置く（設計 §7.4）。
 name: release
 
@@ -73,7 +74,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@latest
     with:
       crates: ${{ inputs.crate != 'all' && inputs.crate || '' }}
       workspace: ${{ inputs.crate == 'all' }}
@@ -102,7 +103,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@<40 桁のコミット SHA> # main YYYY-MM-DD
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@latest
     with:
       # B が複数 crate なら、A と同じく workspace: true と crates の書き分けにする
       crates: ${{ inputs.crate != 'all' && inputs.crate || '' }}
