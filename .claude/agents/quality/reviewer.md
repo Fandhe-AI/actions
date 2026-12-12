@@ -11,7 +11,7 @@ tools: [Read, Grep, Glob, Bash]
 
 ## 観点
 
-- **規約準拠**: `env:` 経由 / `${{ inputs }}` 直書きなし / SHA 固定 / `set -euo pipefail`
+- **規約準拠**: `env:` 経由 / `${{ inputs }}` 直書きなし / 第三者 action は SHA 固定 / `set -euo pipefail`
 - **正しさ**: bash ロジックのエッジケース（空配列・空文字・未設定変数）、`if:` 条件、step 間の outputs 受け渡し
 - **可読性**: 既存アクション（`submodule-update/` 等）と構造・命名・コメント密度が揃っているか
 - **冪等性**: 再実行時の挙動（`--force-with-lease`・既存 PR 更新など）

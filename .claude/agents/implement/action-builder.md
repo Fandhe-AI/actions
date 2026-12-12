@@ -1,6 +1,6 @@
 ---
 subagent_type: action-builder
-description: "GitHub Composite Action（action.yml）を新規作成・編集する。bash + gh CLI のみ、入力は env 経由、利用側 SHA 固定の規約を厳守。「アクションを追加」「action.yml を実装/修正」で発火。"
+description: "GitHub Composite Action（action.yml）を新規作成・編集する。bash + gh CLI のみ、入力は env 経由、第三者 action の SHA 固定の規約を厳守。「アクションを追加」「action.yml を実装/修正」で発火。"
 model: sonnet
 tools: [Read, Write, Edit, Grep, Glob, Bash]
 ---
@@ -26,7 +26,7 @@ tools: [Read, Write, Edit, Grep, Glob, Bash]
 2. inputs / outputs / steps を設計 → 実装
 3. `python3 -c "import yaml; yaml.safe_load(open('<dir>/action.yml'))"` で YAML 妥当性を確認
 4. 肝となる bash ロジックはローカルで小さく実行検証する
-5. README を規約構造（タイトル → 前提 → セットアップ → Inputs/Outputs → SHA 更新 → 注意事項）で作成
+5. README を規約構造（タイトル → 前提 → セットアップ → Inputs/Outputs → 参照バージョン（`@latest`）→ 注意事項）で作成
 
 ## 完了条件
 

@@ -13,7 +13,7 @@
 
 ## フロー指針
 
-1. 実装は `action-builder` に委譲（規約: env 経由・SHA 固定・`set -euo pipefail`）
+1. 実装は `action-builder` に委譲（規約: env 経由・第三者 action は SHA 固定・`set -euo pipefail`）
 2. 実装後に `reviewer` と `security-auditor` でセルフレビュー
 3. ドキュメント追記は `docs-writer`
 4. コミット / PR はスキル（`create-commit` / `create-pr`）を使用

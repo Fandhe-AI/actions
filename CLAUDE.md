@@ -150,7 +150,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | カテゴリ | subagent_type | model | 役割 |
 |---|---|---|---|
 | research | `explorer` | sonnet | action.yml / README の横断調査（読み取り専用） |
-| implement | `action-builder` | sonnet | Composite Action の実装（bash + gh CLI、env 経由・SHA 固定） |
+| implement | `action-builder` | sonnet | Composite Action の実装（bash + gh CLI、env 経由・第三者 action は SHA 固定） |
 | implement | `docs-writer` | haiku | README / CLAUDE.md の作成・更新 |
 | quality | `reviewer` | sonnet | 変更差分の品質・規約準拠レビュー |
 | quality | `security-auditor` | sonnet | OWASP + GitHub Actions 特有のセキュリティ監査 |
@@ -183,7 +183,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 |---|---|
 | `delegation.md` | 調査・設計フェーズの委譲原則・パスベース切り替え |
 | `delegation-impl.md` | 作成・編集フェーズの委譲マッピング |
-| `coding-actions.md` | Composite Action コーディング規約（env 経由・SHA 固定・`set -euo pipefail`） |
+| `coding-actions.md` | Composite Action コーディング規約（env 経由・第三者 action は SHA 固定・`set -euo pipefail`） |
 | `security.md` | OWASP Top 10 + GitHub Actions 特有（command injection・トークン後始末） |
 | `japanese-style.md` | 日本語出力スタイル |
 | `conventional-commits.md` | Conventional Commits 詳細規約 |

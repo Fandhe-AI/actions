@@ -13,7 +13,7 @@ GitHub Composite Actions 集を横断調査する読み取り専用エージェ�
 
 - 各アクションの `action.yml` の inputs / outputs / steps 構成を把握して要約する
 - README とアクションの実体の乖離を検出する
-- 規約（`env:` 経由・SHA 固定・`set -euo pipefail`）の遵守状況を調べる
+- 規約（`env:` 経由・第三者 action は SHA 固定・`set -euo pipefail`）の遵守状況を調べる
 - 「どこで何が定義されているか」をファイルパス + 行番号で返す
 
 ## 進め方
