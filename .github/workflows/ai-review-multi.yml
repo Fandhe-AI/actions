@@ -22,8 +22,10 @@ name: AI PR review multi (reusable)
 #   repo の同名変数が org より優先。誤った値では gate が落ちる）。
 #   再 push のレビュー（2026-12-12）: pull_request の synchronize の 1 回目の試行（github.run_attempt が 1）では、
 #   AI_REVIEW_CODEX_MODEL_REPUSH・AI_REVIEW_CODEX_EFFORT_REPUSH・AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH があればそちらを使う
-#   （無い・空なら上の通常の変数にそろえる）。opened・reopened・ready_for_review・workflow_dispatch と、手動の再実行
-#   （re-run は元の event を引き継ぐため run_attempt で区別する）は最初のレビューとして通常の変数を使う。
+#   （無い・空なら上の通常の変数にそろえる）。opened・reopened・ready_for_review・workflow_dispatch は最初のレビューとして通常の変数を使う。
+#   re-run は元の event を引き継ぐため run_attempt で区別する。全 job の re-run は preflight も走り直して run_attempt が 2 以上になり、
+#   最初のレビューの設定になる。失敗した job だけの re-run は成功済みの preflight を走り直さないので 1 回目の値のまま（見込み）。
+#   medium で見直したいときは全 job を re-run する。
 #   github.event は呼び出し元（wrapper）の event のまま reusable workflow へ渡る。local-llm は対象外
 #   provider の一時無効化（2026-12-11。枠切れ・障害のときだけオーナーが使う非常用のスイッチ）: org の Actions 変数
 #   AI_REVIEW_DISABLED_PROVIDERS が codex・antigravity の名前 1 つと一致するときだけ、その provider を enabled: false で
