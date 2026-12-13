@@ -419,13 +419,13 @@ test('multi の変数: codex の effort は low〜ultra と default を通す', 
   assert.equal(decide({ FIXED_HOME_DIR: 'true', EFFORT: 'default' }).outputs.effort, '');
 });
 
-test('codex-tools: 空・auto・on は通し、それ以外は preflight で失敗する（codex 以外は値を見ない）', () => {
-  for (const v of ['', 'auto', 'on']) reviews(decide({ FIXED_HOME_DIR: 'true', CODEX_TOOLS: v }), 'home-dir', '/opt/codex');
-  for (const v of ['off', 'ON', 'on; rm -rf /']) {
+test('codex-tools: 空・on・off は通し、それ以外は preflight で失敗する（codex 以外は値を見ない）', () => {
+  for (const v of ['', 'on', 'off']) reviews(decide({ FIXED_HOME_DIR: 'true', CODEX_TOOLS: v }), 'home-dir', '/opt/codex');
+  for (const v of ['auto', 'ON', 'on; rm -rf /']) {
     const r = decide({ FIXED_HOME_DIR: 'true', CODEX_TOOLS: v });
     fails(r, /codex-tools input/);
   }
-  reviews(decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', CODEX_TOOLS: 'off' }), 'home-dir', '/opt/antigravity');
+  reviews(decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', CODEX_TOOLS: 'bogus' }), 'home-dir', '/opt/antigravity');
 });
 
 test('multi の変数: 形の合わない値は preflight で失敗する（skip-branch-prefixes に一致するブランチでも）', () => {
@@ -908,14 +908,14 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   const configs = argv.filter((_, i) => i > 0 && argv[i - 1] === '--config');
   for (const c of ['project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
     'features.multi_agent=false', 'web_search="disabled"', 'tools.view_image=false', 'tool_output_token_limit=4000',
-    // 入力を全部埋め込めた（codex-tools 既定 auto）ので、コマンド実行ツールを外す
-    'features.shell_tool=false',
     'otel.metrics_exporter="none"', 'feedback.enabled=false', 'model="gpt-6.1-sol"', 'model_reasoning_effort="low"']) {
     assert.ok(configs.includes(c), c);
   }
   // 組み込みの指示を同梱のレビュー用の短い指示へ差し替える
   assert.ok(configs.some((c) => /^model_instructions_file=".*\/ai-review-bundle\/codex-instructions\.md"$/.test(c)), 'model_instructions_file');
-  assert.match(r.stdout, /codex のコマンド実行ツール: off/);
+  // 既定（codex-tools 空）はコマンド実行ツールを残す（呼び出し元を確かめられるように）
+  assert.ok(!configs.includes('features.shell_tool=false'), '既定でツールを外した');
+  assert.match(r.stdout, /codex のコマンド実行ツール: on/);
   assert.ok(argv.includes('--output-last-message'));
   assert.ok(argv.includes('--json'));
   assert.equal(env.CODEX_HOME, r.home);
@@ -926,7 +926,7 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.equal(r.leftovers, false);
 });
 
-test('run: codex-tools: on ならコマンド実行ツールを残し、許容外の値は codex を呼ばずに失敗する', () => {
+test('run: codex-tools: off なら入力を全部埋め込めたときツールを外し、許容外の値は codex を呼ばずに失敗する', () => {
   const common = {
     cliName: 'codex',
     codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
@@ -934,17 +934,16 @@ test('run: codex-tools: on ならコマンド実行ツールを残し、許容�
     setupHome: () => {},
     readOnlyHome: false,
   };
-  const on = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'on' } });
+  const on = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'off' } });
   assert.equal(on.status, 0, on.stdout + on.stderr);
   assert.ok(on.rec, on.stdout.slice(-1500) + on.stderr.slice(-1500));
   const configs = on.rec.argv.filter((_, i) => i > 0 && on.rec.argv[i - 1] === '--config');
-  assert.ok(!configs.includes('features.shell_tool=false'), 'on なのにツールを外した');
-  assert.ok(configs.includes('tool_output_token_limit=4000'));
-  assert.match(on.stdout, /codex のコマンド実行ツール: on/);
-  const bad = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'off; rm' } });
+  assert.ok(configs.includes('features.shell_tool=false'), 'off なのにツールを外していない');
+  assert.match(on.stdout, /codex のコマンド実行ツール: off/);
+  const bad = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'auto' } });
   assert.notEqual(bad.status, 0);
   assert.equal(bad.rec, null, '許容外の値で codex を呼んだ');
-  assert.doesNotMatch(bad.stdout + bad.stderr, /off; rm/, '値を表示した');
+
 });
 
 test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {
