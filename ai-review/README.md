@@ -179,7 +179,7 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   codex は使わないサブエージェントと Web 検索のツールも外す（`features.multi_agent=false`・`web_search="disabled"`。2026-12-13）
   codex の組み込みの指示（コーディング作業用で長い）は、同梱のレビュー用の短い指示（`ai-review/codex-instructions.md`）に
   差し替える（`model_instructions_file`）。画像ツールも外し（`tools.view_image=false`）、ツールの出力 1 回分を
-  `tool_output_token_limit=4000` に抑える（差分が大きく埋め込めなかったときだけ 20000。差分を少しずつ読む往復が
+  `tool_output_token_limit=4000` に抑える（差分の全体または一部を埋め込めなかったときだけ 20000。差分を少しずつ読む往復が
   増えて逆に入力が増えたため。2026-12-14）。コマンド実行ツールは残し、周辺コードを読むのは review.md の
   「読み取りの進め方」の 2 つのとき（認証・権限などに触れる変更の呼び出し元・定義の確認と、P0/P1 の疑いの確認）だけにする。
   ツールそのもの（`features.shell_tool`）は外さない（呼び出し元を確かめられないままレビュー完了になるため。3 つのレビュアーが
@@ -187,7 +187,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - agentic モードのうち、指示文を標準入力で渡す codex・claude・gemini も、2026-12-13 から差分・変更ファイル一覧・
   ベースブランチ側 `AGENTS.md`・未解決スレッド・履歴を、API モードと同じ nonce 区切りで指示文の末尾へ埋め込む
   （`scripts/embed-inputs.mjs`）。ツール呼び出しのたびに文脈全体が送り直されるため、最初に入力を読む往復をなくして
-  入力トークンを減らす。指示文の合計が 200,000 バイトを超える入力は、切り詰めずにファイル参照のまま残す（どれを
+  入力トークンを減らす。指示文の合計が上限（codex は 300,000 バイト、claude・gemini は 200,000 バイト）を超える入力は、切り詰めずにファイル参照のまま残す。差分だけは、全体が入らないとき
+  ファイル単位で入る分を丸ごと埋め込み、入らなかったファイルの見出しを示す（2026-12-14）（どれを
   埋め込んだかは review ジョブのログの「レビュー入力の埋め込み:」の行）。antigravity は指示文を `-p` の引数で渡すため
   埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを引数に載せない）
 - API モードは差分・未解決レビュースレッド一覧等を毎回ランダムな nonce 区切りで埋め込み

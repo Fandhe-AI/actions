@@ -1611,13 +1611,17 @@ jobs:
           # nonce 付き。上限を超える入力は切り詰めずにファイル参照のまま残す（上の「レビュー入力」節の
           # パス）。指示文を標準入力で渡すと確かめた provider だけに限る。antigravity は -p の引数で渡すため
           # 埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを載せない）。未知の provider も埋め込まない
-          # diff_not_embedded: 差分が上限を超えてファイル参照のまま残ったか。codex のツール出力の上限を決める
+          # diff_not_embedded: 差分の全体または一部が上限を超えてファイル参照のまま残ったか。codex のツール出力の上限を決める
           # （下の codex の tool_output_token_limit）。ログの行のファイル名は固定値で、PR の内容は入らない
           diff_not_embedded=false
           if [ "${AI_REVIEW_MODE}" = agentic ]; then
             case "${AI_REVIEW_PROVIDER}" in
               codex|claude|gemini)
-                embed_log="$(node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" 200000)"
+                # 上限（バイト）は codex だけ 300000。gpt-6.1-sol の文脈は 500,000 トークンで、周辺コードを
+                # 読む往復を足しても余裕がある（2026-12-14）。claude・gemini は従来の 200000
+                embed_max=200000
+                if [ "${AI_REVIEW_PROVIDER}" = codex ]; then embed_max=300000; fi
+                embed_log="$(node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}")"
                 printf '%s\n' "${embed_log}"
                 case "${embed_log}" in
                   *"ファイル参照のまま:"*pr.diff*) diff_not_embedded=true ;;
@@ -1903,7 +1907,7 @@ jobs:
                 #   短い指示（ai-review/codex-instructions.md）に差し替える。毎リクエスト送られるため（2026-12-13）
                 # tools.view_image=false: 使わない画像ツールの定義を外す
                 # tool_output_token_limit: ツールの出力 1 回分の上限。既定は 4000 で、往復ごとに文脈へ積み上がる量を抑える。
-                #   差分を埋め込めなかった（上限超え）ときだけ 20000。差分を少しずつ読む往復が増え、往復ごとに
+                #   差分の全体または一部を埋め込めなかった（上限超え）ときだけ 20000。差分を少しずつ読む往復が増え、往復ごとに
                 #   文脈全体が送り直されて逆に入力が増えたため（4000 で 10〜18 回・112万〜194万トークン。2026-12-14）
                 tool_output_limit=4000
                 if [ "${diff_not_embedded}" = true ]; then tool_output_limit=20000; fi
