@@ -15,16 +15,13 @@
 // 今までどおりファイルを読ませる（workflow が付加する「レビュー入力」節にパスが残る）。
 // 一部だけを切り詰めて埋め込むことはしない（「途中までの差分」を全体と取り違えさせない）。
 //
-// 使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes> [status-file]
+// 使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes>
 //   prompt.md へ追記する。埋め込んだ入力の名前を stdout に 1 行で出す（ログ用。内容は出さない）。
-//   status-file を渡すと、必須の入力（pr.diff・changed-files.txt）を含めて存在する入力を全部埋め込めたら
-//   `all`、そうでなければ `partial` を書く
-//   （workflow はこれを見て、codex のコマンド実行ツールを外してよいかを決める）。
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-const [promptPath, inputDir, maxRaw, statusPath] = process.argv.slice(2);
+const [promptPath, inputDir, maxRaw] = process.argv.slice(2);
 const maxPromptBytes = Number(maxRaw);
 if (!promptPath || !inputDir || !Number.isFinite(maxPromptBytes) || maxPromptBytes <= 0) {
   console.error('使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes>');
@@ -81,11 +78,6 @@ for (const [file, label] of candidates) {
 }
 
 if (embedded.length > 0) appendFileSync(promptPath, header + parts.join(''));
-// all は「必須の入力（差分・変更ファイル一覧）が存在して埋め込めた」かつ「入らない入力が無い」ときだけ。
-// 入力ディレクトリが期待どおりでない（必須の入力が無い）ときに、ツールを外して空のレビューを通さない（fail-closed）
-const required = ['changed-files.txt', 'pr.diff'];
-const complete = skipped.length === 0 && required.every((f) => embedded.includes(f));
-if (statusPath) writeFileSync(statusPath, complete ? 'all\n' : 'partial\n');
 console.log(
   `レビュー入力の埋め込み: ${embedded.length ? embedded.join(', ') : 'なし'}` +
     (skipped.length ? `（上限 ${maxPromptBytes} バイトを超えるためファイル参照のまま: ${skipped.join(', ')}）` : '') +

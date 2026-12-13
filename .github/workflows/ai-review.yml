@@ -140,15 +140,6 @@ on:
         type: string
         required: false
         default: ""
-      codex-tools:
-        description: >-
-          codex のコマンド実行ツール（ファイル読み取り）。"" / on（既定）: 残す（認証・権限などに触れる変更と
-          P0/P1 の疑いでは周辺コードを読ませる）/ off: レビュー入力を全部指示文へ埋め込めたときだけ外し、
-          1 回の応答でレビューさせる（入力トークンは最小になるが、呼び出し元を確かめられない。2026-12-13）。
-          codex 以外は無視
-        type: string
-        required: false
-        default: ""
       cli-version:
         description: >-
           agentic provider の CLI 固定バージョン（latest 不可）。既定 codex: 0.170.0（0.131.0 以上）/
@@ -437,7 +428,6 @@ jobs:
           REVIEWER_NAME: ${{ inputs.reviewer-name }}
           MODEL: ${{ inputs.model }}
           EFFORT: ${{ inputs.reasoning-effort }}
-          CODEX_TOOLS: ${{ inputs.codex-tools }}
           CLI_VERSION: ${{ inputs.cli-version }}
           AUTH: ${{ inputs.auth }}
           FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
@@ -545,13 +535,6 @@ jobs:
               *) effort_re='^(minimal|low|medium|high|xhigh|max)$' ;;
             esac
             [[ "${effort}" =~ ${effort_re} ]] || fail "reasoning-effort input が provider の許容値ではありません（値は表示しません）"
-          fi
-          # codex-tools（空・on・off）。review ジョブでも同じ検査をする（二重の防御）。codex 以外は値を見ない
-          if [ "${PROVIDER}" = codex ]; then
-            case "${CODEX_TOOLS:-}" in
-              ""|on|off) ;;
-              *) fail "codex-tools input は空・on・off のどれかにしてください（値は表示しません）" ;;
-            esac
           fi
 
           cli_version=""
@@ -1479,7 +1462,6 @@ jobs:
           HISTORY_COUNT: ${{ steps.history.outputs.count }}
           AI_REVIEW_MODEL: ${{ needs.preflight.outputs.model }}
           AI_REVIEW_REASONING_EFFORT: ${{ needs.preflight.outputs.effort }}
-          AI_REVIEW_CODEX_TOOLS: ${{ inputs.codex-tools }}
           AI_REVIEW_AUTH_MODE: ${{ needs.preflight.outputs.auth-mode }}
           AI_REVIEW_HOME_DIR: ${{ needs.preflight.outputs.home-dir }}
           AI_REVIEW_API_BASE_URL: ${{ needs.preflight.outputs.api-base-url }}
@@ -1636,32 +1618,7 @@ jobs:
               codex|claude|gemini) embed_max=200000 ;;
               *) embed_max=120000 ;;
             esac
-            rm -f "$RUNNER_TEMP/ai-review-embed-status"
-            node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}" "$RUNNER_TEMP/ai-review-embed-status"
-          fi
-          # codex のコマンド実行ツール（codex-tools）。既定（空・on）は残す（review.md の「読み取りの進め方」で、
-          # 認証・権限などに触れる変更と P0/P1 の疑いのときだけ周辺コードを読ませる）。off は、存在する入力を
-          # 全部埋め込めたときだけ外す（往復が 0 になるが、周辺コードは読めない。入らない入力があればそれを
-          # 読むために残す。読めないまま完了扱いにしない）
-          codex_shell=on
-          if [ "${AI_REVIEW_PROVIDER}" = codex ]; then
-            case "${AI_REVIEW_CODEX_TOOLS:-on}" in
-              off)
-                if [ "$(cat "$RUNNER_TEMP/ai-review-embed-status" 2>/dev/null)" = all ]; then codex_shell=off; fi ;;
-              on) ;;
-              *) echo "::error::codex-tools は空・on・off のどれかにしてください（値は表示しません）"; exit 1 ;;
-            esac
-            echo "codex のコマンド実行ツール: ${codex_shell}"
-            if [ "${codex_shell}" = off ]; then
-              {
-                echo
-                echo "## この実行の制約（workflow が付加）"
-                echo
-                echo "この実行ではファイル読み取り・コマンド実行のツールは使えない。レビュー入力はすべて上のブロックに"
-                echo "埋め込み済みなので、それだけでレビューする（「レビュー入力」節のファイルや周辺コードは読まない）。"
-                echo "差分から読み取れる範囲で判断し、それを理由に review_completed を false にしない。"
-              } >> "${prompt_input}"
-            fi
+            node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}"
           fi
 
           # ---- provider ごとの認証環境（ジョブ専用のディレクトリは $RUNNER_TEMP に作る）----
@@ -1922,8 +1879,6 @@ jobs:
                 if [ -n "${AI_REVIEW_REASONING_EFFORT}" ]; then
                   effort_args=(--config "model_reasoning_effort=\"${AI_REVIEW_REASONING_EFFORT}\"")
                 fi
-                codex_tool_args=()
-                if [ "${codex_shell}" = off ]; then codex_tool_args=(--config features.shell_tool=false); fi
                 # --config project_doc_max_bytes=0: cwd 配下の AGENTS.md 自動注入を無効化する
                 # （作業ツリー正規化との多重防御。base 版 AGENTS.md はレビュー入力で渡す）
                 # --ephemeral: セッションの記録（sessions/ の rollout・スレッド履歴の DB）を CODEX_HOME に
@@ -1943,7 +1898,6 @@ jobs:
                 #   短い指示（ai-review/codex-instructions.md）に差し替える。毎リクエスト送られるため（2026-12-13）
                 # tools.view_image=false: 使わない画像ツールの定義を外す
                 # tool_output_token_limit=4000: ツールの出力 1 回分の上限。往復ごとに文脈へ積み上がる量を抑える
-                # features.shell_tool=false: codex-tools が off で入力を全部埋め込めたときだけ（上の codex_shell）
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
                 CODEX_HOME="${auth_home}" "${with_timeout[@]}" "${cli}" exec \
                   --sandbox read-only \
@@ -1958,7 +1912,6 @@ jobs:
                   --config "model_instructions_file=\"${bundle}/codex-instructions.md\"" \
                   --config tools.view_image=false \
                   --config tool_output_token_limit=4000 \
-                  ${codex_tool_args[@]+"${codex_tool_args[@]}"} \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
                   --json \
