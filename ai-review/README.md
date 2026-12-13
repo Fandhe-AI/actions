@@ -182,7 +182,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   を防ぐ）
 - ログは資格情報パターンをマスクし、`::stop-commands::` で囲んでから公開する
 - レビュー出力は公開前に資格情報パターン（+ api-key 認証時はキーの実値）をスキャンし、
-  検出時は公開を中止する
+  検出時は公開を中止する。照合そのものが失敗したとき（grep の終了コード 2 以上。正規表現の誤り・
+  読み取りの失敗など）も「検出なし」とせず公開を中止する
 - 資格情報に触れる review ジョブと、書き込み権限を持つ post_feedback ジョブを分離する
   （review は `pull-requests: read` のみ）
 
