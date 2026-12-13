@@ -1004,7 +1004,7 @@ jobs:
           bundle="$RUNNER_TEMP/ai-review-bundle"
           rm -rf "${bundle}"
           mkdir -p "${bundle}"
-          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs; do
+          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs scripts/embed-inputs.mjs; do
             src="._ai_review_defaults/ai-review/${f}"
             if [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::同梱ファイル ai-review/${f} が取得できていません（checkout 失敗・symlink を拒否）"
@@ -1606,6 +1606,18 @@ jobs:
               echo '```'
             } >> "${prompt_input}"
           fi
+          # agentic: レビュー入力を指示文の末尾へ埋め込み、最初にファイルを読む往復をなくす（2026-12-13。
+          # 往復ごとに文脈全体が送り直されるため、入力トークンが減る）。区切りは api-review.mjs と同じ
+          # nonce 付き。上限を超える入力は切り詰めずにファイル参照のまま残す（上の「レビュー入力」節の
+          # パス）。antigravity は指示文を -p の引数 1 つで渡すため、Linux の引数 1 つの上限（128 KiB）に
+          # 余裕を残す。その他は標準入力で渡す
+          if [ "${AI_REVIEW_MODE}" = agentic ]; then
+            case "${AI_REVIEW_PROVIDER}" in
+              antigravity) embed_max=120000 ;;
+              *) embed_max=200000 ;;
+            esac
+            node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}"
+          fi
 
           # ---- provider ごとの認証環境（ジョブ専用のディレクトリは $RUNNER_TEMP に作る）----
           # 汎用の API キー変数は provider 固有の変数へ移し替えた後に unset し、CLI の
@@ -1943,7 +1955,7 @@ jobs:
                   < "${prompt_input}" > "${raw}" 2>> "${log}"
                 ;;
               antigravity)
-                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。先頭に固定の 1 行を
+                # -p: 指示を引数で渡す（埋め込むレビュー入力は embed-inputs.mjs で 120,000 バイト以内に抑える。先頭に固定の 1 行を
                 # 置き、base の指示が - で始まってもフラグと解釈させない）。--add-dir: レビュー
                 # 入力（$RUNNER_TEMP）を読めるようにする。--log-file: CLI のログを公開しない一時領域へ
                 # （HOME が読み取り専用だとログを stderr に出すため）。API キー・ADC の変数は渡さない。

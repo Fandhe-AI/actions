@@ -176,6 +176,13 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   ジョブ・リポジトリをまたいで共有されるため）。CLI の利用統計・メトリクス・`/feedback` の送信も止める
   （`analytics.enabled=false`・`otel.metrics_exporter="none"`・`feedback.enabled=false`）。
   `--ephemeral` のため `cli-version` は 0.131.0 以上が必要（未満は `preflight` が失敗させる）
+  codex は使わないサブエージェントと Web 検索のツールも外す（`features.multi_agent=false`・`web_search="disabled"`。2026-12-13）
+- agentic モード（codex・antigravity など）も、2026-12-13 から差分・変更ファイル一覧・ベースブランチ側 `AGENTS.md`・
+  未解決スレッド・履歴を、API モードと同じ nonce 区切りで指示文の末尾へ埋め込む（`scripts/embed-inputs.mjs`）。
+  ツール呼び出しのたびに文脈全体が送り直されるため、最初に入力を読む往復をなくして入力トークンを減らす。
+  指示文の合計が上限（antigravity は `-p` の引数 1 つで渡すため 120,000 バイト、その他は 200,000 バイト）を
+  超える入力は、切り詰めずにファイル参照のまま残す（どれを埋め込んだかは review ジョブのログの
+  「レビュー入力の埋め込み:」の行）
 - API モードは差分・未解決レビュースレッド一覧等を毎回ランダムな nonce 区切りで埋め込み
   （データ区切りの偽装によるプロンプトインジェクションを防ぐ。スレッド本文など PR 参加者が
   書けるデータは指示文側へ連結しない）、リダイレクトを拒否する（別ホストへの Authorization ヘッダ持ち越し

@@ -623,6 +623,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
+    writeFileSync(join(bundle, 'embed-inputs.mjs'), readFileSync(join(scriptsDir, 'embed-inputs.mjs')));
     if (usageSummary) writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
     const eventsFile = join(root, 'codex-events.jsonl');
     writeFileSync(eventsFile, codexEvents);
@@ -716,6 +717,10 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   const { argv, env } = r.rec;
   assert.equal(argv[0], '-p');
   assert.match(argv[1], /レビューの指示/);
+  // レビュー入力は nonce 付きの区切りで指示文へ埋め込み、読み直さないよう案内する（2026-12-13）
+  assert.match(argv[1], /-----BEGIN PR DIFF [0-9a-f]{24}-----/);
+  assert.match(argv[1], /-----BEGIN CHANGED FILES [0-9a-f]{24}-----/);
+  assert.match(argv[1], /ブロックにあるファイルはツールで読み直さない/);
   assert.equal(argValue(argv, '--output-format'), 'json');
   assert.match(argValue(argv, '--json-schema'), /review-schema\.strict\.json$/);
   assert.ok(argv.includes('--disable-slash-commands'));
@@ -892,6 +897,7 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.ok(argv.includes('--ephemeral'));
   const configs = argv.filter((_, i) => i > 0 && argv[i - 1] === '--config');
   for (const c of ['project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+    'features.multi_agent=false', 'web_search="disabled"',
     'otel.metrics_exporter="none"', 'feedback.enabled=false', 'model="gpt-6.1-sol"', 'model_reasoning_effort="low"']) {
     assert.ok(configs.includes(c), c);
   }
