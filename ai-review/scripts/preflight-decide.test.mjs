@@ -1346,6 +1346,14 @@ test('scan: sk- のキーは接頭文字（英数字・_・\\n）や語の並び
   }
 });
 
+test('scan: 英字と数字が混ざる区間を持つ名前は検出側に倒す（UUID 形・hex のキーを残すための既知の限界）', () => {
+  for (const text of ['docs/task-12-add-oauth2-login-flow.md', 'task-7-e2e-tests-for-the-form']) {
+    const r = scanOutput(text);
+    assert.notEqual(r.status, 0, text);
+    assert.match(r.out, /::error::.*sk-/, text);
+  }
+});
+
 test('scan: 照合の式が壊れている・出力が無いときは「検出なし」に倒さず失敗する', () => {
   const broken = {
     cred_pattern: scanScript.replace("cred_pattern='eyJ[", "cred_pattern='(eyJ["),
