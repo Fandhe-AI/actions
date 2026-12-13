@@ -1251,8 +1251,9 @@ jobs:
           node "${bundle}/strip-schema.mjs" "$RUNNER_TEMP/review-schema.json" "$RUNNER_TEMP/review-schema.strict.json" \
             || { echo "::error::schema が JSON として解釈できません"; exit 1; }
           # 毎リクエスト送られる schema の空白を詰める（構造・description は変えない。codex は
-          # --output-schema、gemini・API は prompt 末尾にこのファイルをそのまま使う）
-          node -e 'const f=process.argv[1];const fs=require("fs");fs.writeFileSync(f,JSON.stringify(JSON.parse(fs.readFileSync(f,"utf8"))))' \
+          # --output-schema、gemini・API は prompt 末尾にこのファイルをそのまま使う）。末尾改行は残す
+          # （prompt への埋め込みで閉じのコードフェンスが同じ行に連結されないように）
+          node -e 'const f=process.argv[1];const fs=require("fs");fs.writeFileSync(f,JSON.stringify(JSON.parse(fs.readFileSync(f,"utf8")))+"\n")' \
             "$RUNNER_TEMP/review-schema.json" || { echo "::error::schema が JSON として解釈できません"; exit 1; }
           sha256sum "$RUNNER_TEMP/review.md" "$RUNNER_TEMP/review-schema.json"
 
