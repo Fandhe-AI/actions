@@ -13,10 +13,14 @@
 // 指示文の合計が max-prompt-bytes を超えない範囲で、優先順（変更ファイル一覧 → ベースブランチ側
 // AGENTS.md → 差分 → 未解決スレッド → 履歴）に 1 つずつ入るものだけを埋め込む。入らなかったものは
 // 今までどおりファイルを読ませる（workflow が付加する「レビュー入力」節にパスが残る）。
-// 一部だけを切り詰めて埋め込むことはしない（「途中までの差分」を全体と取り違えさせない）。
+// 入力を途中で切り詰めて埋め込むことはしない（「途中までの差分」を全体と取り違えさせない）。
+// 例外は差分で、全体が入らないときはファイル単位（`diff --git` の行で区切った 1 ファイル分）で
+// 入るものだけを丸ごと埋め込み、入らなかったファイルの差分見出しを別ブロックで明示する（2026-12-14。
+// 差分が大きい PR で、差分全体をツールで少しずつ読む往復が増え、入力が 100 万トークンを超えたため）。
 //
 // 使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes>
-//   prompt.md へ追記する。埋め込んだ入力の名前を stdout に 1 行で出す（ログ用。内容は出さない）。
+//   prompt.md へ追記する。埋め込んだ入力の名前を stdout に 1 行で出す（ログ用。内容もファイル名も出さない。
+//   差分を一部だけ埋め込んだときは件数だけを出す）。
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -54,6 +58,24 @@ const header = [
   '',
 ].join('\n');
 
+// 差分をファイル単位に分ける。行頭の `diff --git ` で区切り、つなげると元の差分とバイト単位で一致する
+// （最初の見出しより前の部分があれば、それも 1 つ目の塊にする）
+function splitDiff(text) {
+  const starts = [];
+  const re = /^diff --git /gm;
+  for (let m; (m = re.exec(text)); ) starts.push(m.index);
+  if (starts.length === 0 || starts[0] !== 0) starts.unshift(0);
+  return starts.map((start, i) => text.slice(start, starts[i + 1] ?? text.length));
+}
+
+// 一部だけを埋め込むために差分を読む上限（これを超える差分は丸ごとファイル参照のまま）
+const PARTIAL_DIFF_READ_LIMIT = 64 * 1024 * 1024;
+const partialNote = [
+  '差分は全体が入らないため、ファイル単位で入る分だけを PR DIFF PARTIAL に丸ごと埋め込んだ（途中で切った',
+  'ファイルは無い）。PR DIFF OMITTED に見出しがあるファイルの差分だけを、pr.diff の該当範囲から読む',
+  '（例: `grep -n \'^diff --git \' pr.diff` で行番号を調べ、その範囲を読む）。埋め込み済みの範囲は読み直さない。',
+].join('\n');
+
 let size = statSync(promptPath).size + Buffer.byteLength(header);
 const parts = [];
 const embedded = [];
@@ -65,20 +87,55 @@ for (const [file, label] of candidates) {
     if (file === 'pr.diff' || file === 'changed-files.txt') console.log(`::warning::レビュー入力 ${file} がありません（埋め込みません）`);
     continue;
   }
+  const fileBytes = statSync(p).size;
   // 読む前にサイズで外す（巨大な差分を全量読み込んでメモリ・文字列長の上限に当てない）
-  if (size + statSync(p).size > maxPromptBytes) {
-    skipped.push(file);
-    continue;
+  if (size + fileBytes <= maxPromptBytes) {
+    const text = block(label, readFileSync(p, 'utf8')) + '\n';
+    const bytes = Buffer.byteLength(text);
+    if (size + bytes <= maxPromptBytes) {
+      size += bytes;
+      parts.push(text);
+      embedded.push(file);
+      continue;
+    }
   }
-  const text = block(label, readFileSync(p, 'utf8')) + '\n';
-  const bytes = Buffer.byteLength(text);
-  if (size + bytes > maxPromptBytes) {
-    skipped.push(file);
-    continue;
+  if (file === 'pr.diff' && fileBytes <= PARTIAL_DIFF_READ_LIMIT) {
+    const partial = embedPartialDiff(readFileSync(p, 'utf8'));
+    if (partial) {
+      size += partial.bytes;
+      parts.push(partial.text);
+      embedded.push(`pr.diff の一部（${partial.included}/${partial.total} ファイル）`);
+      skipped.push(`pr.diff の残り ${partial.total - partial.included} ファイル`);
+      continue;
+    }
   }
-  size += bytes;
-  parts.push(text);
-  embedded.push(file);
+  skipped.push(file);
+}
+
+// 差分をファイル単位で、入るものだけ元の順に丸ごと入れる。入らなかったファイルの見出し行を別ブロックで示す。
+// 1 ファイルも入らない・全部入る（上で丸ごと入るはず）・ファイルが 1 つだけのときは null（丸ごとファイル参照）
+function embedPartialDiff(diff) {
+  const chunks = splitDiff(diff);
+  if (chunks.length < 2) return null;
+  const heading = (c) => c.slice(0, c.indexOf('\n') === -1 ? c.length : c.indexOf('\n'));
+  // 外したファイルの見出しのブロックと注記の分を先に見積もる（全ファイルの見出しを外したときの最大）
+  const omittedMax = Buffer.byteLength(block('PR DIFF OMITTED', chunks.map(heading).join('\n'))) + Buffer.byteLength(partialNote) + 3;
+  const emptyBlock = Buffer.byteLength(block('PR DIFF PARTIAL', '')) + 1;
+  let budget = maxPromptBytes - size - omittedMax - emptyBlock;
+  const included = [];
+  const omitted = [];
+  for (const c of chunks) {
+    const b = Buffer.byteLength(c);
+    if (b <= budget) {
+      included.push(c);
+      budget -= b;
+    } else {
+      omitted.push(heading(c));
+    }
+  }
+  if (included.length === 0 || omitted.length === 0) return null;
+  const text = `${partialNote}\n\n` + block('PR DIFF PARTIAL', included.join('')) + '\n' + block('PR DIFF OMITTED', omitted.join('\n')) + '\n';
+  return { text, bytes: Buffer.byteLength(text), included: included.length, total: chunks.length };
 }
 
 if (embedded.length > 0) appendFileSync(promptPath, header + parts.join(''));

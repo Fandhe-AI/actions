@@ -920,7 +920,7 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
 test('run: codex は差分を埋め込めなかったときだけ、ツールの出力 1 回分の上限を 20000 に上げる', () => {
   const r = runAntigravity({
     cliName: 'codex',
-    diffText: `diff --git a/x b/x\n${'+x\n'.repeat(70000)}`,
+    diffText: `diff --git a/x b/x\n${'+x\n'.repeat(120000)}`,
     codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
     agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
     setupHome: () => {},
@@ -932,6 +932,23 @@ test('run: codex は差分を埋め込めなかったときだけ、ツールの
   assert.ok(configs.includes('tool_output_token_limit=20000'), configs.join(' '));
   assert.doesNotMatch(r.rec.stdin, /-----BEGIN PR DIFF /);
   assert.match(r.stdout, /ファイル参照のまま: pr\.diff/);
+});
+
+test('run: codex は差分の一部だけを埋め込んだときも、ツールの出力 1 回分の上限を 20000 に上げる', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    diffText: `diff --git a/a b/a\n+a\ndiff --git a/x b/x\n${'+x\n'.repeat(120000)}`,
+    codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const configs = r.rec.argv.filter((_, i) => i > 0 && r.rec.argv[i - 1] === '--config');
+  assert.ok(configs.includes('tool_output_token_limit=20000'), configs.join(' '));
+  assert.match(r.rec.stdin, /-----BEGIN PR DIFF PARTIAL [0-9a-f]{24}-----\ndiff --git a\/a b\/a\n\+a\n-----END/);
+  assert.match(r.stdout, /pr\.diff の一部（1\/2 ファイル）/);
 });
 
 test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {
