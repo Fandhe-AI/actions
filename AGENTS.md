@@ -143,12 +143,13 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   倒す fail-closed 構造の毀損・fork PR への拡大・各 README の受容記載を伴わない
   類似 skip の新設は受容範囲外で、従来どおり P0
 - **受容済み残留リスク: `gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計**:
-  本 org の public リポジトリ用の常駐の軽量ランナー（`gha-light-public`）で、ai-review の `preflight` / `post_feedback` /
-  `ai-review-gate` と `docs/runner-policy.md` §3 の条件を満たす軽量のジョブを共有し、前のジョブの残したものが後のジョブ
-  （gate を含む）に届きうる残留リスクは、`README.md`「受容済み残留リスク」節（2026-12-10 判断）で受容済み。同節の記載が base に
+  本 org の public リポジトリ用の軽量ランナー（`gha-light-public`。2026-12-13 からジョブごとに作り直す）で、ai-review の `preflight` / `post_feedback` /
+  `ai-review-gate` と `docs/runner-policy.md` §3 の条件を満たす軽量のジョブを共有する残留リスク（前のジョブの残したものは後のジョブへ
+  届かない。残るのは、ジョブが自分のランナーの 1 ジョブ限りの資格情報を読めることと VM の共有）は、`README.md`「受容済み残留リスク」節（2026-12-10 判断。
+  2026-12-13 に更新）で受容済み。同節の記載が base に
   存在する限り、この設計（と軽量のジョブを `gha-light-public` へ移す変更）への指摘は **P2（advisory・非ブロック）**とする。
   同節の「受容の範囲外」に当たるもの（`collaborators_only` でない repo・private repo・secrets を受けるジョブ・公開やデプロイ・
-  review ジョブの同居・gate の fail-closed の弱体化）は従来どおり P0/P1。行使できる主体は条件 3 の例外として
+  review ジョブの同居・常駐への逆戻り・gate の fail-closed の弱体化）は従来どおり P0/P1。行使できる主体は条件 3 の例外として
   オーナーが名指しで定めた範囲（許可リストの public リポジトリの collaborator と Dependabot。外部の fork PR は含まない）
 - **受容済み残留リスク: 必須チェックを通常の pull_request の run で効かせる設計**:
   `validate manifests` と秘密情報の混入検査（`secret-scan.yml` を呼ぶ workflow の check）を、

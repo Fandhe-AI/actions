@@ -117,17 +117,18 @@ jobs:
 ### `gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計（オーナー判断 2026-12-10）
 
 **設計**: 本 org の public リポジトリ用の軽量のセルフホストランナー（ラベル `gha-light-public`。資格情報を持たない・非 root・
-sudo なし・Docker なし・内部のネットワークへ届かない常駐のコンテナ）を、ai-review の `preflight` / `post_feedback` /
+sudo なし・Docker なし・内部のネットワークへ届かない、ジョブごとに作り直すコンテナ〔2026-12-13 から〕）を、ai-review の `preflight` / `post_feedback` /
 `ai-review-gate` と、`docs/runner-policy.md` §3 の条件を満たす軽量のジョブ（PR のコードを checkout して動かすものを含む）で
 共有する。ランナーグループのワークフロー制限は外し（2026-12-10）、public リポジトリだけを許可する。前提は、public リポジトリの
 PR の作成が `collaborators_only` であること（外部の人の fork PR が来ない）。GitHub ホステッドの同時実行の枠（org で 60）を空けるため。
 
 **受容するリスク**:
 
-1. ランナーは常駐で、ジョブとランナー本体が同じユーザーで動く。前のジョブ（collaborator のブランチ・Dependabot の PR・main の push の
-   コード）がランナー本体や作業領域に残したものが、後のジョブ（別の public リポジトリのジョブ・ai-review の gate を含む）に届き、
-   gate の判定や、後のジョブの `GITHUB_TOKEN`（そのジョブの `permissions` の範囲。post_feedback の `pull-requests: write` など）を
-   使われうる。ジョブの開始時の掃除は分離の境界ではない。これを受容する。
+1. ランナーはジョブを 1 つ受けると終わり、コンテナ（ランナー本体・作業領域）ごと捨てられる（2026-12-13 から。それまでの
+   2026-12-10〜12 は常駐で、前のジョブの残したものが後のジョブ〔別の public リポジトリのジョブ・ai-review の gate を含む〕に届きえた）。
+   前のジョブ（collaborator のブランチ・Dependabot の PR・main の push のコード）の残したものは、後のジョブには届かない。
+   残るのは、ジョブが同じジョブの中で自分のランナーの資格情報（そのランナー 1 本・1 ジョブ限り）と自分の `GITHUB_TOKEN`
+   （そのジョブの `permissions` の範囲）を読めることと、同じ VM で同時に動くジョブとカーネル・Docker・回線を共有すること。これを受容する。
 2. リスクを行使できるのは、許可リストの public リポジトリへ PR を作れる主体（collaborator と Dependabot。依存の更新の内容を含む）に限られる。
    本リポジトリへ push できる主体より広いので、`AGENTS.md`「受容済み残留リスクの扱い」の条件 3 の例外として、オーナーが名指しで定める
    （外部の fork PR は含まない。`collaborators_only` が前提）。
@@ -135,4 +136,4 @@ PR の作成が `collaborators_only` であること（外部の人の fork PR �
 **受容の範囲外**（従来どおり P0/P1）: `collaborators_only` でない public リポジトリをグループに入れること、private リポジトリの
 ジョブを載せること、資格情報（`GITHUB_TOKEN` 以外の secrets）を受け取るジョブや、パッケージの公開・Pages のデプロイ・`latest` タグの
 付け替えのような影響の大きい書き込みのジョブを載せること、ai-review の review ジョブ（provider の専用ランナー）を同じランナーへ
-移すこと、gate の fail-closed 構造そのものの弱体化。
+移すこと、ジョブをまたいでランナーを使い回す方式（常駐）へ戻すこと、gate の fail-closed 構造そのものの弱体化。
