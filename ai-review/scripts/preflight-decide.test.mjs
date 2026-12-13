@@ -596,7 +596,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true, diffText = '' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -619,7 +619,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(runnerTemp, 'review.md'), 'レビューの指示\n');
     writeFileSync(join(runnerTemp, 'review-schema.json'), '{"type":"object"}');
     writeFileSync(join(runnerTemp, 'review-schema.strict.json'), '{"type":"object"}');
-    writeFileSync(join(input, 'pr.diff'), '');
+    writeFileSync(join(input, 'pr.diff'), diffText);
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
@@ -915,6 +915,23 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.match(r.stdout, /AI レビューのトークン: provider=codex input=29120 cached_input=17408 output=2310 reasoning=1536 turns=1 tool_calls=1/);
   assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|SECRET-COMMAND/);
   assert.equal(r.leftovers, false);
+});
+
+test('run: codex は差分を埋め込めなかったときだけ、ツールの出力 1 回分の上限を 20000 に上げる', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    diffText: `diff --git a/x b/x\n${'+x\n'.repeat(70000)}`,
+    codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const configs = r.rec.argv.filter((_, i) => i > 0 && r.rec.argv[i - 1] === '--config');
+  assert.ok(configs.includes('tool_output_token_limit=20000'), configs.join(' '));
+  assert.doesNotMatch(r.rec.stdin, /-----BEGIN PR DIFF /);
+  assert.match(r.stdout, /ファイル参照のまま: pr\.diff/);
 });
 
 test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {

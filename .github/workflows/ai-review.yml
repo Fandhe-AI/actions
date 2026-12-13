@@ -1611,10 +1611,18 @@ jobs:
           # nonce 付き。上限を超える入力は切り詰めずにファイル参照のまま残す（上の「レビュー入力」節の
           # パス）。指示文を標準入力で渡すと確かめた provider だけに限る。antigravity は -p の引数で渡すため
           # 埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを載せない）。未知の provider も埋め込まない
+          # diff_not_embedded: 差分が上限を超えてファイル参照のまま残ったか。codex のツール出力の上限を決める
+          # （下の codex の tool_output_token_limit）。ログの行のファイル名は固定値で、PR の内容は入らない
+          diff_not_embedded=false
           if [ "${AI_REVIEW_MODE}" = agentic ]; then
             case "${AI_REVIEW_PROVIDER}" in
               codex|claude|gemini)
-                node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" 200000 ;;
+                embed_log="$(node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" 200000)"
+                printf '%s\n' "${embed_log}"
+                case "${embed_log}" in
+                  *"ファイル参照のまま:"*pr.diff*) diff_not_embedded=true ;;
+                esac
+                ;;
             esac
           fi
 
@@ -1894,7 +1902,11 @@ jobs:
                 # model_instructions_file: codex の組み込みの指示（コーディング作業用で長い）を、同梱のレビュー用の
                 #   短い指示（ai-review/codex-instructions.md）に差し替える。毎リクエスト送られるため（2026-12-13）
                 # tools.view_image=false: 使わない画像ツールの定義を外す
-                # tool_output_token_limit=4000: ツールの出力 1 回分の上限。往復ごとに文脈へ積み上がる量を抑える
+                # tool_output_token_limit: ツールの出力 1 回分の上限。既定は 4000 で、往復ごとに文脈へ積み上がる量を抑える。
+                #   差分を埋め込めなかった（上限超え）ときだけ 20000。差分を少しずつ読む往復が増え、往復ごとに
+                #   文脈全体が送り直されて逆に入力が増えたため（4000 で 10〜18 回・112万〜194万トークン。2026-12-14）
+                tool_output_limit=4000
+                if [ "${diff_not_embedded}" = true ]; then tool_output_limit=20000; fi
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
                 CODEX_HOME="${auth_home}" "${with_timeout[@]}" "${cli}" exec \
                   --sandbox read-only \
@@ -1908,7 +1920,7 @@ jobs:
                   --config 'web_search="disabled"' \
                   --config "model_instructions_file=\"${bundle}/codex-instructions.md\"" \
                   --config tools.view_image=false \
-                  --config tool_output_token_limit=4000 \
+                  --config "tool_output_token_limit=${tool_output_limit}" \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
                   --json \

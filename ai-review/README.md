@@ -179,7 +179,8 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   codex は使わないサブエージェントと Web 検索のツールも外す（`features.multi_agent=false`・`web_search="disabled"`。2026-12-13）
   codex の組み込みの指示（コーディング作業用で長い）は、同梱のレビュー用の短い指示（`ai-review/codex-instructions.md`）に
   差し替える（`model_instructions_file`）。画像ツールも外し（`tools.view_image=false`）、ツールの出力 1 回分を
-  `tool_output_token_limit=4000` に抑える。コマンド実行ツールは残し、周辺コードを読むのは review.md の
+  `tool_output_token_limit=4000` に抑える（差分が大きく埋め込めなかったときだけ 20000。差分を少しずつ読む往復が
+  増えて逆に入力が増えたため。2026-12-14）。コマンド実行ツールは残し、周辺コードを読むのは review.md の
   「読み取りの進め方」の 2 つのとき（認証・権限などに触れる変更の呼び出し元・定義の確認と、P0/P1 の疑いの確認）だけにする。
   ツールそのもの（`features.shell_tool`）は外さない（呼び出し元を確かめられないままレビュー完了になるため。3 つのレビュアーが
   P1 とした）。いずれも 2026-12-13
