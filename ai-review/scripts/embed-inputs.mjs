@@ -60,7 +60,11 @@ const embedded = [];
 const skipped = [];
 for (const [file, label] of candidates) {
   const p = join(inputDir, file);
-  if (!existsSync(p)) continue;
+  if (!existsSync(p)) {
+    // 差分・変更ファイル一覧は workflow が必ず作る。無いのは異常なのでログに残す（任意の入力は黙って飛ばす）
+    if (file === 'pr.diff' || file === 'changed-files.txt') console.log(`::warning::レビュー入力 ${file} がありません（埋め込みません）`);
+    continue;
+  }
   // 読む前にサイズで外す（巨大な差分を全量読み込んでメモリ・文字列長の上限に当てない）
   if (size + statSync(p).size > maxPromptBytes) {
     skipped.push(file);

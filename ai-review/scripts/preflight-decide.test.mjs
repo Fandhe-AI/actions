@@ -639,7 +639,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     // codex の代役は結果を --output-last-message のファイルへ書く（agy は stdout）
     writeFileSync(join(bin, cliName), [
       '#!/bin/bash',
-      `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))' '${record}' "$@"`,
+      `node -e 'let stdin = ""; try { stdin = require("fs").readFileSync(0, "utf8"); } catch {} require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin }))' '${record}' "$@"`,
       cliName === 'codex'
         ? `prev=''; for a in "$@"; do if [ "$prev" = --output-last-message ]; then cat '${outFile}' > "$a"; fi; prev="$a"; done; cat '${eventsFile}'`
         : `cat '${outFile}'`,
@@ -718,10 +718,8 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   const { argv, env } = r.rec;
   assert.equal(argv[0], '-p');
   assert.match(argv[1], /レビューの指示/);
-  // レビュー入力は nonce 付きの区切りで指示文へ埋め込み、読み直さないよう案内する（2026-12-13）
-  assert.match(argv[1], /-----BEGIN PR DIFF [0-9a-f]{24}-----/);
-  assert.match(argv[1], /-----BEGIN CHANGED FILES [0-9a-f]{24}-----/);
-  assert.match(argv[1], /ブロックにあるファイルはツールで読み直さない/);
+  // antigravity は -p の引数で渡すため、差分などのレビュー入力を埋め込まない（プロセス一覧から読めるため。2026-12-13）
+  assert.doesNotMatch(argv[1], /-----BEGIN /);
   assert.equal(argValue(argv, '--output-format'), 'json');
   assert.match(argValue(argv, '--json-schema'), /review-schema\.strict\.json$/);
   assert.ok(argv.includes('--disable-slash-commands'));
@@ -904,6 +902,9 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   }
   // 組み込みの指示を同梱のレビュー用の短い指示へ差し替える
   assert.ok(configs.some((c) => /^model_instructions_file=".*\/ai-review-bundle\/codex-instructions\.md"$/.test(c)), 'model_instructions_file');
+  // 指示文（標準入力）にレビュー入力を nonce 付きの区切りで埋め込み、読み直さないよう案内する（2026-12-13）
+  assert.match(r.rec.stdin, /-----BEGIN PR DIFF [0-9a-f]{24}-----/);
+  assert.match(r.rec.stdin, /ブロックにあるファイルはツールで読み直さない/);
   // コマンド実行ツールは外さない（認証・権限などに触れる変更で呼び出し元を確かめられるように）
   assert.ok(!configs.includes('features.shell_tool=false'), 'ツールを外した');
   assert.ok(argv.includes('--output-last-message'));
