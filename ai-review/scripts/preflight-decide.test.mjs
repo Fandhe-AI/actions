@@ -1393,7 +1393,8 @@ test('scan: sk- のキーは接頭文字（英数字・_・\\n）や語の並び
 });
 
 test('scan: 英字と数字が混ざる区間を持つ名前は検出側に倒す（UUID 形・hex のキーを残すための既知の限界）', () => {
-  for (const text of ['docs/task-12-add-oauth2-login-flow.md', 'task-7-e2e-tests-for-the-form']) {
+  // secret-scan の走査でも検出側に倒れる字面なので、sk- を実行時に連結する
+  for (const text of ['docs/ta' + SK + '12-add-oauth2-login-flow.md', 'ta' + SK + '7-e2e-tests-for-the-form']) {
     const r = scanOutput(text);
     assert.notEqual(r.status, 0, text);
     assert.match(r.out, /::error::.*sk-/, text);
@@ -1417,6 +1418,19 @@ test('scan: 照合の式が壊れている・出力が無いときは「検出�
   assert.notEqual(r.status, 0);
   assert.match(r.out, /照合に失敗/);
   assert.doesNotMatch(r.out, /検出なし/);
+});
+
+test('scan: sk- の式は secret-scan の検出器と同じ文字列に保つ', () => {
+  // 2 か所の式が食い違うと、同じトークンの判定が ai-review の公開前の照合と secret-scan で分かれる
+  const scanner = readFileSync(join(dirname(workflowPath), '..', '..', 'secret-scan', 'scripts', 'secret-scan.sh'), 'utf8');
+  for (const name of ['sk_pattern', 'sk_benign']) {
+    const re = new RegExp(`^\\s*${name}='([^']*)'$`, 'gm');
+    const inWorkflow = [...scanScript.matchAll(re)].map((m) => m[1]);
+    const inScanner = [...scanner.matchAll(re)].map((m) => m[1]);
+    assert.equal(inWorkflow.length, 1, `${name}: workflow`);
+    assert.equal(inScanner.length, 1, `${name}: secret-scan.sh`);
+    assert.equal(inScanner[0], inWorkflow[0], name);
+  }
 });
 
 test('scan: api-key 認証のキーの実値は形にかかわらず検出する', () => {

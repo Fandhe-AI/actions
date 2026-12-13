@@ -12,7 +12,8 @@
 #
 # 規則表（Fandhe-AI/fandhe-auth の scripts/hooks/secret-scan.sh の 7 規則を移植したもの）:
 #   env-file         .env 系ファイル（.env.example / .sample / .template は雛形として除外）
-#   vendor-token     ベンダー固有トークン形式（sk-・ghp_・github_pat_・AKIA・xox?-・AIza）
+#   vendor-token     ベンダー固有トークン形式（sk-・ghp_・github_pat_・AKIA・xox?-・AIza）。いずれも前の文字によらず
+#                    検出する。sk- は一致したトークンが `-` 区切りの短い語だけから成るとき（ファイル名の途中など）に限って除く
 #   private-key      秘密鍵ヘッダー（RSA・EC・DSA・OPENSSH・PGP・ENCRYPTED を含む）
 #   jwt              JWT の形の文字列（ヘッダ・ペイロードの 2 区画が eyJ で始まる）
 #   jwk-private      JWK の秘密成分 "d" に base64url の長い値を入れた形
@@ -138,8 +139,8 @@ g() {
 # 行に対する規則（bash 3.2 互換のため添字配列を並べる）。nocase_from 以降は大文字小文字を区別しない。
 rule_ids=(vendor-token private-key jwt jwk-private credential-url assignment)
 rule_pats=(
-  # 前に英数字・`_`・`-` が続く形（`ask-...`・`disk-...` などの kebab-case の語）は一致させない（移植元との差分）
-  '(^|[^A-Za-z0-9_-])(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35})'
+  # sk- 以外のベンダー形式。前の文字で除外しない（英数字・`_` に続けたトークンも検出する）。sk- は下の sk_pattern で別に見る
+  'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
   'BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY'
   'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.'
   '"d"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_-]{40,}"'
@@ -150,10 +151,20 @@ rule_pats=(
 )
 nocase_from=5
 rule_count="${#rule_ids[@]}"
+# vendor-token の sk-。前の文字では除外しない（前の境界を置くと `abc`・`x_`・`ta` などに続けたキーが通る）。
+# 誤検知の除外は一致したトークン自体の形だけで決める: sk- 以降が `-` 区切りの短い区間（各 1〜15 文字で、
+# 英小文字だけ・数字だけのどちらか）だけから成るもの（`task-548-…` のようなファイル名・kebab-case の語の途中）だけを
+# 除き、大文字・`_`・英字と数字の混在・16 文字以上の区間・空の区間を含むものは検出する。トークンは最長一致で取るので、
+# 語の並びにキーを連結しても全体が検出側に倒れる。
+# 2 つの式は .github/workflows/ai-review.yml の「Scan output for credentials」の sk_pattern・sk_benign と同じ文字列に
+# 保つ（変えるときは両方を変える。一致は secret-scan/tests/test.sh と ai-review/scripts/preflight-decide.test.mjs が確かめる）。
+# sk_benign はトークン全体に当てる（ai-review は grep -x、ここでは ^( )$ で囲む）。大文字小文字を区別して照合する。
+sk_pattern='sk-[A-Za-z0-9_-]{20,}'
+sk_benign='sk-([a-z]{1,15}|[0-9]{1,15})(-([a-z]{1,15}|[0-9]{1,15}))*'
 # 早道: 大文字小文字を区別する規則をまとめた 1 つの正規表現と、区別しない規則をまとめた 1 つの正規表現。
 # どちらにも一致しない行（ほとんどの行）は規則ごとの照合を省く。一致した行は規則ごとの照合で最初の規則を決める
 # （判定は規則ごとの照合と同じ。早道は照合の回数を減らすだけ）。
-cs_any="" ci_any=""
+cs_any="(${sk_pattern})" ci_any=""
 for ((i = 0; i < rule_count; i++)); do
   if [ "${i}" -lt "${nocase_from}" ]; then
     cs_any="${cs_any:+${cs_any}|}(${rule_pats[i]})"
@@ -161,6 +172,40 @@ for ((i = 0; i < rule_count; i++)); do
     ci_any="${ci_any:+${ci_any}|}(${rule_pats[i]})"
   fi
 done
+
+# sk_suspect <line>: 行の中の sk- のトークンを左から順に（grep -o と同じく最左最長で重ならずに）取り出し、
+# 除外の形に当たらないものが 1 つでもあれば 0・無ければ 1。照合の失敗（[[ =~ ]] の 2）は終了コード 2 で止める。
+# 呼び出し元は nocasematch を外した状態で呼ぶ（付いていると [a-z] が大文字に当たり、キーを除外してしまう）。
+sk_suspect() {
+  local rest="$1" tok rc
+  while :; do
+    rc=0
+    # shellcheck disable=SC2319 # 取りたいのは [[ =~ ]] 自体の終了状態（0 / 1 / 2）
+    [[ "${rest}" =~ ${sk_pattern} ]] || rc=$?
+    if [ "${rc}" -eq 1 ]; then
+      return 1
+    elif [ "${rc}" -gt 1 ]; then
+      echo "secret-scan: regex evaluation failed; aborting" >&4
+      exit 2
+    fi
+    tok="${BASH_REMATCH[0]}"
+    if [ -z "${tok}" ]; then
+      echo "secret-scan: regex evaluation failed; aborting" >&4
+      exit 2
+    fi
+    rc=0
+    # shellcheck disable=SC2319
+    [[ "${tok}" =~ ^(${sk_benign})$ ]] || rc=$?
+    if [ "${rc}" -eq 1 ]; then
+      return 0
+    elif [ "${rc}" -gt 1 ]; then
+      echo "secret-scan: regex evaluation failed; aborting" >&4
+      exit 2
+    fi
+    # 除外の形のトークン。その後ろから次のトークンを探す（最左の一致なので、最初の出現がこのトークン）
+    rest="${rest#*"${tok}"}"
+  done
+}
 
 # classify_line <line>: 一致した最初の規則の添字を hit に入れて 0・どれにも一致しなければ 1。
 # 判定は bash の [[ =~ ]]（POSIX ERE）で行い、grep の実装差による fail-open 経路を持たない。
@@ -192,6 +237,10 @@ classify_line() {
     rc=0
     # shellcheck disable=SC2319 # 取りたいのは [[ =~ ]] 自体の終了状態（0 / 1 / 2）
     [[ "$1" =~ ${rule_pats[i]} ]] || rc=$?
+    # vendor-token の sk- は形で判定する（nocase_from より前なので nocasematch は外れている）
+    if [ "${rc}" -eq 1 ] && [ "${i}" -eq 0 ] && sk_suspect "$1"; then
+      rc=0
+    fi
     if [ "${rc}" -eq 0 ]; then
       hit="${i}"
       break
@@ -240,6 +289,14 @@ expect_none "+  sha256: $(printf 'ab%.0s' {1..32})"
 expect_none "+password = ${q}short${q}"
 expect_none "+ask-this-question-about-everything-here"
 expect_rule vendor-token "+key=s""k-abcdefghijklmnopqrstuvwx"
+# sk- は前の文字によらず検出し、`-` 区切りの短い語だけから成るトークン（ファイル名の途中など）だけを除く
+expect_none "+see docs/x/tas""k-548-deployment-form-comparison.md"
+expect_rule vendor-token "+abcs""k-Zq9Xw2Zq9Xw2Zq9Xw2Zq9Xw2"
+expect_rule vendor-token "+x_s""k-proj-Ab3dEf7HAb3dEf7HAb3dEf7H"
+expect_rule vendor-token "+tas""k-548-deployment-form-comparison.md tas""k-0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"
+expect_rule vendor-token "+tas""k-548-deployment-s""k-ant-api03-Ab_C-d9xAb_C-d9xAb_C-d9x"
+expect_rule assignment "+tas""k-548-deployment-form token = ${q}Hunter2Hunter2Hunter2${q}"
+expect_rule vendor-token "+xgh""p_abcdefghijklmnopqrstuvwx"
 expect_rule vendor-token "+gh""p_abcdefghijklmnopqrstuvwx"
 expect_none "+url = https:""//x-access-token:\${TOKEN}${at}github.com/o/r.git"
 expect_rule credential-url "+url = https:""//x-access-token:v\${TOKEN}${at}github.com/o/r.git"
