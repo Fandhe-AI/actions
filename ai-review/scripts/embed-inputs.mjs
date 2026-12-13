@@ -1,4 +1,4 @@
-// ai-review reusable workflow の agentic モード（codex / antigravity など CLI 型 provider）で、
+// ai-review reusable workflow の agentic モード（指示文を標準入力で渡す codex / claude / gemini）で、
 // レビュー入力を指示文の末尾へ埋め込むスクリプト（2026-12-13）。
 //
 // agentic の CLI はツール呼び出しのたびに、それまでの文脈を丸ごと送り直す。入力をファイルの
