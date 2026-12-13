@@ -195,6 +195,8 @@ jobs:
       # （無い・空なら通常の変数にそろえる。判定の式は 3 か所で同じ。上のヘッダー「再 push のレビュー」）
       model: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.AI_REVIEW_CODEX_MODEL_REPUSH || vars.AI_REVIEW_CODEX_MODEL || '' }}
       reasoning-effort: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && vars.AI_REVIEW_CODEX_EFFORT_REPUSH || vars.AI_REVIEW_CODEX_EFFORT || '' }}
+      # コマンド実行ツール（2026-12-13）。org 変数 AI_REVIEW_CODEX_TOOLS=on で常に残す（既定 auto: 入力を全部埋め込めたら外す）
+      codex-tools: ${{ vars.AI_REVIEW_CODEX_TOOLS || '' }}
       post-feedback-runner: ${{ inputs.post-feedback-runner }}
       skip-branch-prefixes: ${{ inputs.skip-branch-prefixes }}
       collaborators-only: ${{ inputs.collaborators-only }}

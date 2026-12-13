@@ -624,6 +624,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
     writeFileSync(join(bundle, 'embed-inputs.mjs'), readFileSync(join(scriptsDir, 'embed-inputs.mjs')));
+    writeFileSync(join(bundle, 'codex-instructions.md'), readFileSync(join(scriptsDir, '..', 'codex-instructions.md')));
     if (usageSummary) writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
     const eventsFile = join(root, 'codex-events.jsonl');
     writeFileSync(eventsFile, codexEvents);
@@ -897,10 +898,15 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.ok(argv.includes('--ephemeral'));
   const configs = argv.filter((_, i) => i > 0 && argv[i - 1] === '--config');
   for (const c of ['project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
-    'features.multi_agent=false', 'web_search="disabled"',
+    'features.multi_agent=false', 'web_search="disabled"', 'tools.view_image=false', 'tool_output_token_limit=4000',
+    // 入力を全部埋め込めた（codex-tools 既定 auto）ので、コマンド実行ツールを外す
+    'features.shell_tool=false',
     'otel.metrics_exporter="none"', 'feedback.enabled=false', 'model="gpt-6.1-sol"', 'model_reasoning_effort="low"']) {
     assert.ok(configs.includes(c), c);
   }
+  // 組み込みの指示を同梱のレビュー用の短い指示へ差し替える
+  assert.ok(configs.some((c) => /^model_instructions_file=".*\/ai-review-bundle\/codex-instructions\.md"$/.test(c)), 'model_instructions_file');
+  assert.match(r.stdout, /codex のコマンド実行ツール: off/);
   assert.ok(argv.includes('--output-last-message'));
   assert.ok(argv.includes('--json'));
   assert.equal(env.CODEX_HOME, r.home);
@@ -909,6 +915,27 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.match(r.stdout, /AI レビューのトークン: provider=codex input=29120 cached_input=17408 output=2310 reasoning=1536 turns=1 tool_calls=1/);
   assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|SECRET-COMMAND/);
   assert.equal(r.leftovers, false);
+});
+
+test('run: codex-tools: on ならコマンド実行ツールを残し、許容外の値は codex を呼ばずに失敗する', () => {
+  const common = {
+    cliName: 'codex',
+    codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+  };
+  const on = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'on' } });
+  assert.equal(on.status, 0, on.stdout + on.stderr);
+  assert.ok(on.rec, on.stdout.slice(-1500) + on.stderr.slice(-1500));
+  const configs = on.rec.argv.filter((_, i) => i > 0 && on.rec.argv[i - 1] === '--config');
+  assert.ok(!configs.includes('features.shell_tool=false'), 'on なのにツールを外した');
+  assert.ok(configs.includes('tool_output_token_limit=4000'));
+  assert.match(on.stdout, /codex のコマンド実行ツール: on/);
+  const bad = runAntigravity({ ...common, extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low', AI_REVIEW_CODEX_TOOLS: 'off; rm' } });
+  assert.notEqual(bad.status, 0);
+  assert.equal(bad.rec, null, '許容外の値で codex を呼んだ');
+  assert.doesNotMatch(bad.stdout + bad.stderr, /off; rm/, '値を表示した');
 });
 
 test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {

@@ -15,13 +15,15 @@
 // 今までどおりファイルを読ませる（workflow が付加する「レビュー入力」節にパスが残る）。
 // 一部だけを切り詰めて埋め込むことはしない（「途中までの差分」を全体と取り違えさせない）。
 //
-// 使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes>
+// 使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes> [status-file]
 //   prompt.md へ追記する。埋め込んだ入力の名前を stdout に 1 行で出す（ログ用。内容は出さない）。
-import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+//   status-file を渡すと、存在する入力を全部埋め込めたら `all`、そうでなければ `partial` を書く
+//   （workflow はこれを見て、codex のコマンド実行ツールを外してよいかを決める）。
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-const [promptPath, inputDir, maxRaw] = process.argv.slice(2);
+const [promptPath, inputDir, maxRaw, statusPath] = process.argv.slice(2);
 const maxPromptBytes = Number(maxRaw);
 if (!promptPath || !inputDir || !Number.isFinite(maxPromptBytes) || maxPromptBytes <= 0) {
   console.error('使い方: node embed-inputs.mjs <prompt.md> <input-dir> <max-prompt-bytes>');
@@ -61,6 +63,11 @@ const skipped = [];
 for (const [file, label] of candidates) {
   const p = join(inputDir, file);
   if (!existsSync(p)) continue;
+  // 読む前にサイズで外す（巨大な差分を全量読み込んでメモリ・文字列長の上限に当てない）
+  if (size + statSync(p).size > maxPromptBytes) {
+    skipped.push(file);
+    continue;
+  }
   const text = block(label, readFileSync(p, 'utf8')) + '\n';
   const bytes = Buffer.byteLength(text);
   if (size + bytes > maxPromptBytes) {
@@ -73,6 +80,7 @@ for (const [file, label] of candidates) {
 }
 
 if (embedded.length > 0) appendFileSync(promptPath, header + parts.join(''));
+if (statusPath) writeFileSync(statusPath, skipped.length === 0 ? 'all\n' : 'partial\n');
 console.log(
   `レビュー入力の埋め込み: ${embedded.length ? embedded.join(', ') : 'なし'}` +
     (skipped.length ? `（上限 ${maxPromptBytes} バイトを超えるためファイル参照のまま: ${skipped.join(', ')}）` : '') +

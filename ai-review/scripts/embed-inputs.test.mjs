@@ -9,14 +9,16 @@ import { fileURLToPath } from 'node:url';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'embed-inputs.mjs');
 
-function run(files, max, prompt = '指示\n') {
+function run(files, max, prompt = '指示\n', withStatus = true) {
   const dir = mkdtempSync(join(tmpdir(), 'embed-'));
   try {
     const p = join(dir, 'prompt.md');
     writeFileSync(p, prompt);
     for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
-    const r = spawnSync(process.execPath, [script, p, dir, String(max)], { encoding: 'utf8' });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, out: readFileSync(p, 'utf8'), bytes: statSync(p).size };
+    const st = join(dir, 'embed-status');
+    const r = spawnSync(process.execPath, [script, p, dir, String(max), ...(withStatus ? [st] : [])], { encoding: 'utf8' });
+    const embedStatus = withStatus && r.status === 0 ? readFileSync(st, 'utf8').trim() : null;
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr, out: readFileSync(p, 'utf8'), bytes: statSync(p).size, embedStatus };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -35,6 +37,7 @@ test('上限内なら全部を nonce 付きの区切りで埋め込み、読み�
     assert.ok(r.out.includes(`-----END ${label} ${nonce}-----\n`), label);
   }
   assert.match(r.stdout, /changed-files\.txt, base-AGENTS\.md, pr\.diff, unresolved-threads\.json, review-history\.json/);
+  assert.equal(r.embedStatus, 'all');
 });
 
 test('nonce は実行ごとに変わり、差分中の偽の END 行と一致しない', () => {
@@ -58,6 +61,7 @@ test('上限を超えるものは切り詰めずに丸ごと外し、ファイ�
   assert.ok(r.out.includes('BEGIN UNRESOLVED THREADS'), '後ろの小さい入力は入る');
   assert.ok(r.bytes <= 3000, `合計 ${r.bytes} が上限を超えた`);
   assert.match(r.stdout, /ファイル参照のまま: pr\.diff/);
+  assert.equal(r.embedStatus, 'partial', '入らない入力があれば partial（codex のツールを外さない）');
 });
 
 test('何も入らないときは指示文を変えない・無いファイルは飛ばす', () => {

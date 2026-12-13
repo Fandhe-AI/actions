@@ -177,6 +177,10 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   （`analytics.enabled=false`・`otel.metrics_exporter="none"`・`feedback.enabled=false`）。
   `--ephemeral` のため `cli-version` は 0.131.0 以上が必要（未満は `preflight` が失敗させる）
   codex は使わないサブエージェントと Web 検索のツールも外す（`features.multi_agent=false`・`web_search="disabled"`。2026-12-13）
+  codex の組み込みの指示（コーディング作業用で長い）は、同梱のレビュー用の短い指示（`ai-review/codex-instructions.md`）に
+  差し替える（`model_instructions_file`）。画像ツールも外し（`tools.view_image=false`）、ツールの出力 1 回分を
+  `tool_output_token_limit=4000` に抑える。`codex-tools`（既定 `auto`）では、入力を全部埋め込めたときコマンド実行ツールも
+  外す（`features.shell_tool=false`。周辺コードは読めなくなる。戻すときは org 変数 `AI_REVIEW_CODEX_TOOLS=on`）。いずれも 2026-12-13
 - agentic モード（codex・antigravity など）も、2026-12-13 から差分・変更ファイル一覧・ベースブランチ側 `AGENTS.md`・
   未解決スレッド・履歴を、API モードと同じ nonce 区切りで指示文の末尾へ埋め込む（`scripts/embed-inputs.mjs`）。
   ツール呼び出しのたびに文脈全体が送り直されるため、最初に入力を読む往復をなくして入力トークンを減らす。
@@ -626,6 +630,7 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
 | codex | `AI_REVIEW_CODEX_EFFORT` | `low` | `low`・`medium`・`high`・`xhigh`・`max`・`ultra`・`default`（送らずモデル既定） | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_CODEX_EFFORT --org Fandhe-AI` |
 | codex | `AI_REVIEW_CODEX_MODEL_REPUSH` | `AI_REVIEW_CODEX_MODEL` の値（無ければその既定） | `AI_REVIEW_CODEX_MODEL` と同じ。再 push のレビューだけに使う（下の「再 push のレビュー」） | 再 push の run の gate が落ちる | `gh variable delete AI_REVIEW_CODEX_MODEL_REPUSH --org Fandhe-AI` |
 | codex | `AI_REVIEW_CODEX_EFFORT_REPUSH` | `AI_REVIEW_CODEX_EFFORT` の値（無ければその既定） | `AI_REVIEW_CODEX_EFFORT` と同じ。再 push のレビューだけに使う | 再 push の run の gate が落ちる | `gh variable delete AI_REVIEW_CODEX_EFFORT_REPUSH --org Fandhe-AI` |
+| codex | `AI_REVIEW_CODEX_TOOLS` | `auto`（入力を全部埋め込めたらコマンド実行ツールを外す） | `auto`・`on`（常に残し、周辺コードを読ませる） | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_CODEX_TOOLS --org Fandhe-AI` |
 | antigravity | `AI_REVIEW_ANTIGRAVITY_MODEL` | `gemini-4-neon-medium` | `agy models` の slug（`gemini-4-neon-low`・`gemini-4-neon-medium`・`gemini-4-neon-high`。effort は slug の末尾で選び、effort の変数は無い）。形は codex と同じ | 全 repo の gate が落ちる（下） | `gh variable delete AI_REVIEW_ANTIGRAVITY_MODEL --org Fandhe-AI` |
 | antigravity | `AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH` | `AI_REVIEW_ANTIGRAVITY_MODEL` の値（無ければその既定） | `AI_REVIEW_ANTIGRAVITY_MODEL` と同じ。再 push のレビューだけに使う | 再 push の run の gate が落ちる | `gh variable delete AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH --org Fandhe-AI` |
 | local-llm | `AI_REVIEW_LOCAL_LLM_MODEL` | `deepseek-v4.1-flash` | 接続先（ゲートウェイ）にあるモデル名。形は codex と同じ | gate は止まらない（local-llm が「未実施」になる。上の「local LLM のモデルの切り替え」） | `gh variable delete AI_REVIEW_LOCAL_LLM_MODEL --org Fandhe-AI` |
@@ -850,6 +855,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `post-feedback-runner` | - | （空 → 既定ロジック） | preflight / post_feedback の runner。単一ラベルまたは JSON 配列（既定は private: `gha-light` / public: `ubuntu-latest`。`gha-light` の付いたランナーが無いと待ち続ける） |
 | `model` | - | （空。codex: `gpt-6.1-sol` / claude: `claude-sonnet-5` / gemini: CLI 既定 / antigravity: `gemini-4-neon-medium`） | モデル名。grok / openai-compatible では必須。antigravity は `agy models` の slug（effort は slug の末尾）。codex の `gpt-6.2-sol` は CLI 0.166.0 以降、`gpt-6.1-sol` は 0.159.1 以降、`gpt-6-sol` は 0.156.1 以降が必要（`cli-version` を下げる場合は `model` も合わせる） |
 | `reasoning-effort` | - | （空。codex・claude は `low` を既定適用） | 推論量。codex: `low`〜`ultra` / claude: `low`〜`max` / API provider: `minimal`〜`max`（`reasoning_effort` として送信）。`"default"` でモデル既定に従う。gemini・antigravity は非対応（antigravity は `model` の slug の末尾で選ぶ） |
+| `codex-tools` | - | （空 = `auto`） | codex のコマンド実行ツール。`auto`: レビュー入力を全部指示文へ埋め込めたら外して 1 回の応答でレビューさせる（入力トークンの削減）。埋め込めない入力があれば残す / `on`: 常に残す。codex 以外は無視 |
 | `cli-version` | - | （空。codex: `0.170.0` / claude: `2.1.280` / gemini: `0.60.0` / antigravity: `1.5.25`） | agentic provider の CLI 固定バージョン（`latest` 不可）。codex は 0.131.0 以上（`--ephemeral` のため）。antigravity は workflow の sha512 の表にある版だけ（表に無い版は `review` が失敗する） |
 | `auth` | - | `auto` | 認証方式。`auto` / `home-dir` / `api-key`（antigravity は `api-key` 非対応。openai-compatible の設定ファイル方式では `auto` のまま） |
 | `fixed-home-dir` | - | `false` | `true` のとき、home-dir の変数（`CODEX_HOME_DIR` / `GEMINI_HOME_DIR`）が無ければ workflow に固定したランナー内の決まったパス（codex: `/opt/codex` / gemini: `/opt/gemini` / antigravity: `/opt/antigravity`）を使う（`ai-review-multi.yml` からの呼び出し用。antigravity は変数を持たず、`true` でだけ有効）。openai-compatible では設定ファイル方式（`/opt/llm/llm.json` から接続先とキーを読む。`api-base-url`・`AI_REVIEW_API_BASE_URLS`・`API_KEY`・`auth` の明示との併用は失敗、`model` 必須、要求は 1 回だけ）。パスは input から指定できない。変数があれば変数を優先。決まったパスの無い provider（claude〔変数なし〕・grok）・`auth: api-key` との併用は失敗、パス・設定ファイルがランナーに無ければ `review` が失敗する（skip しない）。「ランナー内の決まったパス（`fixed-home-dir`）」「openai-compatible の設定ファイル方式」参照 |
