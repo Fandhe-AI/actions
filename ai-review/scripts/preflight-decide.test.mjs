@@ -1321,6 +1321,111 @@ test('run: 直接の呼び出し（api-key）の API provider は今までどお
   assert.doesNotMatch(r.stdout, /::add-mask::/);
 });
 
+// ---- review ジョブ: Scan output for credentials（sk- の判定と fail-closed） ----
+
+// ダミー値は実在のキーにならない繰り返しで、ソースに sk- の字面を置かないよう実行時に連結する
+const SK = 's' + 'k-';
+const scanScript = runBlock('Scan output for credentials');
+
+// summary に text を入れた ai-review.json を置いて step 本文を実行する（script で本文を差し替えられる。
+// write: false なら ai-review.json を置かない）
+function scanOutput(text, { script = scanScript, write = true, apiKey = '' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-scan-'));
+  try {
+    if (write) {
+      writeFileSync(join(dir, 'ai-review.json'), JSON.stringify({
+        summary: text, review_completed: true, resolved_threads: [], findings: [],
+      }));
+    }
+    const r = spawnSync('bash', ['-c', script], {
+      env: { PATH: process.env.PATH, RUNNER_TEMP: dir, AI_REVIEW_API_KEY: apiKey, AI_REVIEW_AUTH_MODE: 'home-dir', AI_REVIEW_HOME_DIR: '/nonexistent' },
+      encoding: 'utf8',
+    });
+    return { status: r.status, out: r.stdout + r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('scan: task-548-… のようなファイル名の途中の sk- は検出しない', () => {
+  const cases = [
+    'docs/x/task-548-deployment-form-comparison.md',
+    'see docs/x/task-548-deployment-form-comparison.md:12 and task-584-migration-procedure',
+    'ai-review/task-584-migration-procedure/README.md',
+    'risk-assessment-report-for-the-new-plan',
+    '"path": "docs/task-1234-add-the-login-form-and-tests.md"',
+  ];
+  for (const text of cases) {
+    const r = scanOutput(text);
+    assert.equal(r.status, 0, text + r.out);
+    assert.match(r.out, /資格情報パターン: 検出なし/, text);
+  }
+});
+
+test('scan: sk- のキーは接頭文字（英数字・_・\\n）や語の並びの連結にかかわらず検出し、値を出さない', () => {
+  const keys = {
+    英大小数字: SK + 'Zq9Xw2'.repeat(5),
+    proj: SK + 'proj-' + 'Ab3dEf7H'.repeat(5),
+    ant: SK + 'ant-api03-' + 'Ab_C-d9x'.repeat(6),
+    svcacct: SK + 'svcacct-' + 'Q1w2E3r4'.repeat(5),
+    '小文字 hex 32 文字': SK + '0a1b2c3d'.repeat(4),
+    '小文字 UUID 形': SK + '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+    '小文字の 16 文字以上の区間': SK + 'abc-' + 'q'.repeat(16) + '-xyz',
+    '空の区間': SK + 'aaa--bbb-ccc-ddd-eee',
+  };
+  for (const [name, key] of Object.entries(keys)) {
+    const texts = {
+      単独: `key ${key} here`,
+      英字の接頭: `abc${key}`,
+      'ta の接頭': `ta${key}`,
+      '_ の接頭': `_${key}`,
+      '改行の直後（JSON では \\n）': `line\n${key}`,
+      '語の並びに連結': `task-548-deployment-${key}`,
+    };
+    for (const [how, text] of Object.entries(texts)) {
+      const r = scanOutput(text);
+      assert.notEqual(r.status, 0, `${name}/${how}`);
+      assert.match(r.out, /::error::.*sk-/, `${name}/${how}`);
+      assert.doesNotMatch(r.out, /検出なし/, `${name}/${how}`);
+      assert.ok(!r.out.includes(key), `${name}/${how}: 値を出さない`);
+    }
+  }
+});
+
+test('scan: 英字と数字が混ざる区間を持つ名前は検出側に倒す（UUID 形・hex のキーを残すための既知の限界）', () => {
+  for (const text of ['docs/task-12-add-oauth2-login-flow.md', 'task-7-e2e-tests-for-the-form']) {
+    const r = scanOutput(text);
+    assert.notEqual(r.status, 0, text);
+    assert.match(r.out, /::error::.*sk-/, text);
+  }
+});
+
+test('scan: 照合の式が壊れている・出力が無いときは「検出なし」に倒さず失敗する', () => {
+  const broken = {
+    cred_pattern: scanScript.replace("cred_pattern='eyJ[", "cred_pattern='(eyJ["),
+    sk_pattern: scanScript.replace("sk_pattern='sk-[A-Za-z0-9_-]{20,}'", "sk_pattern='sk-[A-Za-z0-9_-{20,}'"),
+    sk_benign: scanScript.replace("sk_benign='sk-(", "sk_benign='sk-(("),
+  };
+  for (const [name, script] of Object.entries(broken)) {
+    assert.notEqual(script, scanScript, `${name} を壊せていない`);
+    const r = scanOutput('docs/x/task-548-deployment-form-comparison.md', { script });
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.out, /照合に失敗/, name);
+    assert.doesNotMatch(r.out, /検出なし/, name);
+  }
+  const r = scanOutput('', { write: false });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /照合に失敗/);
+  assert.doesNotMatch(r.out, /検出なし/);
+});
+
+test('scan: api-key 認証のキーの実値は形にかかわらず検出する', () => {
+  const key = 'direct-' + 'key-'.repeat(3) + '0123';
+  const r = scanOutput(`leak ${key}`, { apiKey: key });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /API キーの実値を検出/);
+});
+
 // ---- review ジョブ: Gate on blocking findings ----
 
 function blockGate(env) {
