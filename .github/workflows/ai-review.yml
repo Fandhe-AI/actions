@@ -436,6 +436,7 @@ jobs:
           REVIEWER_NAME: ${{ inputs.reviewer-name }}
           MODEL: ${{ inputs.model }}
           EFFORT: ${{ inputs.reasoning-effort }}
+          CODEX_TOOLS: ${{ inputs.codex-tools }}
           CLI_VERSION: ${{ inputs.cli-version }}
           AUTH: ${{ inputs.auth }}
           FIXED_HOME_DIR: ${{ inputs.fixed-home-dir }}
@@ -543,6 +544,13 @@ jobs:
               *) effort_re='^(minimal|low|medium|high|xhigh|max)$' ;;
             esac
             [[ "${effort}" =~ ${effort_re} ]] || fail "reasoning-effort input が provider の許容値ではありません（値は表示しません）"
+          fi
+          # codex-tools（空・auto・on）。review ジョブでも同じ検査をする（二重の防御）。codex 以外は値を見ない
+          if [ "${PROVIDER}" = codex ]; then
+            case "${CODEX_TOOLS:-}" in
+              ""|auto|on) ;;
+              *) fail "codex-tools input は空・auto・on のどれかにしてください（値は表示しません）" ;;
+            esac
           fi
 
           cli_version=""
@@ -1621,9 +1629,11 @@ jobs:
           # パス）。antigravity は指示文を -p の引数 1 つで渡すため、Linux の引数 1 つの上限（128 KiB）に
           # 余裕を残す。その他は標準入力で渡す
           if [ "${AI_REVIEW_MODE}" = agentic ]; then
+            # 指示文を標準入力で渡すと確かめた provider だけ 200,000。引数で渡す antigravity と、
+            # 未知の provider は安全側の 120,000 に倒す
             case "${AI_REVIEW_PROVIDER}" in
-              antigravity) embed_max=120000 ;;
-              *) embed_max=200000 ;;
+              codex|claude|gemini) embed_max=200000 ;;
+              *) embed_max=120000 ;;
             esac
             rm -f "$RUNNER_TEMP/ai-review-embed-status"
             node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}" "$RUNNER_TEMP/ai-review-embed-status"

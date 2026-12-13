@@ -71,6 +71,12 @@ test('何も入らないときは指示文を変えない・無いファイル�
   assert.match(r.stdout, /埋め込み: なし/);
 });
 
+test('必須の入力（差分・変更ファイル一覧）が無ければ、他を全部埋め込めても partial（ツールを外さない）', () => {
+  assert.equal(run({ 'base-AGENTS.md': '# 規約\n' }, 100000).embedStatus, 'partial');
+  assert.equal(run({}, 100000).embedStatus, 'partial');
+  assert.equal(run({ 'changed-files.txt': 'M\ta\n', 'pr.diff': '+x\n' }, 100000).embedStatus, 'all', 'AGENTS.md が無いのは可');
+});
+
 test('上限の指定が不正なら失敗する', () => {
   const r = run(base, 0);
   assert.notEqual(r.status, 0);

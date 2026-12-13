@@ -419,6 +419,15 @@ test('multi の変数: codex の effort は low〜ultra と default を通す', 
   assert.equal(decide({ FIXED_HOME_DIR: 'true', EFFORT: 'default' }).outputs.effort, '');
 });
 
+test('codex-tools: 空・auto・on は通し、それ以外は preflight で失敗する（codex 以外は値を見ない）', () => {
+  for (const v of ['', 'auto', 'on']) reviews(decide({ FIXED_HOME_DIR: 'true', CODEX_TOOLS: v }), 'home-dir', '/opt/codex');
+  for (const v of ['off', 'ON', 'on; rm -rf /']) {
+    const r = decide({ FIXED_HOME_DIR: 'true', CODEX_TOOLS: v });
+    fails(r, /codex-tools input/);
+  }
+  reviews(decide({ PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true', CODEX_TOOLS: 'off' }), 'home-dir', '/opt/antigravity');
+});
+
 test('multi の変数: 形の合わない値は preflight で失敗する（skip-branch-prefixes に一致するブランチでも）', () => {
   const skipBranch = { SKIP_PREFIXES: 'chore/skills-update-', HEAD_REF: 'chore/skills-update-1' };
   for (const extra of [{}, skipBranch]) {
