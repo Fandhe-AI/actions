@@ -2108,13 +2108,37 @@ jobs:
               exit 1
             fi
           fi
-          if grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' "${f}"; then
-            echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"
-            exit 1
-          fi
-          if [ -n "${AI_REVIEW_API_KEY}" ] && grep -qF -- "${AI_REVIEW_API_KEY}" "${f}"; then
-            echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"
-            exit 1
+          # grep の終了コードは 0（検出）と 1（検出なし）だけを正常とし、2 以上（正規表現の誤り・
+          # ファイルの読み取りの失敗など）は「検出なし」に倒さず照合の失敗として公開を中止する（fail-closed）。
+          # `if grep` の形だと 2 以上も偽になって素通りするため、終了コードを変数で受けて分岐する。
+          # マッチ行は出さない（-q）
+          rc=0
+          grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' "${f}" || rc=$?
+          case "${rc}" in
+            0)
+              echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"
+              exit 1
+              ;;
+            1) ;;
+            *)
+              echo "::error::資格情報パターンの照合に失敗しました（grep の終了コード ${rc}）。公開を中止します"
+              exit 1
+              ;;
+          esac
+          if [ -n "${AI_REVIEW_API_KEY}" ]; then
+            rc=0
+            grep -qF -- "${AI_REVIEW_API_KEY}" "${f}" || rc=$?
+            case "${rc}" in
+              0)
+                echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"
+                exit 1
+                ;;
+              1) ;;
+              *)
+                echo "::error::API キーの実値の照合に失敗しました（grep の終了コード ${rc}）。公開を中止します"
+                exit 1
+                ;;
+            esac
           fi
           echo "資格情報パターン: 検出なし"
 

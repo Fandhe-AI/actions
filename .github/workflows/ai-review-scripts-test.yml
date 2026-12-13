@@ -2,7 +2,7 @@ name: ai-review scripts test
 
 # ai-review の同梱スクリプト（ai-review/scripts/*.mjs）の単体テスト（node --test）。
 # 履歴整形の純関数を fixture で検査する。ai-review.yml の preflight の判定と review ジョブの
-# home-dir 検証、ai-review-multi.yml の集約の判定も、workflow の run: 本文を取り出して bash で検査する。
+# home-dir 検証・資格情報混入検査、ai-review-multi.yml の集約の判定も、workflow の run: 本文を取り出して bash で検査する。
 # ネットワーク・gh は使わない。
 # 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
 # PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
