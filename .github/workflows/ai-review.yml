@@ -1004,7 +1004,7 @@ jobs:
           bundle="$RUNNER_TEMP/ai-review-bundle"
           rm -rf "${bundle}"
           mkdir -p "${bundle}"
-          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs; do
+          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs scripts/embed-inputs.mjs codex-instructions.md; do
             src="._ai_review_defaults/ai-review/${f}"
             if [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::同梱ファイル ai-review/${f} が取得できていません（checkout 失敗・symlink を拒否）"
@@ -1606,6 +1606,17 @@ jobs:
               echo '```'
             } >> "${prompt_input}"
           fi
+          # agentic: レビュー入力を指示文の末尾へ埋め込み、最初にファイルを読む往復をなくす（2026-12-13。
+          # 往復ごとに文脈全体が送り直されるため、入力トークンが減る）。区切りは api-review.mjs と同じ
+          # nonce 付き。上限を超える入力は切り詰めずにファイル参照のまま残す（上の「レビュー入力」節の
+          # パス）。指示文を標準入力で渡すと確かめた provider だけに限る。antigravity は -p の引数で渡すため
+          # 埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを載せない）。未知の provider も埋め込まない
+          if [ "${AI_REVIEW_MODE}" = agentic ]; then
+            case "${AI_REVIEW_PROVIDER}" in
+              codex|claude|gemini)
+                node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" 200000 ;;
+            esac
+          fi
 
           # ---- provider ごとの認証環境（ジョブ専用のディレクトリは $RUNNER_TEMP に作る）----
           # 汎用の API キー変数は provider 固有の変数へ移し替えた後に unset し、CLI の
@@ -1880,6 +1891,10 @@ jobs:
                 # features.multi_agent=false / web_search="disabled": サブエージェント（collab spawn）と Web 検索の
                 #   ツールを外す。レビューでは使わない（指示文も Web 検索を禁じる）うえ、ツール定義が毎リクエスト
                 #   送られ、失敗する spawn の往復も入力トークンを増やすため（2026-12-13）
+                # model_instructions_file: codex の組み込みの指示（コーディング作業用で長い）を、同梱のレビュー用の
+                #   短い指示（ai-review/codex-instructions.md）に差し替える。毎リクエスト送られるため（2026-12-13）
+                # tools.view_image=false: 使わない画像ツールの定義を外す
+                # tool_output_token_limit=4000: ツールの出力 1 回分の上限。往復ごとに文脈へ積み上がる量を抑える
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
                 CODEX_HOME="${auth_home}" "${with_timeout[@]}" "${cli}" exec \
                   --sandbox read-only \
@@ -1891,6 +1906,9 @@ jobs:
                   --config feedback.enabled=false \
                   --config features.multi_agent=false \
                   --config 'web_search="disabled"' \
+                  --config "model_instructions_file=\"${bundle}/codex-instructions.md\"" \
+                  --config tools.view_image=false \
+                  --config tool_output_token_limit=4000 \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
                   --json \
@@ -1943,7 +1961,7 @@ jobs:
                   < "${prompt_input}" > "${raw}" 2>> "${log}"
                 ;;
               antigravity)
-                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。先頭に固定の 1 行を
+                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。embed-inputs.mjs も antigravity には使わない。先頭に固定の 1 行を
                 # 置き、base の指示が - で始まってもフラグと解釈させない）。--add-dir: レビュー
                 # 入力（$RUNNER_TEMP）を読めるようにする。--log-file: CLI のログを公開しない一時領域へ
                 # （HOME が読み取り専用だとログを stderr に出すため）。API キー・ADC の変数は渡さない。
