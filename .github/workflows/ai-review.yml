@@ -1982,7 +1982,7 @@ jobs:
             sed -E \
               -e 's/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}(\.[A-Za-z0-9_-]+)?/[REDACTED_JWT]/g' \
               -e 's/(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}/\1[REDACTED_REFRESH_TOKEN]/g' \
-              -e 's/(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}/\1[REDACTED_KEY]/g' \
+              -e 's/sk-[A-Za-z0-9_-]{20,}/[REDACTED_KEY]/g' \
               -e 's/AIza[0-9A-Za-z_-]{30,}/[REDACTED_KEY]/g' \
               -e 's/xai-[A-Za-z0-9_-]{20,}/[REDACTED_KEY]/g' \
               -e 's/ya29\.[0-9A-Za-z_-]{20,}/[REDACTED_TOKEN]/g' \
@@ -2108,13 +2108,51 @@ jobs:
               exit 1
             fi
           fi
-          if grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' "${f}"; then
-            echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"
+          # grep の終了コードは 0（あり）と 1（なし）だけを正常とし、2 以上（式の誤り・ファイルが読めない等）は
+          # 「検出なし」に倒さず公開を中止する（fail-closed）。一致した内容はログへ出さない
+          scan_failed() {
+            echo "::error::資格情報の照合に失敗したため（grep の終了コード $1）、公開を中止します"
             exit 1
+          }
+          cred_pattern='eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}'
+          rc=0
+          grep -qE -- "${cred_pattern}" "${f}" || rc=$?
+          case "${rc}" in
+            0) echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"; exit 1 ;;
+            1) ;;
+            *) scan_failed "${rc}" ;;
+          esac
+          # sk- は前の文字で除外しない（英数字・_ に続けたキーも検出する）。誤検知の除外は一致したトークン
+          # 自体の形だけで決める: sk- 以降が `-` 区切りの短い区間（各 1〜15 文字で、英小文字だけ・数字だけの
+          # どちらか）だけから成るもの（task-548-deployment-form-comparison のようなファイル名の途中）だけを
+          # 除き、大文字・_・英字と数字の混在・16 文字以上の区間・空の区間を含むものは検出する。
+          # トークンは最長一致で取るので、語の並びにキーを連結しても全体が検出側に倒れる
+          sk_pattern='sk-[A-Za-z0-9_-]{20,}'
+          sk_benign='sk-([a-z]{1,15}|[0-9]{1,15})(-([a-z]{1,15}|[0-9]{1,15}))*'
+          rc=0
+          sk_tokens="$(LC_ALL=C grep -aoE -- "${sk_pattern}" "${f}")" || rc=$?
+          case "${rc}" in
+            0 | 1) ;;
+            *) scan_failed "${rc}" ;;
+          esac
+          if [ -n "${sk_tokens}" ]; then
+            rc=0
+            sk_suspect="$(LC_ALL=C grep -cvxE -- "${sk_benign}" <<<"${sk_tokens}")" || rc=$?
+            case "${rc}" in
+              0) echo "::error::レビュー出力に資格情報らしきパターン（sk-）を ${sk_suspect} 件検出したため公開を中止します"; exit 1 ;;
+              1) ;;
+              *) scan_failed "${rc}" ;;
+            esac
           fi
-          if [ -n "${AI_REVIEW_API_KEY}" ] && grep -qF -- "${AI_REVIEW_API_KEY}" "${f}"; then
-            echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"
-            exit 1
+          unset sk_tokens
+          if [ -n "${AI_REVIEW_API_KEY}" ]; then
+            rc=0
+            grep -qF -- "${AI_REVIEW_API_KEY}" "${f}" || rc=$?
+            case "${rc}" in
+              0) echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"; exit 1 ;;
+              1) ;;
+              *) scan_failed "${rc}" ;;
+            esac
           fi
           echo "資格情報パターン: 検出なし"
 
