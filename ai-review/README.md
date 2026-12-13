@@ -638,8 +638,9 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
   使わずに再 push の設定でレビューされる（イベントだけで判定し、前のレビューの有無は見ない）。local-llm は対象外。
   例（最初は medium・再 push は low）: `AI_REVIEW_ANTIGRAVITY_MODEL` を消して既定の `gemini-4-neon-medium` に戻し、
   `gh variable set AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH --org Fandhe-AI --visibility all --body gemini-4-neon-low`。
-  codex は `AI_REVIEW_CODEX_EFFORT=medium`・`AI_REVIEW_CODEX_EFFORT_REPUSH=low`。確かめるときは、antigravity は総括の見出しの slug、
-  codex の effort は `preflight` のログの入力 `reasoning-effort` を見る
+  codex は `AI_REVIEW_CODEX_EFFORT=medium`・`AI_REVIEW_CODEX_EFFORT_REPUSH=low`。確かめるときは総括の見出しを見る
+  （antigravity は slug、codex は 2026-12-13 から ``## Codex PR レビュー（`gpt-6.1-sol`・effort `medium`）`` のように effort も出る。
+  effort が空〔CLI・サーバーの既定〕のときは model だけ）
 - **値は run の作成時のもの**が使われる（切り替える前に作られた run は旧い値のまま走る。上の `AI_REVIEW_LOCAL_LLM` と同じ）。
   **repo の同じ名前の変数は org の変数より優先される**（repo の変数で上書きしているときは `-R Fandhe-AI/<repo>` で消す）
 - codex・antigravity は `ai-review-gate` の `needs` に入る（fail-closed）。誤った値では、multi を使う全 repo の PR の gate が落ちる:
@@ -647,7 +648,7 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
     （`skip-branch-prefixes` に一致するブランチでも、skip の判定より前に失敗する）
   - 形は合うが存在しない model（slug の打ち間違いなど）は、`review` の CLI の実行で失敗する
   - どちらも gate が失敗するので、変数を消し（または直し）、落ちた PR は変数を直した後に作られた run（新しい push など）で通す。
-    変えた後は、次の run の総括の見出し（``## … PR レビュー（`<model>`）``）か `preflight` の出力 `model` で値を確かめ、`review` の完走も見る
+    変えた後は、次の run の総括の見出し（``## … PR レビュー（`<model>`・effort `<effort>`）``。effort は指定したときだけ）か `preflight` の出力 `model` で値を確かめ、`review` の完走も見る
 
 ### provider の一時無効化（Actions 変数 `AI_REVIEW_DISABLED_PROVIDERS`）
 

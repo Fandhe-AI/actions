@@ -50,7 +50,7 @@ const THREADS = [
 ];
 const LAST_ID = Object.fromEntries(THREADS.map((t) => [t.id, t.lastComment.nodes[0].id]));
 
-async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false' }) {
+async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false', effort = '' }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-post-'));
   const calls = { createReview: [], createComment: [], listFiles: 0, failed: [], queries: 0, mutations: [], pullsGet: 0 };
   const savedEnv = { ...process.env };
@@ -65,6 +65,7 @@ async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-revie
       AI_REVIEW_REVIEWER_ID: 'local-llm',
       AI_REVIEW_REVIEWER_NAME: 'Local LLM',
       AI_REVIEW_MODEL: 'deepseek-v4.1-flash',
+      AI_REVIEW_REASONING_EFFORT: effort,
       AI_REVIEW_INLINE_COMMENTS: inlineComments,
       AI_REVIEW_BLOCKING_COUNT: blocking,
       AI_REVIEW_ADVISORY: advisory,
@@ -123,6 +124,18 @@ test('inline-comments 既定（true）: 行を特定できた指摘はインラ�
   assert.match(review.comments[0].body, /<!-- ai-review-finding reviewer=local-llm -->$/);
   assert.match(review.body, /1 件は該当行へインラインコメントとして投稿しています/);
   assert.equal(calls.listFiles, 1);
+});
+
+test('見出しに effort を出す（最初のレビューと再 push のレビューを見分ける）。空なら model だけ', async () => {
+  for (const [effort, re] of [
+    ['medium', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`・effort `medium`）\n/],
+    ['low', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`・effort `low`）\n/],
+    ['', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`）\n/],
+  ]) {
+    const calls = await post({ inlineComments: 'false', effort });
+    assert.deepEqual(calls.failed, []);
+    assert.match(calls.createReview[0].body, re, `effort=${effort}`);
+  }
 });
 
 test('inline-comments: false: インラインコメントを作らず、全指摘をまとめに箇条書きで入れる', async () => {

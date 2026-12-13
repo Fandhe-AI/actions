@@ -2251,6 +2251,7 @@ jobs:
           AI_REVIEW_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
           AI_REVIEW_REVIEWER_NAME: ${{ needs.preflight.outputs.reviewer-name }}
           AI_REVIEW_MODEL: ${{ needs.preflight.outputs.model }}
+          AI_REVIEW_REASONING_EFFORT: ${{ needs.preflight.outputs.effort }}
           AI_REVIEW_INLINE_COMMENTS: ${{ inputs.inline-comments }}
           AI_REVIEW_BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
           AI_REVIEW_ADVISORY: ${{ inputs.advisory }}
@@ -2283,7 +2284,11 @@ jobs:
             const reviewerName = String(process.env.AI_REVIEW_REVIEWER_NAME || reviewerId).replace(/[\u0000-\u001f<>`]/g, '');
             const model = String(process.env.AI_REVIEW_MODEL || '').replace(/[^A-Za-z0-9._:/@+-]/g, '');
             const icon = { P0: '🟥', P1: '🟧', P2: '🟨', P3: '⬜' };
-            const heading = `## ${reviewerName} PR レビュー${model ? `（\`${model}\`）` : ''}`;
+            // effort は preflight で provider の許容値に検証済み（空 = CLI・サーバーの既定。antigravity は slug に含む）。
+            // 最初のレビュー（medium）と再 push のレビュー（_REPUSH の low）を PR 上で見分けられるよう見出しに出す
+            const effort = String(process.env.AI_REVIEW_REASONING_EFFORT || '').replace(/[^a-z]/g, '');
+            const headingMeta = [model ? `\`${model}\`` : '', effort ? `effort \`${effort}\`` : ''].filter(Boolean).join('・');
+            const heading = `## ${reviewerName} PR レビュー${headingMeta ? `（${headingMeta}）` : ''}`;
             // 本 reviewer が投稿したインラインコメントの識別マーカー（HTML コメントのため
             // 表示されない）。reviewer-id ごとに別のマーカーにし、複数 reviewer が同じ PR に
             // 投稿しても互いのスレッドを自分の旧指摘として resolve しない。
