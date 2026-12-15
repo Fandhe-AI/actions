@@ -127,16 +127,6 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 計画・統合・最終判断に集中する。詳細は `.claude/rules/delegation.md` /
 `.claude/rules/delegation-impl.md`。
 
-### パスベース切り替え
-
-| 対象 / フェーズ | 委譲先 Agent |
-|---|---|
-| `*/action.yml`・README の横断調査 | `explorer` |
-| `*/action.yml` の新規作成・編集 | `action-builder` |
-| `README.md` / `CLAUDE.md` / アクション別 README | `docs-writer` |
-| 変更差分の品質レビュー | `reviewer` |
-| セキュリティ監査（OWASP + Actions 特有） | `security-auditor` |
-
 ### model 配分
 
 | 用途 | model |
@@ -157,23 +147,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 
 ## Docs
 
-`docs/` 配下（組織横断の方針。消費側リポジトリからも参照される）:
-
-| ファイル | 内容 |
-|---|---|
-| `runner-policy.md` | 組織 runner 方針（public は GitHub ホステッド / private は self-hosted、対象リポジトリ一覧、ai-review（旧 codex-review）例外、rust-cache 利用時の注意） |
-| `free-org.md` | Free の org で使うための設定一覧（部品ごとの repo variables / secrets・`runs-on` の inputs・Actions の許可ポリシー・セルフホストランナーの登録先と、Free の制約。机上の確認） |
-| `crates-release.md` | crates.io 公開の共通 reusable workflow（`crates-release`）の設計（入力・ジョブ構成・複数クレートの公開方式・信頼モデル・各リポジトリの差分の吸収・未確認の前提）。ツリー #394 の正本。呼び出し側の参照（`@latest`。2026-12-06 の SHA 固定の例外を 2026-12-11 に撤回）を含む |
-| `ci-complete-rollout.md` | org の repo の棚卸し（public は repo ごと、private は分類別の件数）と、集約ジョブ `ci-complete` の展開順の案、repo ごとの展開手順（取り込み・報告の確認・ruleset の置き換えと戻し）と確認票 |
-| `required-checks-migration.md` | 本リポジトリの main-protection の必須チェックを `ci-complete` などの 4 件へ置き換える手順・戻し・strict の判断材料・確認票（2026-12-07 に置き換え済み〔#445〕。strict は true） |
-| `manifest-validation.md` | manifest の検証（`@latest` に入る前に action / workflow の manifest を検査する必須 workflow の仕組み、検証しないこと、必須化の設定・検証器の更新・不具合時の手順） |
-
-`ai-review/docs/` 配下（ai-review 固有。旧 `docs/codex-review-runner-exception.md` の移動先を含む）:
-
-| ファイル | 内容 |
-|---|---|
-| `runner-exception.md` | ai-review runner 例外の適用ガイド（適用条件の担保責任、public 向け wrapper、例外が及ばない範囲、消費側規約からの参照方法） |
-| `self-hosted-runner.md` | self-hosted runner 構築手順（multi 用の決まったパス、provider 別要件、local LLM 接続〔multi 用の設定ファイル方式と直接の呼び出しの variable 方式〕） |
+組織横断の方針・設計文書は `docs/`（消費側リポジトリからも参照される）、ai-review 固有は `ai-review/docs/` に置く。一覧と内容は各ディレクトリの `ls` と各文書の冒頭を参照。
 
 ## Rules
 
@@ -201,7 +175,6 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 - スキル運用: `contribute-skill` / `sync-skills-lock`
 - リファレンス: `github-docs`
 
-## hooks（settings.json）
+## hooks
 
-- **SessionStart**: 日本語運用・委譲方針・Composite Action 規約・Conventional Commits
-  （`--no-verify` 禁止）・セキュリティ監査のリマインダーを表示する
+`.claude/settings.json`（SessionStart のリマインダー）を参照。
