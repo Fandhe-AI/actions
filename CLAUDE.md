@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## リポジトリ概要
 
 Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・reusable workflow を
@@ -162,7 +160,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | `japanese-style.md` | 日本語出力スタイル |
 | `conventional-commits.md` | Conventional Commits 詳細規約 |
 | `github-actions.md` | GitHub Actions のキャッシュ方針（容量 10 GB・`rust-base-ci` の `cache` / `cache-save` 入力・key 設計を変えるときの互換性・効果の計測） |
-| `context-budget.md` | context 予算規約（常時ロード・agents の予算、書き足すときの原則、読み方・委譲・出力の扱い） |
+| `context-budget.md` | context 予算規約 |
 
 ## Current Skills
 
