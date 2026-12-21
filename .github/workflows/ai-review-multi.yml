@@ -41,7 +41,8 @@ name: AI PR review multi (reusable)
 #   節）。org の Actions 変数 AI_REVIEW_LOCAL_LLM_MODE で 2 つのモードを選ぶ（値は run の作成時のもの・repo の同名変数が
 #   org より優先・式の比較なので大文字・小文字は問わない）:
 #   - 止めるモード（advisory 以外。未設定・blocking・誤記を含む既定。未設定・blocking・advisory 以外の値なら gate が
-#     警告を出す）: review は P0/P1 の指摘で失敗し、gate は「local-llm が最後までレビューしてブロック対象の指摘を出した」
+#     警告を出す）: review はブロック対象（既定 P0/P1。Actions 変数 AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES・
+#     AI_REVIEW_BLOCK_PRIORITIES で変えられる。ai-review.yml が決め、状態マーカーの blocking はその集合で数える）の指摘で失敗し、gate は「local-llm が最後までレビューしてブロック対象の指摘を出した」
 #     ときだけ止める。それ以外（時間切れ・接続不可・未完了・失敗・取り消し・skipped・入力 local-llm: false・org の Actions
 #     変数 AI_REVIEW_LOCAL_LLM が off・待ちの上限）は「未実施」として gate を通す
 #   - 参考モード（advisory）: ai-review-gate は local-llm を待たず、結果で止めない。review は advisory: true で P0/P1 の
@@ -134,7 +135,10 @@ on:
         default: ""
       block-priorities:
         description: >-
-          ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合。全 provider に渡す
+          ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合。全 provider に渡す。
+          ai-review.yml が Actions 変数（provider の AI_REVIEW_<CODEX|ANTIGRAVITY|LOCAL_LLM>_BLOCK_PRIORITIES >
+          共通の AI_REVIEW_BLOCK_PRIORITIES > この入力）で provider ごとの集合を決める。本 workflow は変数を読まず、
+          入力として組み立てて渡さない（入力では P1 を外せないため）
         type: string
         required: false
         default: "P0,P1"
@@ -488,7 +492,7 @@ jobs:
       # 読めない（actions: read を持たない）ため。local-llm は codex・antigravity と同時に始まるので、すぐ始まっていれば
       # 「local-llm の開始から 30 分」（review の timeout）を必ず覆う。run の開始からは「codex・antigravity の所要 + 30 分」
       # local-llm の判定（2026-12-08 決定）。止めるのは「同じ run の local-llm が最後までレビューし、ブロック対象
-      # （block-priorities。P0/P1 を含む）の指摘を出した」ときだけ。それ以外（入力 local-llm: false・時間切れ・
+      # （ai-review.yml が local-llm の変数・共通の変数・block-priorities の順で決めた集合。P0 を必ず含む）の指摘を出した」ときだけ。それ以外（入力 local-llm: false・時間切れ・
       # 接続不可・差分超過などの未完了・実行失敗・待ちの上限・結果を読めない・判定不能）は「未実施」として通し、
       # Summary に理由を出す。この step は上の step が通った経路でだけ走り、失敗を足すだけで、上の step の失敗を
       # 通過に変えない（codex・antigravity の fail-closed の判定は上の step のまま）。
