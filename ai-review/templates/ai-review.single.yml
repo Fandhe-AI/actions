@@ -44,7 +44,8 @@ jobs:
       # runner: codex                    # review ジョブの runner ラベル（JSON 配列も可）
       # model: gpt-6-astra               # 深いレビューが要る場合（quota 消費が大きい）
       # reasoning-effort: medium
-      # block-priorities: "P0,P1,P2"     # P2 もブロック対象に追加（P0/P1 は除外不可）
+      # block-priorities: "P0,P1,P2"     # P2 もブロック対象に追加（P0/P1 は除外不可。Actions 変数
+      #                                  # AI_REVIEW_BLOCK_PRIORITIES 等があれば変数が優先。README）
       # collaborators-only: false        # write 未満の actor もレビュー対象にする（既定 true）
       # allowed-bot-actors: "dependabot[bot],renovate[bot]"  # 権限によらず許可する bot（既定 dependabot[bot]）
       # skip-branch-prefixes: chore/skills-update-,chore/submodule-update-

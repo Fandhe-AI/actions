@@ -50,7 +50,7 @@ const THREADS = [
 ];
 const LAST_ID = Object.fromEntries(THREADS.map((t) => [t.id, t.lastComment.nodes[0].id]));
 
-async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false', effort = '' }) {
+async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false', effort = '', blockPriorities = '', blockSource = '' }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-post-'));
   const calls = { createReview: [], createComment: [], listFiles: 0, failed: [], queries: 0, mutations: [], pullsGet: 0 };
   const savedEnv = { ...process.env };
@@ -69,6 +69,8 @@ async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-revie
       AI_REVIEW_INLINE_COMMENTS: inlineComments,
       AI_REVIEW_BLOCKING_COUNT: blocking,
       AI_REVIEW_ADVISORY: advisory,
+      AI_REVIEW_BLOCK_PRIORITIES: blockPriorities,
+      AI_REVIEW_BLOCK_SOURCE: blockSource,
       AI_REVIEW_RUN_ID: '123456',
       AI_REVIEW_RUN_ATTEMPT: '2',
     });
@@ -232,4 +234,18 @@ test('結果の artifact が無い（review が結果を作る前に失敗した
   assert.ok(m);
   assert.deepEqual([m[1], m[2]], ['false', 'none']);
   assert.deepEqual(calls.mutations, []);
+});
+
+test('総括に使ったブロック対象の集合と出どころを出す（形の合わない値・表に無い出どころは出さない）', async () => {
+  const ok = await post({ inlineComments: 'false', blockPriorities: 'P0', blockSource: 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES' });
+  assert.match(ok.createReview[0].body, /ブロック対象の priority: P0（`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）/);
+  const input = await post({ inlineComments: 'false', blockPriorities: 'P0,P1,P2', blockSource: 'input' });
+  assert.match(input.createReview[0].body, /ブロック対象の priority: P0,P1,P2（入力 `block-priorities`）/);
+  for (const [blockPriorities, blockSource] of [['', ''], ['P0<b>', 'input'], ['P0', 'AI_REVIEW_X'], ['P0', '<!-- x -->'], ['P0,P1,P2,P3,P0', 'input']]) {
+    const r = await post({ inlineComments: 'false', blockPriorities, blockSource });
+    assert.doesNotMatch(r.createReview[0].body, /ブロック対象の priority/, `${blockPriorities} ${blockSource}`);
+  }
+  // 未完了のレビューには出さない
+  const incomplete = await post({ inlineComments: 'false', completed: false, blockPriorities: 'P0', blockSource: 'input' });
+  assert.doesNotMatch(incomplete.createReview[0].body, /ブロック対象の priority/);
 });

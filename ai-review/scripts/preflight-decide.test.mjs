@@ -58,6 +58,11 @@ const BASE_ENV = {
   VAR_GEMINI_HOME_DIR: '',
   VAR_API_BASE_URLS: '',
   HAS_API_KEY: 'false',
+  BLOCK_PRIORITIES: 'P0,P1',
+  VAR_BLOCK_PRIORITIES: '',
+  VAR_CODEX_BLOCK_PRIORITIES: '',
+  VAR_ANTIGRAVITY_BLOCK_PRIORITIES: '',
+  VAR_LOCAL_LLM_BLOCK_PRIORITIES: '',
 };
 
 function decide(overrides = {}) {
@@ -1486,4 +1491,189 @@ test('gate: ブロック対象の指摘があれば失敗し、件数を出す�
   // block-priorities の検査（空・P0/P1 の除外）は失敗
   assert.equal(blockGate({ BLOCK_PRIORITIES: '' }).status, 1);
   assert.equal(blockGate({ BLOCK_PRIORITIES: 'P0' }).status, 1);
+});
+
+// ---- ブロック対象の priority の Actions 変数（2026-12-21 オーナー決定） ----
+// 優先順は provider の変数 > 共通の変数 > 入力。下げられるのは変数だけで P0 は必須。preflight と Gate on blocking
+// findings で同じ本文の関数を使い、同じ結果になることを固定する
+
+function bpFunctionBody(script) {
+  const lines = script.split('\n');
+  const from = lines.findIndex((l) => l.startsWith('# >>> block-priorities'));
+  const to = lines.findIndex((l) => l.startsWith('# <<< block-priorities'));
+  assert.ok(from >= 0 && to > from, 'block-priorities の解決の目印が無い');
+  return lines.slice(from, to + 1).join('\n');
+}
+
+test('block-priorities: preflight と Gate on blocking findings の解決の本文は同じ', () => {
+  assert.equal(bpFunctionBody(decideScript), bpFunctionBody(runBlock('Gate on blocking findings')));
+});
+
+test('block-priorities: 変数は ai-review.yml の preflight と Gate の 2 か所だけで読み、名前を取り違えない', () => {
+  const text = workflow.join('\n');
+  for (const [envName, varName] of [
+    ['VAR_BLOCK_PRIORITIES', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    ['VAR_CODEX_BLOCK_PRIORITIES', 'AI_REVIEW_CODEX_BLOCK_PRIORITIES'],
+    ['VAR_ANTIGRAVITY_BLOCK_PRIORITIES', 'AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES'],
+    ['VAR_LOCAL_LLM_BLOCK_PRIORITIES', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+  ]) {
+    const uses = [...text.matchAll(new RegExp(`vars\\.${varName}\\b`, 'g'))];
+    assert.equal(uses.length, 2, varName);
+    assert.equal(text.split(`          ${envName}: \${{ vars.${varName} }}`).length - 1, 2, envName);
+  }
+  // Gate は解決済みの reviewer-id と provider で選ぶ
+  const gate = workflow.slice(workflow.findIndex((l) => l.trim() === '- name: Gate on blocking findings'));
+  assert.ok(gate.slice(0, 20).includes('          BP_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}'));
+  assert.ok(gate.slice(0, 20).includes('          PROVIDER: ${{ inputs.provider }}'));
+});
+
+// provider ごとの構成（preflight の env と、Gate の env）
+const BP_CONFIGS = {
+  codex: { decide: { PROVIDER: 'codex', FIXED_HOME_DIR: 'true' }, gate: { PROVIDER: 'codex', BP_REVIEWER_ID: 'codex' } },
+  antigravity: { decide: { PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true' }, gate: { PROVIDER: 'antigravity', BP_REVIEWER_ID: 'antigravity' } },
+  'local-llm': {
+    decide: { PROVIDER: 'openai-compatible', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false', REVIEWER_ID: 'local-llm', MODEL: 'm' },
+    gate: { PROVIDER: 'openai-compatible', BP_REVIEWER_ID: 'local-llm' },
+  },
+  // 組が合わない（reviewer-id を local-llm にした codex）・ほかの reviewer-id（claude）は共通の変数だけ
+  'codex-as-local-llm': { decide: { PROVIDER: 'codex', FIXED_HOME_DIR: 'true', REVIEWER_ID: 'local-llm' }, gate: { PROVIDER: 'codex', BP_REVIEWER_ID: 'local-llm' } },
+  claude: { decide: { PROVIDER: 'claude', VAR_CLAUDE_HOME_DIR: '/opt/claude' }, gate: { PROVIDER: 'claude', BP_REVIEWER_ID: 'claude' } },
+};
+
+// preflight と Gate の両方で解決し、{ ok, set, source, out } を返す（両方の結果が一致することも確かめる）
+function resolveBoth(config, vars) {
+  const c = BP_CONFIGS[config];
+  const d = decide({ ...c.decide, ...vars });
+  const g = blockGate({ ...c.gate, ...vars });
+  const dm = /ブロック対象の priority: (\S*)（(\S+)）/.exec(d.stdout);
+  const gm = /^priorities=(.*)$/m.exec(g.output);
+  const gs = /^source=(.*)$/m.exec(g.output);
+  const dRes = d.status === 0 && dm ? { ok: true, set: dm[1], source: dm[2] } : { ok: false };
+  // Gate は指摘（P1・P3）で失敗しうるので、解決できたかは出力の有無で見る
+  const gRes = gm && gs ? { ok: true, set: gm[1], source: gs[1] } : { ok: false };
+  assert.deepEqual(gRes, dRes, `${config}: preflight と Gate の結果が違う\n${d.stdout}${d.stderr}\n${g.out}`);
+  if (dRes.ok) {
+    assert.equal(d.outputs['block-priorities'], dRes.set, config);
+    assert.equal(d.outputs['block-source'], dRes.source, config);
+  } else {
+    assert.notEqual(d.status, 0, d.stdout);
+    assert.notEqual(g.status, 0, g.out);
+  }
+  return { ...dRes, out: d.stdout + d.stderr + g.out };
+}
+
+test('block-priorities: 変数が無ければ入力（既定 P0,P1）を使う', () => {
+  for (const config of Object.keys(BP_CONFIGS)) {
+    const r = resolveBoth(config, {});
+    assert.deepEqual([r.ok, r.set, r.source], [true, 'P0,P1', 'input'], config);
+  }
+  const r = resolveBoth('codex', { BLOCK_PRIORITIES: 'P0,P1,P2' });
+  assert.deepEqual([r.set, r.source], ['P0,P1,P2', 'input']);
+});
+
+test('block-priorities: 優先順は provider の変数 > 共通の変数 > 入力（変数は入力の P0,P1,P2 にも勝つ）', () => {
+  const vars = { BLOCK_PRIORITIES: 'P0,P1,P2', VAR_BLOCK_PRIORITIES: 'P0,P1', VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' };
+  const expected = {
+    codex: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    antigravity: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    'local-llm': ['P0', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+    'codex-as-local-llm': ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    claude: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+  };
+  for (const [config, [set, source]] of Object.entries(expected)) {
+    const r = resolveBoth(config, vars);
+    assert.deepEqual([r.ok, r.set, r.source], [true, set, source], config);
+  }
+});
+
+test('block-priorities: provider の変数は reviewer-id と provider の組が合うときだけ（ほかは共通の変数か入力）', () => {
+  const vars = { VAR_CODEX_BLOCK_PRIORITIES: 'P0,P3', VAR_ANTIGRAVITY_BLOCK_PRIORITIES: 'P0,P2', VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' };
+  const expected = {
+    codex: ['P0,P3', 'AI_REVIEW_CODEX_BLOCK_PRIORITIES'],
+    antigravity: ['P0,P2', 'AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES'],
+    'local-llm': ['P0', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+    'codex-as-local-llm': ['P0,P1', 'input'],
+    claude: ['P0,P1', 'input'],
+  };
+  for (const [config, [set, source]] of Object.entries(expected)) {
+    const r = resolveBoth(config, vars);
+    assert.deepEqual([r.ok, r.set, r.source], [true, set, source], config);
+  }
+});
+
+test('block-priorities: 値は前後の空白・空の区切り・重複・順序を正規化する', () => {
+  const r = resolveBoth('local-llm', { VAR_LOCAL_LLM_BLOCK_PRIORITIES: ' P2 ,, P0,P0 ,' });
+  assert.deepEqual([r.ok, r.set], [true, 'P0,P2']);
+});
+
+test('block-priorities: 変数の P0 抜き・空白やカンマだけ・不正な値は preflight と Gate の両方で拒否し、値を出さない', () => {
+  for (const bad of ['P1', 'P1,P2', ' ', ',', ' , ', 'P4', 'p0', 'P0;P1', 'P0 P1', 'P0\nP1', 'P0,ZZLEAK']) {
+    for (const [config, name] of [['codex', 'VAR_BLOCK_PRIORITIES'], ['codex', 'VAR_CODEX_BLOCK_PRIORITIES'], ['antigravity', 'VAR_ANTIGRAVITY_BLOCK_PRIORITIES'], ['local-llm', 'VAR_LOCAL_LLM_BLOCK_PRIORITIES']]) {
+      const r = resolveBoth(config, { [name]: bad });
+      assert.equal(r.ok, false, `${config} ${name}=${JSON.stringify(bad)}`);
+      assert.doesNotMatch(r.out, /ZZLEAK/);
+    }
+  }
+  // provider の変数が誤っていれば、共通の変数が正しくてもそちらへ倒さない
+  assert.equal(resolveBoth('codex', { VAR_CODEX_BLOCK_PRIORITIES: 'P1', VAR_BLOCK_PRIORITIES: 'P0,P1' }).ok, false);
+  // 共通の変数が誤っていれば入力へ倒さない
+  assert.equal(resolveBoth('antigravity', { VAR_BLOCK_PRIORITIES: 'P2' }).ok, false);
+  // メッセージは変数名だけ
+  const msg = decide({ ...BP_CONFIGS.codex.decide, VAR_CODEX_BLOCK_PRIORITIES: 'P1' });
+  assert.match(msg.stdout, /::error::Actions 変数 AI_REVIEW_CODEX_BLOCK_PRIORITIES に P0 が含まれていません/);
+});
+
+test('block-priorities: 入力では P1 を外せない（変数があっても入力は検査する）', () => {
+  for (const input of ['P0', 'P1', 'P0,P2', '', ' , ', 'P0,P1,P5']) {
+    for (const vars of [{}, { VAR_BLOCK_PRIORITIES: 'P0' }, { VAR_CODEX_BLOCK_PRIORITIES: 'P0' }]) {
+      const r = resolveBoth('codex', { BLOCK_PRIORITIES: input, ...vars });
+      assert.equal(r.ok, false, `${JSON.stringify(input)} ${JSON.stringify(vars)}`);
+    }
+  }
+});
+
+test('block-priorities: 誤った値は skip-branch-prefixes に一致するブランチでも preflight で失敗する', () => {
+  const skipped = decide({ ...BP_CONFIGS.codex.decide, SKIP_PREFIXES: 'feat/' });
+  assert.equal(skipped.outputs['skip-reason'], 'branch-prefix');
+  for (const vars of [{ VAR_BLOCK_PRIORITIES: 'P1' }, { VAR_CODEX_BLOCK_PRIORITIES: '' , BLOCK_PRIORITIES: 'P0' }]) {
+    const r = decide({ ...BP_CONFIGS.codex.decide, SKIP_PREFIXES: 'feat/', ...vars });
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.outputs['skip-reason'], undefined);
+  }
+});
+
+test('block-priorities: preflight はレビューする run で集合と出どころを出力する', () => {
+  const r = decide({ ...BP_CONFIGS['local-llm'].decide, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.outputs.run, 'true');
+  assert.equal(r.outputs['block-priorities'], 'P0');
+  assert.equal(r.outputs['block-source'], 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES');
+});
+
+test('gate: 変数で P1 を外すと P1 の指摘では失敗せず、使った集合と出どころを出力・Summary に出す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-block-summary-'));
+  try {
+    const summary = join(dir, 'summary');
+    writeFileSync(summary, '');
+    const r = blockGate({ ...BP_CONFIGS['local-llm'].gate, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0', GITHUB_STEP_SUMMARY: summary });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.output, /^count=0$/m);
+    assert.match(r.output, /^priorities=P0$/m);
+    assert.match(r.output, /^source=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES$/m);
+    assert.match(r.out, /ブロック対象（P0（AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES））の指摘なし/);
+    assert.match(readFileSync(summary, 'utf8'), /ブロック対象の priority: P0（AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES）。該当する指摘: 0 件/);
+    // codex・antigravity は local-llm の変数では変わらず、P1 で失敗する
+    for (const p of ['codex', 'antigravity']) {
+      const c = blockGate({ ...BP_CONFIGS[p].gate, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' });
+      assert.equal(c.status, 1, c.out);
+      assert.match(c.output, /^count=1$/m);
+      assert.match(c.out, /ブロック対象（P0,P1（入力 block-priorities））/);
+    }
+    // P3 を足すと P1・P3 の 2 件
+    const p3 = blockGate({ ...BP_CONFIGS.codex.gate, VAR_BLOCK_PRIORITIES: 'P0,P1,P3' });
+    assert.equal(p3.status, 1);
+    assert.match(p3.output, /^count=2$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -220,7 +220,9 @@ on:
       block-priorities:
         description: >-
           ジョブを失敗させる指摘の priority（カンマ区切り。例 "P0,P1,P2"）。P0/P1 は必須集合
-          （除外不可）で、調整できるのは P2/P3 の追加のみ。不正値は fail-closed で拒否
+          （除外不可）で、調整できるのは P2/P3 の追加のみ。不正値は fail-closed で拒否。
+          Actions 変数（provider の AI_REVIEW_<CODEX|ANTIGRAVITY|LOCAL_LLM>_BLOCK_PRIORITIES > 共通の
+          AI_REVIEW_BLOCK_PRIORITIES）があれば、検査したうえで変数の値を使う（変数では P1 も外せる。P0 は必須。ai-review/README.md）
         type: string
         required: false
         default: "P0,P1"
@@ -367,6 +369,8 @@ jobs:
       api-base-url: ${{ steps.decide.outputs.api-base-url }}
       started-at: ${{ steps.decide.outputs.started-at }}
       deadline-minutes: ${{ steps.decide.outputs.deadline-minutes }}
+      block-priorities: ${{ steps.decide.outputs.block-priorities }}
+      block-source: ${{ steps.decide.outputs.block-source }}
     steps:
       # fork 除外だけでは、write 未満の org メンバーや bot が起こした same-repo PR（org 所有
       # リポジトリでは write 無しでも既存ブランチ間の PR を作れる）を防げないため、イベント
@@ -443,6 +447,12 @@ jobs:
           VAR_CLAUDE_HOME_DIR: ${{ vars.CLAUDE_HOME_DIR }}
           VAR_GEMINI_HOME_DIR: ${{ vars.GEMINI_HOME_DIR }}
           VAR_API_BASE_URLS: ${{ vars.AI_REVIEW_API_BASE_URLS }}
+          # ブロック対象の priority（Gate on blocking findings と同じ 5 つ。変数名は式で組めないので並べる）
+          BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          VAR_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_BLOCK_PRIORITIES }}
+          VAR_CODEX_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_CODEX_BLOCK_PRIORITIES }}
+          VAR_ANTIGRAVITY_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES }}
+          VAR_LOCAL_LLM_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES }}
           # secret の値は渡さず、設定の有無だけを渡す
           HAS_API_KEY: ${{ secrets.API_KEY != '' }}
         run: |
@@ -674,6 +684,65 @@ jobs:
             fail "antigravity provider は auth: api-key に対応していません（fixed-home-dir: true で決まったパスのログインを使います）"
           fi
 
+          # >>> block-priorities の解決（preflight の Resolve inputs と review の Gate on blocking findings で同じ本文。
+          # テストで一致を固定する。2026-12-21 オーナー決定。ai-review/README.md「ブロック対象の priority の変数の受容済み残留リスク」）
+          # 優先順は provider の変数 > 共通の変数 > 入力 block-priorities。provider の変数は reviewer-id と provider の組が
+          # multi の構成と同じときだけ使う。下げられるのは変数だけで、P0 は必須（空・P0 抜き・不正な値は既定へ倒さず失敗）。
+          # 入力の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変数が勝つときも行う。値は ::error:: に出さない
+          norm_block_priorities() {
+            local tok res="" seen=" "
+            local -a toks=()
+            IFS=, read -r -d '' -a toks < <(printf '%s' "$1") || true
+            for tok in ${toks[@]+"${toks[@]}"}; do
+              tok="${tok#"${tok%%[![:space:]]*}"}"
+              tok="${tok%"${tok##*[![:space:]]}"}"
+              if [ -z "${tok}" ]; then continue; fi
+              case "${tok}" in
+                P0|P1|P2|P3) seen="${seen}${tok} " ;;
+                *) return 1 ;;
+              esac
+            done
+            for tok in P0 P1 P2 P3; do
+              case "${seen}" in *" ${tok} "*) res="${res:+${res},}${tok}" ;; esac
+            done
+            printf '%s' "${res}"
+          }
+          resolve_block_priorities() {
+            local input_set var_name="" var_value=""
+            input_set="$(norm_block_priorities "${BLOCK_PRIORITIES:-}")" || fail "block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${input_set}" in
+              '') fail "block-priorities が空です（fail-closed で拒否）" ;;
+              P0,P1|P0,P1,*) ;;
+              *) fail "block-priorities に P0・P1 が含まれていません（入力では P0/P1 を除外できない。下げられるのは Actions 変数だけ）" ;;
+            esac
+            case "${BP_REVIEWER_ID:-}:${PROVIDER:-}" in
+              codex:codex) var_name=AI_REVIEW_CODEX_BLOCK_PRIORITIES; var_value="${VAR_CODEX_BLOCK_PRIORITIES:-}" ;;
+              antigravity:antigravity) var_name=AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES; var_value="${VAR_ANTIGRAVITY_BLOCK_PRIORITIES:-}" ;;
+              local-llm:openai-compatible) var_name=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES; var_value="${VAR_LOCAL_LLM_BLOCK_PRIORITIES:-}" ;;
+            esac
+            if [ -z "${var_value}" ]; then
+              var_name=AI_REVIEW_BLOCK_PRIORITIES
+              var_value="${VAR_BLOCK_PRIORITIES:-}"
+            fi
+            if [ -z "${var_value}" ]; then
+              block_set="${input_set}"
+              block_source=input
+              return 0
+            fi
+            block_set="$(norm_block_priorities "${var_value}")" || fail "Actions 変数 ${var_name} に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${block_set}" in
+              '') fail "Actions 変数 ${var_name} が空です（空白・カンマだけ。fail-closed で拒否）" ;;
+              P0|P0,*) ;;
+              *) fail "Actions 変数 ${var_name} に P0 が含まれていません（P0 は必須。fail-closed で拒否）" ;;
+            esac
+            block_source="${var_name}"
+          }
+          # <<< block-priorities の解決
+          # 誤った値はレビューの前に失敗させる（skip 対象のブランチでも。Gate on blocking findings でも同じ検査をする）
+          BP_REVIEWER_ID="${reviewer_id}"
+          resolve_block_priorities
+          echo "ブロック対象の priority: ${block_set}（${block_source}）"
+
           # skip 判定（head branch 名の接頭辞のみ。受容済み残留リスクは ai-review/README.md
           # 「skip-branch-prefixes の受容済み残留リスク」）。入力検証の後に行い、設定ミスは
           # skip 対象ブランチでも顕在化させる。有効化判定より前に行い、資格情報の有無に
@@ -826,6 +895,8 @@ jobs:
           out api-base-url "${base_url}"
           out started-at "$(date +%s)"
           out deadline-minutes "${RESULT_DEADLINE_MINUTES}"
+          out block-priorities "${block_set}"
+          out block-source "${block_source}"
           echo "判定: レビューを実行する（provider=${PROVIDER} mode=${mode} reviewer-id=${reviewer_id} auth=${auth_mode}）"
 
   review:
@@ -848,6 +919,9 @@ jobs:
       # resolve 直前に照合し、収集後に返信が追加されたスレッドを resolve 対象から外す
       thread_versions: ${{ steps.threads.outputs.versions }}
       blocking_count: ${{ steps.block.outputs.count }}
+      # Gate on blocking findings で使ったブロック対象の集合（P0〜P3 のカンマ区切り）と出どころ（変数名か input）
+      block_priorities: ${{ steps.block.outputs.priorities }}
+      block_source: ${{ steps.block.outputs.source }}
       # 結果の締切（result-deadline-minutes）を過ぎて始まったため実行しなかった（post_feedback は投稿しない）
       stale: ${{ steps.deadline.outputs.stale == 'true' || steps.ai.outputs.stale == 'true' }}
     env:
@@ -2237,43 +2311,97 @@ jobs:
           fi
           echo "review_completed: true（gate 通過）"
 
-      # ブロック対象 priority の判定。P0/P1 は常に必須集合（入力で gate を弱体化させない。
-      # 調整できるのは P2/P3 の追加のみ）。不正値は fail-closed で拒否する。
+      # ブロック対象 priority の判定。集合は preflight と同じ本文の resolve_block_priorities で決める（provider の変数 >
+      # 共通の変数 > 入力。入力では P0/P1 を除外できず、変数でも P0 は外せない。不正値は fail-closed で拒否する）。
       # advisory（multi の local-llm の参考モード。2026-12-11）では件数を出すだけで失敗にしない。local-llm の構成に
       # 限ることは preflight で検査済みだが、ここでも同じ構成のときだけ効かせる
       - name: Gate on blocking findings
         id: block
         shell: bash
         env:
+          PROVIDER: ${{ inputs.provider }}
+          BP_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
           BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          VAR_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_BLOCK_PRIORITIES }}
+          VAR_CODEX_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_CODEX_BLOCK_PRIORITIES }}
+          VAR_ANTIGRAVITY_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES }}
+          VAR_LOCAL_LLM_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES }}
           ADVISORY: ${{ inputs.advisory && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments }}
         run: |
           set -euo pipefail
-          count="$(node -e '
-            const valid = new Set(["P0", "P1", "P2", "P3"]);
-            const prios = (process.env.BLOCK_PRIORITIES ?? "").split(",").map(s => s.trim()).filter(s => s !== "");
-            if (prios.length === 0) {
-              console.error("block-priorities が空です（fail-closed で拒否）");
-              process.exit(1);
-            }
-            for (const p of prios) {
-              if (!valid.has(p)) {
-                console.error("block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）");
-                process.exit(1);
-              }
-            }
-            for (const required of ["P0", "P1"]) {
-              if (!prios.includes(required)) {
-                console.error("block-priorities に " + required + " が含まれていません（P0/P1 は必須集合。gate の弱体化防止のため除外できない）");
-                process.exit(1);
-              }
-            }
+          fail() { echo "::error::$1"; exit 1; }
+
+          # >>> block-priorities の解決（preflight の Resolve inputs と review の Gate on blocking findings で同じ本文。
+          # テストで一致を固定する。2026-12-21 オーナー決定。ai-review/README.md「ブロック対象の priority の変数の受容済み残留リスク」）
+          # 優先順は provider の変数 > 共通の変数 > 入力 block-priorities。provider の変数は reviewer-id と provider の組が
+          # multi の構成と同じときだけ使う。下げられるのは変数だけで、P0 は必須（空・P0 抜き・不正な値は既定へ倒さず失敗）。
+          # 入力の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変数が勝つときも行う。値は ::error:: に出さない
+          norm_block_priorities() {
+            local tok res="" seen=" "
+            local -a toks=()
+            IFS=, read -r -d '' -a toks < <(printf '%s' "$1") || true
+            for tok in ${toks[@]+"${toks[@]}"}; do
+              tok="${tok#"${tok%%[![:space:]]*}"}"
+              tok="${tok%"${tok##*[![:space:]]}"}"
+              if [ -z "${tok}" ]; then continue; fi
+              case "${tok}" in
+                P0|P1|P2|P3) seen="${seen}${tok} " ;;
+                *) return 1 ;;
+              esac
+            done
+            for tok in P0 P1 P2 P3; do
+              case "${seen}" in *" ${tok} "*) res="${res:+${res},}${tok}" ;; esac
+            done
+            printf '%s' "${res}"
+          }
+          resolve_block_priorities() {
+            local input_set var_name="" var_value=""
+            input_set="$(norm_block_priorities "${BLOCK_PRIORITIES:-}")" || fail "block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${input_set}" in
+              '') fail "block-priorities が空です（fail-closed で拒否）" ;;
+              P0,P1|P0,P1,*) ;;
+              *) fail "block-priorities に P0・P1 が含まれていません（入力では P0/P1 を除外できない。下げられるのは Actions 変数だけ）" ;;
+            esac
+            case "${BP_REVIEWER_ID:-}:${PROVIDER:-}" in
+              codex:codex) var_name=AI_REVIEW_CODEX_BLOCK_PRIORITIES; var_value="${VAR_CODEX_BLOCK_PRIORITIES:-}" ;;
+              antigravity:antigravity) var_name=AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES; var_value="${VAR_ANTIGRAVITY_BLOCK_PRIORITIES:-}" ;;
+              local-llm:openai-compatible) var_name=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES; var_value="${VAR_LOCAL_LLM_BLOCK_PRIORITIES:-}" ;;
+            esac
+            if [ -z "${var_value}" ]; then
+              var_name=AI_REVIEW_BLOCK_PRIORITIES
+              var_value="${VAR_BLOCK_PRIORITIES:-}"
+            fi
+            if [ -z "${var_value}" ]; then
+              block_set="${input_set}"
+              block_source=input
+              return 0
+            fi
+            block_set="$(norm_block_priorities "${var_value}")" || fail "Actions 変数 ${var_name} に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${block_set}" in
+              '') fail "Actions 変数 ${var_name} が空です（空白・カンマだけ。fail-closed で拒否）" ;;
+              P0|P0,*) ;;
+              *) fail "Actions 変数 ${var_name} に P0 が含まれていません（P0 は必須。fail-closed で拒否）" ;;
+            esac
+            block_source="${var_name}"
+          }
+          # <<< block-priorities の解決
+          resolve_block_priorities
+          count="$(BLOCK_SET="${block_set}" node -e '
+            const prios = (process.env.BLOCK_SET ?? "").split(",");
             const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
             process.stdout.write(String((r.findings ?? []).filter(f => f && prios.includes(f.priority)).length));
           ' "$RUNNER_TEMP/ai-review.json")"
-          echo "count=${count}" >> "$GITHUB_OUTPUT"
-          # 検証済みだが、ログへは P0〜P3 とカンマ以外を除いた値だけを出す
-          display="$(printf '%s' "${BLOCK_PRIORITIES}" | tr -cd 'P0123,')"
+          {
+            echo "count=${count}"
+            echo "priorities=${block_set}"
+            echo "source=${block_source}"
+          } >> "$GITHUB_OUTPUT"
+          # 集合は正規化済み（P0〜P3 とカンマだけ）、出どころは固定の変数名か input だけ
+          if [ "${block_source}" = input ]; then source_label="入力 block-priorities"; else source_label="${block_source}"; fi
+          display="${block_set}（${source_label}）"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ブロック対象の priority: ${display}。該当する指摘: ${count} 件" >> "${GITHUB_STEP_SUMMARY}"
+          fi
           if [ "${count}" -gt 0 ]; then
             if [ "${ADVISORY:-false}" = true ]; then
               echo "::warning::AI レビューでブロック対象（${display}）の指摘が ${count} 件ありました。参考のレビュー（advisory）のため失敗にしません（詳細は PR コメント参照）"
@@ -2337,6 +2465,8 @@ jobs:
           AI_REVIEW_INLINE_COMMENTS: ${{ inputs.inline-comments }}
           AI_REVIEW_BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
           AI_REVIEW_ADVISORY: ${{ inputs.advisory }}
+          AI_REVIEW_BLOCK_PRIORITIES: ${{ needs.review.outputs.block_priorities }}
+          AI_REVIEW_BLOCK_SOURCE: ${{ needs.review.outputs.block_source }}
           AI_REVIEW_RUN_ID: ${{ github.run_id }}
           AI_REVIEW_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -2560,6 +2690,20 @@ jobs:
               }
               headSection = parts.join('\n\n');
               listItems = bodyOnly.map(inlineComments ? renderFinding : renderSummaryFinding);
+            }
+            // 使ったブロック対象の集合と出どころ（review の Gate on blocking findings の出力）。集合は P0〜P3 の
+            // カンマ区切りの形、出どころは固定の名前の表にあるときだけ出す（それ以外の値は出さない）
+            const BLOCK_SOURCES = {
+              input: '入力 `block-priorities`',
+              AI_REVIEW_BLOCK_PRIORITIES: '`AI_REVIEW_BLOCK_PRIORITIES`',
+              AI_REVIEW_CODEX_BLOCK_PRIORITIES: '`AI_REVIEW_CODEX_BLOCK_PRIORITIES`',
+              AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES: '`AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES`',
+              AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES: '`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`',
+            };
+            const blockSet = String(process.env.AI_REVIEW_BLOCK_PRIORITIES ?? '');
+            const blockSource = String(process.env.AI_REVIEW_BLOCK_SOURCE ?? '');
+            if (result.review_completed === true && /^P[0-3](,P[0-3]){0,3}$/.test(blockSet) && Object.hasOwn(BLOCK_SOURCES, blockSource)) {
+              headSection += `\n\n<sub>ブロック対象の priority: ${blockSet}（${BLOCK_SOURCES[blockSource]}）</sub>`;
             }
             const [body, ...continuationBodies] = chunkBodies(`${heading}\n\n${result.summary}\n\n${headSection}`, listItems, statusMarker(result.review_completed === true));
 
