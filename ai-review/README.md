@@ -1026,7 +1026,10 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
     割り当て待ちで local-llm の開始が遅れたときは、その分だけ短くなる。run の開始からは「codex・antigravity の所要 + 30 分」
     （通常 33〜35 分）で、gate の job の timeout（40 分。gate の開始から数える）に収まる
   - local-llm が最後までレビューして、ブロック対象（`block-priorities`。既定 P0/P1。codex・antigravity と同じ基準で、
-    P2/P3 では止めない）の指摘を出したら gate を失敗にする。local-llm の `review` も P0/P1 で失敗（赤）になる
+    P2/P3 では止めない）の指摘を出したら gate を失敗にする。local-llm の `review` も P0/P1 で失敗（赤）になる。
+    2026-12-21 から、ブロック対象は後の「ブロック対象の priority の変数の受容済み残留リスク」節の変数で変えられる
+    （local-llm は `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` > `AI_REVIEW_BLOCK_PRIORITIES` > 入力の順。P0 は外せない）。
+    変数があるときは、上の「P0/P1」は変数で決まった集合と読む
   - 結果が出なかったときは「未実施」として通す: local-llm が未完了・失敗・時間切れ・取り消し・skipped のとき、入力
     `local-llm: false` のとき、待ちの上限（30 分）までに結果が出ないとき。上限を過ぎてから出た P0/P1 では止めない。
     「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・完了だが指摘の数が無い
@@ -1077,7 +1080,9 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
   provider に同じ扱い（参考・「未実施」で通す・指摘で `review` を失敗させない入力）を広げる、`review` を指摘で失敗させない
   入力を local-llm の構成以外で使えるようにする、止めるモード（既定）で local-llm が待ちの上限までに完走して出した
   P0/P1 を通す変更、`advisory` 以外の値（未設定・誤記を含む）を参考モードとして扱う変更。ただし、次節「provider の
-  一時無効化の受容済み残留リスク」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次節の受容による
+  一時無効化の受容済み残留リスク」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次節の受容による。
+  また、後の「ブロック対象の priority の変数の受容済み残留リスク」節の変数で、codex・antigravity・local-llm のブロック対象から
+  P1（と P2・P3）を外し、その priority の指摘で止めないことは、同節の受容による（P0 は外せない）
 
 ### provider の一時無効化の受容済み残留リスク（2026-12-11 オーナー決定）
 
@@ -1134,6 +1139,74 @@ provider の枠切れ・障害のときに、オーナーが org の Actions 変
   名前を含む）で何かを外す変更、変数以外の条件（入力・ブランチ・actor・ラベルなど）で provider を外す変更、外した provider
   がレビューを実行したのに通す変更、fork の PR・外部者へ行使できる主体を広げる変更、`enabled: false` を上の構成（local-llm
   の構成と、codex・antigravity の `fixed-home-dir: true`）以外へ広げる変更、local-llm を外部レビュアーとして数える変更
+
+### ブロック対象の priority の変数の受容済み残留リスク（2026-12-21 オーナー決定）
+
+ai-review が `review` ジョブを失敗させる（ブロック対象の）priority を、org の Actions 変数で**全 provider 共通**に、または
+**provider ごと**に変えられるようにする。下げられるのは変数だけで、P0 は外せない。
+
+本節と `AGENTS.md` の「リポジトリ固有の観点」の対応する項目（本節に対応する新しい項目と、local-llm の項の受容範囲外の
+例外）は同じ docs の PR で入れ、マージしてからコードの PR を出す（2026-12-21 のオーナーの指示で、docs とコードの 2 本に
+分ける。docs の PR は受容の新設に当たるため、マージはオーナーが判断する）。コードの PR がマージされるまでは変数を読まず、
+この改訂で新しく通るようになるケースは無い。
+
+- 受容する設計（2026-12-21 オーナー決定）:
+  - 変数は次の 4 つ（org の Actions 変数。repo の同名の変数による上書きを含む。値は run の作成時のもの）
+
+    | 変数 | 対象 |
+    |---|---|
+    | `AI_REVIEW_BLOCK_PRIORITIES` | 全 provider 共通 |
+    | `AI_REVIEW_CODEX_BLOCK_PRIORITIES` | codex |
+    | `AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES` | antigravity |
+    | `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` | local-llm |
+
+  - 優先順は **provider の変数 > 共通の変数 > 入力 `block-priorities`（既定 `P0,P1`）**。値が空の変数は（式では未設定と
+    区別できないため）無いものとして次の段へ進む
+  - provider の変数を使うのは、解決済みの `reviewer-id` と provider の組が multi の構成と同じときだけ（`reviewer-id` が
+    `codex` かつ provider が `codex` → `AI_REVIEW_CODEX_BLOCK_PRIORITIES`、`antigravity` かつ `antigravity` →
+    `AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES`、`local-llm` かつ `openai-compatible` → `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）。
+    それ以外の `reviewer-id`（組が合わないときを含む）は共通の変数だけを使う。`reviewer-id` は呼び出し側の入力なので、
+    ほかの provider の構成で `reviewer-id` を変えて、その provider 用の変数を借りる経路を作らないため
+  - 値の形は P0〜P3 のカンマ区切り（前後の空白と空の区切りは無視する）。**P0 は必ず含める**。P1〜P3 は自由に外せる・
+    足せる（例 `P0`、`P0,P2`）。空白やカンマだけの値・P0 を含まない値・P0〜P3 以外を含む値は fail-closed で拒否する
+    （既定の集合や次の段へ倒さない）。「全く止めない」はこの変数ではできない（参考モード `AI_REVIEW_LOCAL_LLM_MODE=advisory`
+    と provider の一時無効化 `AI_REVIEW_DISABLED_PROVIDERS` の役目）
+  - **下げられるのは変数だけ**。入力 `block-priorities` の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変えず、変数が
+    勝つときも入力は検査する。変数は `ai-review.yml` が自分で読み、`ai-review-multi.yml` は変数を組んで入力として渡さない
+    （入力で P1 を外せる経路を作らない）。そのため、変数は single・per-provider のテンプレートの直接の呼び出しにも効く
+  - 検査は `ai-review.yml` の `preflight`（`skip-branch-prefixes` の skip の判定より前）と、`review` の「Gate on blocking
+    findings」の両方で同じ内容で行う。誤った値はレビューを走らせる前に `preflight` で失敗させる
+  - 実際に使った集合と出どころ（変数名、または入力）を、ログ・Summary・PR の総括に出す（P0〜P3・カンマと、固定の変数名・
+    「入力」以外は出さない）
+  - `ai-review-multi.yml` の gate（`needs`・待ちの step・状態マーカーの読み方）、参考モード、停止スイッチ
+    `AI_REVIEW_LOCAL_LLM`、プロンプトの priority の定義は変えない。local-llm の状態マーカーの `blocking` は local-llm の
+    基準で数えた数なので、止めるモードの gate の判定も local-llm の基準に従う
+- 誤った値のとき: 共通・codex・antigravity の変数の誤りは、codex・antigravity の `preflight` を失敗させ、multi を使う
+  全 repo の gate が落ちる（fail-closed。既存のモデルの変数と同じ）。local-llm の変数の誤り（local-llm の変数が無いときの
+  共通の変数の誤りを含む）は local-llm の `preflight` を失敗させ、止めるモードの gate は待ちの上限で「未実施」として通す
+  （既存の `AI_REVIEW_LOCAL_LLM_MODEL` の誤りと同じ）
+- 変数は入力より優先されるため、入力で P2 を足している repo（local-server の `P0,P1,P2` など）も、変数があればその値に
+  なる（例: 共通の変数を `P0,P1` にすると、その repo も P2 では止まらない）
+- 根拠（2026-12-21 のユーザーの指示）: local-llm（Qwen4）が「止めるほどではない P1」を出して gate が落ち、マージできない
+  PR がある（2026-12-11 の判定でも、local-llm の候補のモデルが出した P0・P1 の 18 件は、どれも止めるほどの重さでは
+  なかった）。local-llm の P1 で止めない形にし、全 provider 共通と provider ごとに止める priority を調整できるようにする
+- 変数を変えられる主体: org の変数は org のオーナー、repo の変数は repo の admin。repo の同名の変数による上書きは、
+  `AI_REVIEW_LOCAL_LLM` と同じ根拠で受容する（repo の admin は呼び出し側の wrapper・ruleset・必須チェックをもともと
+  変えられ、上書きで新しく増える権限はない。行使できる主体は対象リポジトリへ push できる主体の中にとどまり、fork の
+  PR・外部者には広がらない）
+- 補償策: P0 は常にブロック対象。入力では P1 を外せない。ブロック対象から外した priority の指摘も、PR のコメント
+  （codex・antigravity はインラインのスレッド、local-llm はまとめ）に残り、人とエージェントが読める
+- 既知の制限: codex・antigravity の指摘はインラインのスレッドになるため、ブロック対象から外した priority の指摘でも、
+  スレッドの全解決をマージの条件にしている repo（local-server など）では、スレッドを解決するまでマージできない
+  （local-llm は `inline-comments: false` なので関係しない）
+- **残留リスク**: ブロック対象から外した priority（P1〜P3）の指摘では `review` も gate も止まらず、その指摘だけを
+  理由にマージを止めることはない。repo の admin は repo の変数で自分の repo の基準を P0 まで下げられる。これを承知の
+  うえで受容している
+- 受容範囲外: P0 を外せるようにする変更、空白やカンマだけ・P0 を含まない・不正な値を通す（既定の集合や次の段へ倒すことを含む。
+  空文字列の変数を無いものとして次の段へ進むのは上のとおり受容の範囲内）変更、
+  入力 `block-priorities` で P1 を外せるようにする変更、multi などで変数を組んで入力として渡す変更、変数以外の条件
+  （入力・ブランチ・actor・ラベルなど）で基準を下げる変更、`reviewer-id` と provider の組が上と合わない構成に provider の
+  変数を効かせる変更、`preflight` の検査を外す変更、fork の PR・外部者へ行使できる主体を広げる変更
 
 ### actor 判定（`collaborators-only`）の導入（2026-10-14 オーナー判断）
 

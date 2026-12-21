@@ -39,7 +39,8 @@ CI をブロックせず人間のオーナーに委ねる）:
 2. 判定不能時に安全側へ倒す fail-closed 構造そのものは維持されている
    （fail-open 化は従来どおり P0。例外は「リポジトリ固有の観点」の「ai-review の local-llm の
    結果が出ないときは『未実施』として通し、参考モードでは止めない設計」の項と、「ai-review の provider を変数で
-   1 つだけ一時的に外す設計」の項で、オーナーが名指しで定めたもの）
+   1 つだけ一時的に外す設計」の項と、「ai-review のブロック対象の priority を変数で変える設計」の項〔変数でブロック対象から
+   外した P1〜P3 の指摘で止めないこと。誤った値は従来どおり安全側〕で、オーナーが名指しで定めたもの）
 3. リスクを行使できる主体が「対象リポジトリへ push できる主体」に限定される
    （fork PR・外部者へ攻撃面が広がる変更は対象外で、従来どおり P0。例外は「リポジトリ
    固有の観点」の「必須チェックを通常の pull_request の run で効かせる設計」の項と、
@@ -183,7 +184,8 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   2026-12-11 の 2 回目のオーナー決定で、local-llm は codex・antigravity と並行に走らせ、gate が待って、完走して出した
   P0/P1 で止める形（止めるモード）を既定にした（同日 1 回目の決定の「既定で参考のレビュー」は、選べる参考モードとして
   残す）。根拠はユーザーの指示（並行に走らせ、時間内に届いた指摘で gate を error にする）で、止める指摘は P0/P1 だけ
-  （codex・antigravity と同じ基準）、待つ時間は「local-llm の開始から 30 分まで」とユーザーが選んだ。受容する設計は次の
+  （codex・antigravity と同じ基準。2026-12-21 から、後の項「ai-review のブロック対象の priority を変数で変える設計」の
+  変数で変えられる）、待つ時間は「local-llm の開始から 30 分まで」とユーザーが選んだ。受容する設計は次の
   2 つのモードで、org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE`（repo の同名の変数による上書きを含む）で選ぶ:
   - 止めるモード（既定。`AI_REVIEW_LOCAL_LLM_MODE` が `advisory` 以外。未設定・`blocking`・誤記を含み、未設定・
     `blocking`・`advisory` 以外の値なら gate が警告を出す）: local-llm の job は `needs` を持たず、codex・antigravity と
@@ -212,7 +214,9 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   する、local-llm 以外の provider に同じ扱いを広げる、指摘で `review` を失敗させない入力を local-llm の構成以外で
   使えるようにする、止めるモードで local-llm が待ちの上限までに完走して出した P0/P1 を通す、`advisory` 以外の値
   〔未設定・誤記を含む〕を参考モードとして扱う）は従来どおり P0。ただし、次項「ai-review の provider を変数で 1 つだけ
-  一時的に外す設計」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次項の受容による
+  一時的に外す設計」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次項の受容による。
+  また、後の項「ai-review のブロック対象の priority を変数で変える設計」の変数で、codex・antigravity・local-llm の
+  ブロック対象から P1〜P3 を外し、その priority の指摘で止めないことは、その項の受容による（P0 は外せない）
 - **受容済み残留リスク: ai-review の provider を変数で 1 つだけ一時的に外す設計**:
   2026-12-11 のオーナー決定で、provider の枠切れ・障害のときに、オーナーが org の Actions 変数
   `AI_REVIEW_DISABLED_PROVIDERS`（repo の同名の変数による上書きを含む。値は run の作成時のもの）で codex・antigravity の
@@ -246,6 +250,40 @@ P0/P1 とする。受容記載そのものの妥当性への懸念も P2 で報�
   変数以外の条件〔入力・ブランチ・actor・ラベルなど〕で provider を外す、外した provider がレビューを実行したのに通す、
   fork の PR・外部者へ行使できる主体を広げる、`enabled: false` を上の構成以外へ広げる、local-llm を外部レビュアーとして
   数える）は従来どおり P0
+- **受容済み残留リスク: ai-review のブロック対象の priority を変数で変える設計**:
+  2026-12-21 のオーナー決定で、ai-review が `review` を失敗させる（ブロック対象の）priority を、org の Actions 変数で全 provider
+  共通（`AI_REVIEW_BLOCK_PRIORITIES`）と provider ごと（`AI_REVIEW_CODEX_BLOCK_PRIORITIES`・`AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES`・
+  `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）に変えられるようにする（repo の同名の変数による上書きを含む。値は run の作成時のもの）。
+  受容する設計:
+  - 優先順は provider の変数 > 共通の変数 > 入力 `block-priorities`（既定 `P0,P1`）。値が空の変数は無いものとして次の段へ進む。
+    変数は入力より優先されるため、入力で P2 を足している repo（local-server の `P0,P1,P2` など）も、変数があればその値になる
+  - provider の変数を使うのは、解決済みの `reviewer-id` と provider の組が multi の構成と同じとき（`codex`・`codex`、
+    `antigravity`・`antigravity`、`local-llm`・`openai-compatible`）だけ。それ以外の `reviewer-id` は共通の変数だけを使う
+  - 値は P0〜P3 のカンマ区切りで、**P0 は必ず含める**（P1〜P3 は自由に外せる・足せる）。空白やカンマだけの値・P0 を含まない値・
+    不正な値は fail-closed で拒否し、既定の集合や次の段へ倒さない。検査は `ai-review.yml` の `preflight`（skip の判定より前）と
+    「Gate on blocking findings」の両方で同じ内容で行う
+  - **下げられるのは変数だけ**。入力 `block-priorities` の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変えず、変数は
+    `ai-review.yml` が自分で読む（multi で組んで入力として渡さない）
+  - 使った集合と出どころ（変数名、または入力）をログ・Summary・PR の総括に出す（P0〜P3・カンマと固定の名前以外は出さない）
+  - multi の gate・参考モード・停止スイッチ `AI_REVIEW_LOCAL_LLM`・プロンプトの priority の定義は変えない（local-llm の
+    状態マーカーの `blocking` は local-llm の基準で数えるので、止めるモードの gate も local-llm の基準に従う）
+
+  ブロック対象から外した priority（P1〜P3）の指摘では `review` も gate も止まらず、マージ候補まで届く残留リスクを含む。
+  repo の admin は repo の変数で自分の repo の基準を P0 まで下げられる（根拠は `AI_REVIEW_LOCAL_LLM` と同じ: 呼び出し側の
+  wrapper・ruleset・必須チェックをもともと変えられ、新しく増える権限はない。行使できる主体は対象リポジトリへ push できる
+  主体の中にとどまる）。codex・antigravity のインラインのスレッドは、ブロック対象から外した priority でも残る（スレッドの
+  全解決を条件にしている repo では解決が要る。既知の制限）。
+  この設計は `ai-review/README.md`
+  「[ブロック対象の priority の変数の受容済み残留リスク](ai-review/README.md#ブロック対象の-priority-の変数の受容済み残留リスク2026-12-21-オーナー決定)」節
+  （2026-12-21 判断）で受容済み。実装は後続の PR で行う。
+  同節の記載が base に存在する限り、この設計およびその導入 PR への指摘は「受容済み残留リスクの扱い」
+  に従い **P2（advisory・非ブロック）**として報告し、detail に同節への参照を含める。
+  **条件 2 の扱い（この項に限る）**: 変数でブロック対象から外した P1〜P3 の指摘で止めないことは、fail-open 化ではなくこの
+  受容に含まれる。誤った値（空白やカンマだけ・P0 抜き・不正）は従来どおり安全側（失敗）に倒す（空文字列の変数は未設定と区別できないため、無いものとして次の段へ進む。これは受容の範囲内）。同節の「受容範囲外」に当たる変更
+  （P0 を外せるようにする、空白やカンマだけ・P0 を含まない・不正な値を通す〔既定の集合や次の段へ倒すことを含む〕、入力 `block-priorities` で
+  P1 を外せるようにする、multi などで変数を組んで入力として渡す、変数以外の条件〔入力・ブランチ・actor・ラベルなど〕で基準を
+  下げる、`reviewer-id` と provider の組が合わない構成に provider の変数を効かせる、`preflight` の検査を外す、fork の PR・
+  外部者へ行使できる主体を広げる）は従来どおり P0
 - **YAML の検証（P2）**: action.yml / workflow YAML の変更は
   `python3 -c "import yaml; yaml.safe_load(...)"` 等での構文確認を経る。ステップ名に
   「: 」を含む場合のクォート漏れに注意
