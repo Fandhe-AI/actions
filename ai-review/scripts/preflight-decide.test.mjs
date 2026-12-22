@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1331,19 +1331,29 @@ test('run: 直接の呼び出し（api-key）の API provider は今までどお
 // ダミー値は実在のキーにならない繰り返しで、ソースに sk- の字面を置かないよう実行時に連結する
 const SK = 's' + 'k-';
 const scanScript = runBlock('Scan output for credentials');
+const realGrep = spawnSync('bash', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout.trim();
 
 // summary に text を入れた ai-review.json を置いて step 本文を実行する（script で本文を差し替えられる。
-// write: false なら ai-review.json を置かない）
-function scanOutput(text, { script = scanScript, write = true, apiKey = '' } = {}) {
+// write: false なら ai-review.json を置かない。grepShim を渡すと、その本文の grep を PATH の先頭に置く。
+// 本物の grep は ${REAL_GREP} で呼べる）
+function scanOutput(text, { script = scanScript, write = true, apiKey = '', grepShim = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-scan-'));
   try {
+    let path = process.env.PATH;
+    if (grepShim !== null) {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'grep'), `#!/usr/bin/env bash\nREAL_GREP='${realGrep}'\n${grepShim}\n`);
+      chmodSync(join(bin, 'grep'), 0o755);
+      path = `${bin}:${path}`;
+    }
     if (write) {
       writeFileSync(join(dir, 'ai-review.json'), JSON.stringify({
         summary: text, review_completed: true, resolved_threads: [], findings: [],
       }));
     }
     const r = spawnSync('bash', ['-c', script], {
-      env: { PATH: process.env.PATH, RUNNER_TEMP: dir, AI_REVIEW_API_KEY: apiKey, AI_REVIEW_AUTH_MODE: 'home-dir', AI_REVIEW_HOME_DIR: '/nonexistent' },
+      env: { PATH: path, RUNNER_TEMP: dir, AI_REVIEW_API_KEY: apiKey, AI_REVIEW_AUTH_MODE: 'home-dir', AI_REVIEW_HOME_DIR: '/nonexistent' },
       encoding: 'utf8',
     });
     return { status: r.status, out: r.stdout + r.stderr };
@@ -1443,6 +1453,38 @@ test('scan: api-key 認証のキーの実値は形にかかわらず検出する
   const r = scanOutput(`leak ${key}`, { apiKey: key });
   assert.notEqual(r.status, 0);
   assert.match(r.out, /API キーの実値を検出/);
+  assert.ok(!r.out.includes(key), '検出した値をログに出さない');
+});
+
+test('scan: api-key 認証のキーの実値が出力に無ければ公開を続ける', () => {
+  const r = scanOutput('問題は見つからなかった', { apiKey: 'direct-' + 'key-'.repeat(3) + '0123' });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /資格情報パターン: 検出なし/);
+});
+
+test('scan: sk- 以外の既知パターンを検出し、値を出さない', () => {
+  // 値の形の文字列をリポジトリに置かないよう実行時に組み立てる
+  const token = 'gh' + 'p_' + 'A1b2C3d4'.repeat(4);
+  const r = scanOutput(`leak ${token}`);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /資格情報らしきパターンを検出/);
+  assert.ok(!r.out.includes(token), '検出した値をログに出さない');
+});
+
+test('scan: 各照合の grep が 2 以上で終わったら「検出なし」に倒さず失敗する', () => {
+  // 狙った照合の grep（最初の引数で見分ける）だけを失敗させ、ほかは本物の grep に任せる
+  const text = 'docs/x/task-548-deployment-form-comparison.md';
+  const apiKey = 'direct-' + 'key-'.repeat(3) + '0123';
+  assert.equal(scanOutput(text, { apiKey, grepShim: 'exec "${REAL_GREP}" "$@"' }).status, 0);
+  for (const opt of ['-qE', '-aoE', '-cvxE', '-qF']) {
+    for (const code of [2, 3]) {
+      const grepShim = `if [ "$1" = ${opt} ]; then exit ${code}; fi\nexec "\${REAL_GREP}" "$@"`;
+      const r = scanOutput(text, { apiKey, grepShim });
+      assert.notEqual(r.status, 0, `${opt}/${code}`);
+      assert.match(r.out, new RegExp(`照合に失敗したため（grep の終了コード ${code}）`), `${opt}/${code}`);
+      assert.doesNotMatch(r.out, /検出なし/, `${opt}/${code}`);
+    }
+  }
 });
 
 // ---- review ジョブ: Gate on blocking findings ----
