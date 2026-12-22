@@ -92,19 +92,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 可変タグ `@latest` で参照する（`latest` は main へ自動追従。SHA 固定・`@main` は使わない。例外は無い）:
 
-```yaml
-uses: Fandhe-AI/actions/post-comment@latest
-```
-
-reusable workflow も同様に `@latest` で参照する:
-
-```yaml
-uses: Fandhe-AI/actions/.github/workflows/pages-deploy.yml@latest
-```
-
-`crates-release` の reusable workflow も例外なく `@latest` で参照する。2026-12-06 に設けた「40 桁のコミット SHA で
-固定する」例外は、2026-12-11 にオーナー判断で撤回した（理由は「Fandhe-AI org のものは安全とする」。
-`docs/crates-release.md` §7.2）。固定を残すのは第三者の action だけである。
+参照の例と `crates-release` の経緯は `docs/claude-md-details.md`。
 
 ## README 規約
 
