@@ -114,6 +114,14 @@ jobs:
 
 **現状の注記（2026-12-07、#445 の置き換え後）**: 必須チェックは `ci-complete`・`validate manifests`・`ai-review / ai-review-gate` の 3 件（strict は true）。本リポジトリには `secret-scan.yml` を PR で呼ぶ workflow が無く、秘密情報の混入検査の check は必須チェックに含まれない。上の設計の記述は 2026-12-02 の判断時のもの。`ci-complete`（`ci.yml`）も PR の版の workflow で動く check である。この注記は受容の範囲を広げない。`ci-complete` などをこの受容に含めるかはオーナーが判断する。
 
+**見直しの条件（オーナー判断 2026-12-22、#351）**: 上の「受容するリスク」2（外部の fork の経路）は、次のどれかに当たるときに、オーナーが見直す。
+
+- 本リポジトリの PR の作成の制限（`collaborators_only`）を外すとき、または外部の貢献の受け入れを始めるとき
+- fork の PR の workflow の実行承認（`all_external_contributors`）を緩めるとき（緩める変更そのものは、上の「受容の範囲外」のとおり受容しない）
+- 承認者の見落としが実際に起きたとき
+
+2026-12-22 時点では、本リポジトリの PR の作成は `collaborators_only` で、外部の人は fork から PR を作れない。この項は受容の範囲を広げない。
+
 ### `gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計（オーナー判断 2026-12-10）
 
 **設計**: 本 org の public リポジトリ用の軽量のセルフホストランナー（ラベル `gha-light-public`。資格情報を持たない・非 root・
