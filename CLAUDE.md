@@ -125,6 +125,8 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 計画・統合・最終判断に集中する。詳細は `.claude/rules/delegation.md` /
 `.claude/rules/delegation-impl.md`。
 
+- 開発原則: 設計・実装・レビュー・デバッグで判断に迷ったら、`dev-principles` の索引から場面に合う原則を選び、`references/<群>.md` の該当節だけを読む（本書と rules の規約が優先）
+
 ### model 配分
 
 | 用途 | model |
@@ -161,6 +163,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | `conventional-commits.md` | Conventional Commits 詳細規約 |
 | `github-actions.md` | GitHub Actions のキャッシュ方針（容量 10 GB・`rust-base-ci` の `cache` / `cache-save` 入力・key 設計を変えるときの互換性・効果の計測） |
 | `context-budget.md` | context 予算規約 |
+| `worktree.md` | worktree を作成・削除・棚卸しする前に必ず読む（`paths:` 付き。置き場は `_/worktrees/`、操作は `manage-worktrees`） |
 
 ## Current Skills
 
@@ -173,6 +176,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 - ドキュメント/メンテ系: `update-docs` / `update-issue-tree` / `update-claude` / `init-claude`
 - スキル運用: `contribute-skill` / `sync-skills-lock`
 - リファレンス: `github-docs`
+- 運用・原則: `manage-worktrees` / `dev-principles`
 
 ## hooks
 
