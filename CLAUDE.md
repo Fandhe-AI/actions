@@ -92,19 +92,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 可変タグ `@latest` で参照する（`latest` は main へ自動追従。SHA 固定・`@main` は使わない。例外は無い）:
 
-```yaml
-uses: Fandhe-AI/actions/post-comment@latest
-```
-
-reusable workflow も同様に `@latest` で参照する:
-
-```yaml
-uses: Fandhe-AI/actions/.github/workflows/pages-deploy.yml@latest
-```
-
-`crates-release` の reusable workflow も例外なく `@latest` で参照する。2026-12-06 に設けた「40 桁のコミット SHA で
-固定する」例外は、2026-12-11 にオーナー判断で撤回した（理由は「Fandhe-AI org のものは安全とする」。
-`docs/crates-release.md` §7.2）。固定を残すのは第三者の action だけである。
+参照の例と `crates-release` の経緯は `docs/claude-md-details.md`。
 
 ## README 規約
 
@@ -124,6 +112,8 @@ uses: Fandhe-AI/actions/.github/workflows/pages-deploy.yml@latest
 main コンテキストの消費を抑えるため、調査・実装・レビューは subagent へ委譲し、main は
 計画・統合・最終判断に集中する。詳細は `.claude/rules/delegation.md` /
 `.claude/rules/delegation-impl.md`。
+
+- 開発原則: 設計・実装・レビュー・デバッグで判断に迷ったら、`dev-principles` の索引から場面に合う原則を選び、`references/<群>.md` の該当節だけを読む（本書と rules の規約が優先）
 
 ### model 配分
 
@@ -161,6 +151,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 | `conventional-commits.md` | Conventional Commits 詳細規約 |
 | `github-actions.md` | GitHub Actions のキャッシュ方針（容量 10 GB・`rust-base-ci` の `cache` / `cache-save` 入力・key 設計を変えるときの互換性・効果の計測） |
 | `context-budget.md` | context 予算規約 |
+| `worktree.md` | worktree を作成・削除・棚卸しする前に必ず読む（`paths:` 付き。置き場は `_/worktrees/`、操作は `manage-worktrees`） |
 
 ## Current Skills
 
@@ -173,6 +164,7 @@ main コンテキストの消費を抑えるため、調査・実装・レビュ
 - ドキュメント/メンテ系: `update-docs` / `update-issue-tree` / `update-claude` / `init-claude`
 - スキル運用: `contribute-skill` / `sync-skills-lock`
 - リファレンス: `github-docs`
+- 運用・原則: `manage-worktrees` / `dev-principles`
 
 ## hooks
 
