@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -58,6 +58,11 @@ const BASE_ENV = {
   VAR_GEMINI_HOME_DIR: '',
   VAR_API_BASE_URLS: '',
   HAS_API_KEY: 'false',
+  BLOCK_PRIORITIES: 'P0,P1',
+  VAR_BLOCK_PRIORITIES: '',
+  VAR_CODEX_BLOCK_PRIORITIES: '',
+  VAR_ANTIGRAVITY_BLOCK_PRIORITIES: '',
+  VAR_LOCAL_LLM_BLOCK_PRIORITIES: '',
 };
 
 function decide(overrides = {}) {
@@ -596,7 +601,7 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
   mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy');
-}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true } = {}) {
+}, setupWorkspace = () => {}, setupRoot = () => {}, installSeconds = null, readOnlyHome = true, afterReadOnly = () => {}, mountOptions = 'ro,relatime', extraEnv = {}, cliName = 'agy', codexEvents = '', usageSummary = true, diffText = '' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-review-run-agy-'));
   try {
     const workspace = join(root, 'workspace');
@@ -619,10 +624,12 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     writeFileSync(join(runnerTemp, 'review.md'), 'レビューの指示\n');
     writeFileSync(join(runnerTemp, 'review-schema.json'), '{"type":"object"}');
     writeFileSync(join(runnerTemp, 'review-schema.strict.json'), '{"type":"object"}');
-    writeFileSync(join(input, 'pr.diff'), '');
+    writeFileSync(join(input, 'pr.diff'), diffText);
     writeFileSync(join(input, 'changed-files.txt'), '');
     writeFileSync(join(input, 'meta.json'), '{"base_sha":"b","head_sha":"h","merge_base":"m","context_lines":10}');
     writeFileSync(join(bundle, 'normalize-output.mjs'), readFileSync(join(scriptsDir, 'normalize-output.mjs')));
+    writeFileSync(join(bundle, 'embed-inputs.mjs'), readFileSync(join(scriptsDir, 'embed-inputs.mjs')));
+    writeFileSync(join(bundle, 'codex-instructions.md'), readFileSync(join(scriptsDir, '..', 'codex-instructions.md')));
     if (usageSummary) writeFileSync(join(bundle, 'usage-summary.mjs'), readFileSync(join(scriptsDir, 'usage-summary.mjs')));
     const eventsFile = join(root, 'codex-events.jsonl');
     writeFileSync(eventsFile, codexEvents);
@@ -637,7 +644,7 @@ function runAntigravity({ agyOutput, agyExit = 0, setupHome = (home) => {
     // codex の代役は結果を --output-last-message のファイルへ書く（agy は stdout）
     writeFileSync(join(bin, cliName), [
       '#!/bin/bash',
-      `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))' '${record}' "$@"`,
+      `node -e 'let stdin = ""; try { stdin = require("fs").readFileSync(0, "utf8"); } catch {} require("fs").writeFileSync(process.argv[1], JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin }))' '${record}' "$@"`,
       cliName === 'codex'
         ? `prev=''; for a in "$@"; do if [ "$prev" = --output-last-message ]; then cat '${outFile}' > "$a"; fi; prev="$a"; done; cat '${eventsFile}'`
         : `cat '${outFile}'`,
@@ -716,6 +723,8 @@ test('run: agy に決まったフラグ・HOME・拒否の規則を渡し、API 
   const { argv, env } = r.rec;
   assert.equal(argv[0], '-p');
   assert.match(argv[1], /レビューの指示/);
+  // antigravity は -p の引数で渡すため、差分などのレビュー入力を埋め込まない（プロセス一覧から読めるため。2026-12-13）
+  assert.doesNotMatch(argv[1], /-----BEGIN /);
   assert.equal(argValue(argv, '--output-format'), 'json');
   assert.match(argValue(argv, '--json-schema'), /review-schema\.strict\.json$/);
   assert.ok(argv.includes('--disable-slash-commands'));
@@ -892,9 +901,17 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.ok(argv.includes('--ephemeral'));
   const configs = argv.filter((_, i) => i > 0 && argv[i - 1] === '--config');
   for (const c of ['project_doc_max_bytes=0', 'history.persistence="none"', 'analytics.enabled=false',
+    'features.multi_agent=false', 'web_search="disabled"', 'tools.view_image=false', 'tool_output_token_limit=4000',
     'otel.metrics_exporter="none"', 'feedback.enabled=false', 'model="gpt-6.1-sol"', 'model_reasoning_effort="low"']) {
     assert.ok(configs.includes(c), c);
   }
+  // 組み込みの指示を同梱のレビュー用の短い指示へ差し替える
+  assert.ok(configs.some((c) => /^model_instructions_file=".*\/ai-review-bundle\/codex-instructions\.md"$/.test(c)), 'model_instructions_file');
+  // 指示文（標準入力）にレビュー入力を nonce 付きの区切りで埋め込み、読み直さないよう案内する（2026-12-13）
+  assert.match(r.rec.stdin, /-----BEGIN PR DIFF [0-9a-f]{24}-----/);
+  assert.match(r.rec.stdin, /ブロックにあるファイルはツールで読み直さない/);
+  // コマンド実行ツールは外さない（認証・権限などに触れる変更で呼び出し元を確かめられるように）
+  assert.ok(!configs.includes('features.shell_tool=false'), 'ツールを外した');
   assert.ok(argv.includes('--output-last-message'));
   assert.ok(argv.includes('--json'));
   assert.equal(env.CODEX_HOME, r.home);
@@ -903,6 +920,40 @@ test('run: codex に --ephemeral とテレメトリ・履歴を止める --confi
   assert.match(r.stdout, /AI レビューのトークン: provider=codex input=29120 cached_input=17408 output=2310 reasoning=1536 turns=1 tool_calls=1/);
   assert.doesNotMatch(r.stdout + r.stderr, /SHOULD-NOT-LEAK|SECRET-COMMAND/);
   assert.equal(r.leftovers, false);
+});
+
+test('run: codex は差分を埋め込めなかったときだけ、ツールの出力 1 回分の上限を 20000 に上げる', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    diffText: `diff --git a/x b/x\n${'+x\n'.repeat(120000)}`,
+    codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const configs = r.rec.argv.filter((_, i) => i > 0 && r.rec.argv[i - 1] === '--config');
+  assert.ok(configs.includes('tool_output_token_limit=20000'), configs.join(' '));
+  assert.doesNotMatch(r.rec.stdin, /-----BEGIN PR DIFF /);
+  assert.match(r.stdout, /ファイル参照のまま: pr\.diff/);
+});
+
+test('run: codex は差分の一部だけを埋め込んだときも、ツールの出力 1 回分の上限を 20000 に上げる', () => {
+  const r = runAntigravity({
+    cliName: 'codex',
+    diffText: `diff --git a/a b/a\n+a\ndiff --git a/x b/x\n${'+x\n'.repeat(120000)}`,
+    codexEvents: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }) + '\n',
+    agyOutput: JSON.stringify(JSON.parse(trialResult()).structured_output),
+    setupHome: () => {},
+    readOnlyHome: false,
+    extraEnv: { AI_REVIEW_PROVIDER: 'codex', AI_REVIEW_MODEL: 'gpt-6.1-sol', AI_REVIEW_REASONING_EFFORT: 'low' },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const configs = r.rec.argv.filter((_, i) => i > 0 && r.rec.argv[i - 1] === '--config');
+  assert.ok(configs.includes('tool_output_token_limit=20000'), configs.join(' '));
+  assert.match(r.rec.stdin, /-----BEGIN PR DIFF PARTIAL [0-9a-f]{24}-----\ndiff --git a\/a b\/a\n\+a\n-----END/);
+  assert.match(r.stdout, /pr\.diff の一部（1\/2 ファイル）/);
 });
 
 test('run: codex の要約に失敗しても、error のメッセージだけを伏せて出し、失敗の判定に使う', () => {
@@ -1275,6 +1326,167 @@ test('run: 直接の呼び出し（api-key）の API provider は今までどお
   assert.doesNotMatch(r.stdout, /::add-mask::/);
 });
 
+// ---- review ジョブ: Scan output for credentials（sk- の判定と fail-closed） ----
+
+// ダミー値は実在のキーにならない繰り返しで、ソースに sk- の字面を置かないよう実行時に連結する
+const SK = 's' + 'k-';
+const scanScript = runBlock('Scan output for credentials');
+const realGrep = spawnSync('bash', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout.trim();
+
+// summary に text を入れた ai-review.json を置いて step 本文を実行する（script で本文を差し替えられる。
+// write: false なら ai-review.json を置かない。grepShim を渡すと、その本文の grep を PATH の先頭に置く。
+// 本物の grep は ${REAL_GREP} で呼べる）
+function scanOutput(text, { script = scanScript, write = true, apiKey = '', grepShim = null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-scan-'));
+  try {
+    let path = process.env.PATH;
+    if (grepShim !== null) {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'grep'), `#!/usr/bin/env bash\nREAL_GREP='${realGrep}'\n${grepShim}\n`);
+      chmodSync(join(bin, 'grep'), 0o755);
+      path = `${bin}:${path}`;
+    }
+    if (write) {
+      writeFileSync(join(dir, 'ai-review.json'), JSON.stringify({
+        summary: text, review_completed: true, resolved_threads: [], findings: [],
+      }));
+    }
+    const r = spawnSync('bash', ['-c', script], {
+      env: { PATH: path, RUNNER_TEMP: dir, AI_REVIEW_API_KEY: apiKey, AI_REVIEW_AUTH_MODE: 'home-dir', AI_REVIEW_HOME_DIR: '/nonexistent' },
+      encoding: 'utf8',
+    });
+    return { status: r.status, out: r.stdout + r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('scan: task-548-… のようなファイル名の途中の sk- は検出しない', () => {
+  const cases = [
+    'docs/x/task-548-deployment-form-comparison.md',
+    'see docs/x/task-548-deployment-form-comparison.md:12 and task-584-migration-procedure',
+    'ai-review/task-584-migration-procedure/README.md',
+    'risk-assessment-report-for-the-new-plan',
+    '"path": "docs/task-1234-add-the-login-form-and-tests.md"',
+  ];
+  for (const text of cases) {
+    const r = scanOutput(text);
+    assert.equal(r.status, 0, text + r.out);
+    assert.match(r.out, /資格情報パターン: 検出なし/, text);
+  }
+});
+
+test('scan: sk- のキーは接頭文字（英数字・_・\\n）や語の並びの連結にかかわらず検出し、値を出さない', () => {
+  const keys = {
+    英大小数字: SK + 'Zq9Xw2'.repeat(5),
+    proj: SK + 'proj-' + 'Ab3dEf7H'.repeat(5),
+    ant: SK + 'ant-api03-' + 'Ab_C-d9x'.repeat(6),
+    svcacct: SK + 'svcacct-' + 'Q1w2E3r4'.repeat(5),
+    '小文字 hex 32 文字': SK + '0a1b2c3d'.repeat(4),
+    '小文字 UUID 形': SK + '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+    '小文字の 16 文字以上の区間': SK + 'abc-' + 'q'.repeat(16) + '-xyz',
+    '空の区間': SK + 'aaa--bbb-ccc-ddd-eee',
+  };
+  for (const [name, key] of Object.entries(keys)) {
+    const texts = {
+      単独: `key ${key} here`,
+      英字の接頭: `abc${key}`,
+      'ta の接頭': `ta${key}`,
+      '_ の接頭': `_${key}`,
+      '改行の直後（JSON では \\n）': `line\n${key}`,
+      '語の並びに連結': `task-548-deployment-${key}`,
+    };
+    for (const [how, text] of Object.entries(texts)) {
+      const r = scanOutput(text);
+      assert.notEqual(r.status, 0, `${name}/${how}`);
+      assert.match(r.out, /::error::.*sk-/, `${name}/${how}`);
+      assert.doesNotMatch(r.out, /検出なし/, `${name}/${how}`);
+      assert.ok(!r.out.includes(key), `${name}/${how}: 値を出さない`);
+    }
+  }
+});
+
+test('scan: 英字と数字が混ざる区間を持つ名前は検出側に倒す（UUID 形・hex のキーを残すための既知の限界）', () => {
+  // secret-scan の走査でも検出側に倒れる字面なので、sk- を実行時に連結する
+  for (const text of ['docs/ta' + SK + '12-add-oauth2-login-flow.md', 'ta' + SK + '7-e2e-tests-for-the-form']) {
+    const r = scanOutput(text);
+    assert.notEqual(r.status, 0, text);
+    assert.match(r.out, /::error::.*sk-/, text);
+  }
+});
+
+test('scan: 照合の式が壊れている・出力が無いときは「検出なし」に倒さず失敗する', () => {
+  const broken = {
+    cred_pattern: scanScript.replace("cred_pattern='eyJ[", "cred_pattern='(eyJ["),
+    sk_pattern: scanScript.replace("sk_pattern='sk-[A-Za-z0-9_-]{20,}'", "sk_pattern='sk-[A-Za-z0-9_-{20,}'"),
+    sk_benign: scanScript.replace("sk_benign='sk-(", "sk_benign='sk-(("),
+  };
+  for (const [name, script] of Object.entries(broken)) {
+    assert.notEqual(script, scanScript, `${name} を壊せていない`);
+    const r = scanOutput('docs/x/task-548-deployment-form-comparison.md', { script });
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.out, /照合に失敗/, name);
+    assert.doesNotMatch(r.out, /検出なし/, name);
+  }
+  const r = scanOutput('', { write: false });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /照合に失敗/);
+  assert.doesNotMatch(r.out, /検出なし/);
+});
+
+test('scan: sk- の式は secret-scan の検出器と同じ文字列に保つ', () => {
+  // 2 か所の式が食い違うと、同じトークンの判定が ai-review の公開前の照合と secret-scan で分かれる
+  const scanner = readFileSync(join(dirname(workflowPath), '..', '..', 'secret-scan', 'scripts', 'secret-scan.sh'), 'utf8');
+  for (const name of ['sk_pattern', 'sk_benign']) {
+    const re = new RegExp(`^\\s*${name}='([^']*)'$`, 'gm');
+    const inWorkflow = [...scanScript.matchAll(re)].map((m) => m[1]);
+    const inScanner = [...scanner.matchAll(re)].map((m) => m[1]);
+    assert.equal(inWorkflow.length, 1, `${name}: workflow`);
+    assert.equal(inScanner.length, 1, `${name}: secret-scan.sh`);
+    assert.equal(inScanner[0], inWorkflow[0], name);
+  }
+});
+
+test('scan: api-key 認証のキーの実値は形にかかわらず検出する', () => {
+  const key = 'direct-' + 'key-'.repeat(3) + '0123';
+  const r = scanOutput(`leak ${key}`, { apiKey: key });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /API キーの実値を検出/);
+  assert.ok(!r.out.includes(key), '検出した値をログに出さない');
+});
+
+test('scan: api-key 認証のキーの実値が出力に無ければ公開を続ける', () => {
+  const r = scanOutput('問題は見つからなかった', { apiKey: 'direct-' + 'key-'.repeat(3) + '0123' });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /資格情報パターン: 検出なし/);
+});
+
+test('scan: sk- 以外の既知パターンを検出し、値を出さない', () => {
+  // 値の形の文字列をリポジトリに置かないよう実行時に組み立てる
+  const token = 'gh' + 'p_' + 'A1b2C3d4'.repeat(4);
+  const r = scanOutput(`leak ${token}`);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /資格情報らしきパターンを検出/);
+  assert.ok(!r.out.includes(token), '検出した値をログに出さない');
+});
+
+test('scan: 各照合の grep が 2 以上で終わったら「検出なし」に倒さず失敗する', () => {
+  // 狙った照合の grep（最初の引数で見分ける）だけを失敗させ、ほかは本物の grep に任せる
+  const text = 'docs/x/task-548-deployment-form-comparison.md';
+  const apiKey = 'direct-' + 'key-'.repeat(3) + '0123';
+  assert.equal(scanOutput(text, { apiKey, grepShim: 'exec "${REAL_GREP}" "$@"' }).status, 0);
+  for (const opt of ['-qE', '-aoE', '-cvxE', '-qF']) {
+    for (const code of [2, 3]) {
+      const grepShim = `if [ "$1" = ${opt} ]; then exit ${code}; fi\nexec "\${REAL_GREP}" "$@"`;
+      const r = scanOutput(text, { apiKey, grepShim });
+      assert.notEqual(r.status, 0, `${opt}/${code}`);
+      assert.match(r.out, new RegExp(`照合に失敗したため（grep の終了コード ${code}）`), `${opt}/${code}`);
+      assert.doesNotMatch(r.out, /検出なし/, `${opt}/${code}`);
+    }
+  }
+});
+
 // ---- review ジョブ: Gate on blocking findings ----
 
 function blockGate(env) {
@@ -1321,4 +1533,189 @@ test('gate: ブロック対象の指摘があれば失敗し、件数を出す�
   // block-priorities の検査（空・P0/P1 の除外）は失敗
   assert.equal(blockGate({ BLOCK_PRIORITIES: '' }).status, 1);
   assert.equal(blockGate({ BLOCK_PRIORITIES: 'P0' }).status, 1);
+});
+
+// ---- ブロック対象の priority の Actions 変数（2026-12-21 オーナー決定） ----
+// 優先順は provider の変数 > 共通の変数 > 入力。下げられるのは変数だけで P0 は必須。preflight と Gate on blocking
+// findings で同じ本文の関数を使い、同じ結果になることを固定する
+
+function bpFunctionBody(script) {
+  const lines = script.split('\n');
+  const from = lines.findIndex((l) => l.startsWith('# >>> block-priorities'));
+  const to = lines.findIndex((l) => l.startsWith('# <<< block-priorities'));
+  assert.ok(from >= 0 && to > from, 'block-priorities の解決の目印が無い');
+  return lines.slice(from, to + 1).join('\n');
+}
+
+test('block-priorities: preflight と Gate on blocking findings の解決の本文は同じ', () => {
+  assert.equal(bpFunctionBody(decideScript), bpFunctionBody(runBlock('Gate on blocking findings')));
+});
+
+test('block-priorities: 変数は ai-review.yml の preflight と Gate の 2 か所だけで読み、名前を取り違えない', () => {
+  const text = workflow.join('\n');
+  for (const [envName, varName] of [
+    ['VAR_BLOCK_PRIORITIES', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    ['VAR_CODEX_BLOCK_PRIORITIES', 'AI_REVIEW_CODEX_BLOCK_PRIORITIES'],
+    ['VAR_ANTIGRAVITY_BLOCK_PRIORITIES', 'AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES'],
+    ['VAR_LOCAL_LLM_BLOCK_PRIORITIES', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+  ]) {
+    const uses = [...text.matchAll(new RegExp(`vars\\.${varName}\\b`, 'g'))];
+    assert.equal(uses.length, 2, varName);
+    assert.equal(text.split(`          ${envName}: \${{ vars.${varName} }}`).length - 1, 2, envName);
+  }
+  // Gate は解決済みの reviewer-id と provider で選ぶ
+  const gate = workflow.slice(workflow.findIndex((l) => l.trim() === '- name: Gate on blocking findings'));
+  assert.ok(gate.slice(0, 20).includes('          BP_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}'));
+  assert.ok(gate.slice(0, 20).includes('          PROVIDER: ${{ inputs.provider }}'));
+});
+
+// provider ごとの構成（preflight の env と、Gate の env）
+const BP_CONFIGS = {
+  codex: { decide: { PROVIDER: 'codex', FIXED_HOME_DIR: 'true' }, gate: { PROVIDER: 'codex', BP_REVIEWER_ID: 'codex' } },
+  antigravity: { decide: { PROVIDER: 'antigravity', FIXED_HOME_DIR: 'true' }, gate: { PROVIDER: 'antigravity', BP_REVIEWER_ID: 'antigravity' } },
+  'local-llm': {
+    decide: { PROVIDER: 'openai-compatible', FIXED_HOME_DIR: 'true', INLINE_COMMENTS: 'false', REVIEWER_ID: 'local-llm', MODEL: 'm' },
+    gate: { PROVIDER: 'openai-compatible', BP_REVIEWER_ID: 'local-llm' },
+  },
+  // 組が合わない（reviewer-id を local-llm にした codex）・ほかの reviewer-id（claude）は共通の変数だけ
+  'codex-as-local-llm': { decide: { PROVIDER: 'codex', FIXED_HOME_DIR: 'true', REVIEWER_ID: 'local-llm' }, gate: { PROVIDER: 'codex', BP_REVIEWER_ID: 'local-llm' } },
+  claude: { decide: { PROVIDER: 'claude', VAR_CLAUDE_HOME_DIR: '/opt/claude' }, gate: { PROVIDER: 'claude', BP_REVIEWER_ID: 'claude' } },
+};
+
+// preflight と Gate の両方で解決し、{ ok, set, source, out } を返す（両方の結果が一致することも確かめる）
+function resolveBoth(config, vars) {
+  const c = BP_CONFIGS[config];
+  const d = decide({ ...c.decide, ...vars });
+  const g = blockGate({ ...c.gate, ...vars });
+  const dm = /ブロック対象の priority: (\S*)（(\S+)）/.exec(d.stdout);
+  const gm = /^priorities=(.*)$/m.exec(g.output);
+  const gs = /^source=(.*)$/m.exec(g.output);
+  const dRes = d.status === 0 && dm ? { ok: true, set: dm[1], source: dm[2] } : { ok: false };
+  // Gate は指摘（P1・P3）で失敗しうるので、解決できたかは出力の有無で見る
+  const gRes = gm && gs ? { ok: true, set: gm[1], source: gs[1] } : { ok: false };
+  assert.deepEqual(gRes, dRes, `${config}: preflight と Gate の結果が違う\n${d.stdout}${d.stderr}\n${g.out}`);
+  if (dRes.ok) {
+    assert.equal(d.outputs['block-priorities'], dRes.set, config);
+    assert.equal(d.outputs['block-source'], dRes.source, config);
+  } else {
+    assert.notEqual(d.status, 0, d.stdout);
+    assert.notEqual(g.status, 0, g.out);
+  }
+  return { ...dRes, out: d.stdout + d.stderr + g.out };
+}
+
+test('block-priorities: 変数が無ければ入力（既定 P0,P1）を使う', () => {
+  for (const config of Object.keys(BP_CONFIGS)) {
+    const r = resolveBoth(config, {});
+    assert.deepEqual([r.ok, r.set, r.source], [true, 'P0,P1', 'input'], config);
+  }
+  const r = resolveBoth('codex', { BLOCK_PRIORITIES: 'P0,P1,P2' });
+  assert.deepEqual([r.set, r.source], ['P0,P1,P2', 'input']);
+});
+
+test('block-priorities: 優先順は provider の変数 > 共通の変数 > 入力（変数は入力の P0,P1,P2 にも勝つ）', () => {
+  const vars = { BLOCK_PRIORITIES: 'P0,P1,P2', VAR_BLOCK_PRIORITIES: 'P0,P1', VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' };
+  const expected = {
+    codex: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    antigravity: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    'local-llm': ['P0', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+    'codex-as-local-llm': ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+    claude: ['P0,P1', 'AI_REVIEW_BLOCK_PRIORITIES'],
+  };
+  for (const [config, [set, source]] of Object.entries(expected)) {
+    const r = resolveBoth(config, vars);
+    assert.deepEqual([r.ok, r.set, r.source], [true, set, source], config);
+  }
+});
+
+test('block-priorities: provider の変数は reviewer-id と provider の組が合うときだけ（ほかは共通の変数か入力）', () => {
+  const vars = { VAR_CODEX_BLOCK_PRIORITIES: 'P0,P3', VAR_ANTIGRAVITY_BLOCK_PRIORITIES: 'P0,P2', VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' };
+  const expected = {
+    codex: ['P0,P3', 'AI_REVIEW_CODEX_BLOCK_PRIORITIES'],
+    antigravity: ['P0,P2', 'AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES'],
+    'local-llm': ['P0', 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES'],
+    'codex-as-local-llm': ['P0,P1', 'input'],
+    claude: ['P0,P1', 'input'],
+  };
+  for (const [config, [set, source]] of Object.entries(expected)) {
+    const r = resolveBoth(config, vars);
+    assert.deepEqual([r.ok, r.set, r.source], [true, set, source], config);
+  }
+});
+
+test('block-priorities: 値は前後の空白・空の区切り・重複・順序を正規化する', () => {
+  const r = resolveBoth('local-llm', { VAR_LOCAL_LLM_BLOCK_PRIORITIES: ' P2 ,, P0,P0 ,' });
+  assert.deepEqual([r.ok, r.set], [true, 'P0,P2']);
+});
+
+test('block-priorities: 変数の P0 抜き・空白やカンマだけ・不正な値は preflight と Gate の両方で拒否し、値を出さない', () => {
+  for (const bad of ['P1', 'P1,P2', ' ', ',', ' , ', 'P4', 'p0', 'P0;P1', 'P0 P1', 'P0\nP1', 'P0,ZZLEAK']) {
+    for (const [config, name] of [['codex', 'VAR_BLOCK_PRIORITIES'], ['codex', 'VAR_CODEX_BLOCK_PRIORITIES'], ['antigravity', 'VAR_ANTIGRAVITY_BLOCK_PRIORITIES'], ['local-llm', 'VAR_LOCAL_LLM_BLOCK_PRIORITIES']]) {
+      const r = resolveBoth(config, { [name]: bad });
+      assert.equal(r.ok, false, `${config} ${name}=${JSON.stringify(bad)}`);
+      assert.doesNotMatch(r.out, /ZZLEAK/);
+    }
+  }
+  // provider の変数が誤っていれば、共通の変数が正しくてもそちらへ倒さない
+  assert.equal(resolveBoth('codex', { VAR_CODEX_BLOCK_PRIORITIES: 'P1', VAR_BLOCK_PRIORITIES: 'P0,P1' }).ok, false);
+  // 共通の変数が誤っていれば入力へ倒さない
+  assert.equal(resolveBoth('antigravity', { VAR_BLOCK_PRIORITIES: 'P2' }).ok, false);
+  // メッセージは変数名だけ
+  const msg = decide({ ...BP_CONFIGS.codex.decide, VAR_CODEX_BLOCK_PRIORITIES: 'P1' });
+  assert.match(msg.stdout, /::error::Actions 変数 AI_REVIEW_CODEX_BLOCK_PRIORITIES に P0 が含まれていません/);
+});
+
+test('block-priorities: 入力では P1 を外せない（変数があっても入力は検査する）', () => {
+  for (const input of ['P0', 'P1', 'P0,P2', '', ' , ', 'P0,P1,P5']) {
+    for (const vars of [{}, { VAR_BLOCK_PRIORITIES: 'P0' }, { VAR_CODEX_BLOCK_PRIORITIES: 'P0' }]) {
+      const r = resolveBoth('codex', { BLOCK_PRIORITIES: input, ...vars });
+      assert.equal(r.ok, false, `${JSON.stringify(input)} ${JSON.stringify(vars)}`);
+    }
+  }
+});
+
+test('block-priorities: 誤った値は skip-branch-prefixes に一致するブランチでも preflight で失敗する', () => {
+  const skipped = decide({ ...BP_CONFIGS.codex.decide, SKIP_PREFIXES: 'feat/' });
+  assert.equal(skipped.outputs['skip-reason'], 'branch-prefix');
+  for (const vars of [{ VAR_BLOCK_PRIORITIES: 'P1' }, { VAR_CODEX_BLOCK_PRIORITIES: '' , BLOCK_PRIORITIES: 'P0' }]) {
+    const r = decide({ ...BP_CONFIGS.codex.decide, SKIP_PREFIXES: 'feat/', ...vars });
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.outputs['skip-reason'], undefined);
+  }
+});
+
+test('block-priorities: preflight はレビューする run で集合と出どころを出力する', () => {
+  const r = decide({ ...BP_CONFIGS['local-llm'].decide, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.outputs.run, 'true');
+  assert.equal(r.outputs['block-priorities'], 'P0');
+  assert.equal(r.outputs['block-source'], 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES');
+});
+
+test('gate: 変数で P1 を外すと P1 の指摘では失敗せず、使った集合と出どころを出力・Summary に出す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-review-block-summary-'));
+  try {
+    const summary = join(dir, 'summary');
+    writeFileSync(summary, '');
+    const r = blockGate({ ...BP_CONFIGS['local-llm'].gate, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0', GITHUB_STEP_SUMMARY: summary });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.output, /^count=0$/m);
+    assert.match(r.output, /^priorities=P0$/m);
+    assert.match(r.output, /^source=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES$/m);
+    assert.match(r.out, /ブロック対象（P0（AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES））の指摘なし/);
+    assert.match(readFileSync(summary, 'utf8'), /ブロック対象の priority: P0（AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES）。該当する指摘: 0 件/);
+    // codex・antigravity は local-llm の変数では変わらず、P1 で失敗する
+    for (const p of ['codex', 'antigravity']) {
+      const c = blockGate({ ...BP_CONFIGS[p].gate, VAR_LOCAL_LLM_BLOCK_PRIORITIES: 'P0' });
+      assert.equal(c.status, 1, c.out);
+      assert.match(c.output, /^count=1$/m);
+      assert.match(c.out, /ブロック対象（P0,P1（入力 block-priorities））/);
+    }
+    // P3 を足すと P1・P3 の 2 件
+    const p3 = blockGate({ ...BP_CONFIGS.codex.gate, VAR_BLOCK_PRIORITIES: 'P0,P1,P3' });
+    assert.equal(p3.status, 1);
+    assert.match(p3.output, /^count=2$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

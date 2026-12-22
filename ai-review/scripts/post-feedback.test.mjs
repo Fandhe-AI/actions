@@ -50,7 +50,7 @@ const THREADS = [
 ];
 const LAST_ID = Object.fromEntries(THREADS.map((t) => [t.id, t.lastComment.nodes[0].id]));
 
-async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false' }) {
+async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-review-result-local-llm-1', blocking = '', completed = true, createReviewFails = false, advisory = 'false', effort = '', blockPriorities = '', blockSource = '' }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-review-post-'));
   const calls = { createReview: [], createComment: [], listFiles: 0, failed: [], queries: 0, mutations: [], pullsGet: 0 };
   const savedEnv = { ...process.env };
@@ -65,9 +65,12 @@ async function post({ inlineComments, resolvedThreads = [], artifact = 'ai-revie
       AI_REVIEW_REVIEWER_ID: 'local-llm',
       AI_REVIEW_REVIEWER_NAME: 'Local LLM',
       AI_REVIEW_MODEL: 'deepseek-v4.1-flash',
+      AI_REVIEW_REASONING_EFFORT: effort,
       AI_REVIEW_INLINE_COMMENTS: inlineComments,
       AI_REVIEW_BLOCKING_COUNT: blocking,
       AI_REVIEW_ADVISORY: advisory,
+      AI_REVIEW_BLOCK_PRIORITIES: blockPriorities,
+      AI_REVIEW_BLOCK_SOURCE: blockSource,
       AI_REVIEW_RUN_ID: '123456',
       AI_REVIEW_RUN_ATTEMPT: '2',
     });
@@ -123,6 +126,18 @@ test('inline-comments 既定（true）: 行を特定できた指摘はインラ�
   assert.match(review.comments[0].body, /<!-- ai-review-finding reviewer=local-llm -->$/);
   assert.match(review.body, /1 件は該当行へインラインコメントとして投稿しています/);
   assert.equal(calls.listFiles, 1);
+});
+
+test('見出しに effort を出す（最初のレビューと再 push のレビューを見分ける）。空なら model だけ', async () => {
+  for (const [effort, re] of [
+    ['medium', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`・effort `medium`）\n/],
+    ['low', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`・effort `low`）\n/],
+    ['', /^## Local LLM PR レビュー（`deepseek-v4\.1-flash`）\n/],
+  ]) {
+    const calls = await post({ inlineComments: 'false', effort });
+    assert.deepEqual(calls.failed, []);
+    assert.match(calls.createReview[0].body, re, `effort=${effort}`);
+  }
 });
 
 test('inline-comments: false: インラインコメントを作らず、全指摘をまとめに箇条書きで入れる', async () => {
@@ -219,4 +234,18 @@ test('結果の artifact が無い（review が結果を作る前に失敗した
   assert.ok(m);
   assert.deepEqual([m[1], m[2]], ['false', 'none']);
   assert.deepEqual(calls.mutations, []);
+});
+
+test('総括に使ったブロック対象の集合と出どころを出す（形の合わない値・表に無い出どころは出さない）', async () => {
+  const ok = await post({ inlineComments: 'false', blockPriorities: 'P0', blockSource: 'AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES' });
+  assert.match(ok.createReview[0].body, /ブロック対象の priority: P0（`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）/);
+  const input = await post({ inlineComments: 'false', blockPriorities: 'P0,P1,P2', blockSource: 'input' });
+  assert.match(input.createReview[0].body, /ブロック対象の priority: P0,P1,P2（入力 `block-priorities`）/);
+  for (const [blockPriorities, blockSource] of [['', ''], ['P0<b>', 'input'], ['P0', 'AI_REVIEW_X'], ['P0', '<!-- x -->'], ['P0,P1,P2,P3,P0', 'input']]) {
+    const r = await post({ inlineComments: 'false', blockPriorities, blockSource });
+    assert.doesNotMatch(r.createReview[0].body, /ブロック対象の priority/, `${blockPriorities} ${blockSource}`);
+  }
+  // 未完了のレビューには出さない
+  const incomplete = await post({ inlineComments: 'false', completed: false, blockPriorities: 'P0', blockSource: 'input' });
+  assert.doesNotMatch(incomplete.createReview[0].body, /ブロック対象の priority/);
 });

@@ -1080,3 +1080,13 @@ test('ai-review.yml の Gate on blocking findings は local-llm の構成のと�
   const body = reviewWorkflow.slice(at, reviewWorkflow.findIndex((l, i) => i > at && /^ {8}run: \|$/.test(l)));
   assert.ok(body.includes("          ADVISORY: ${{ inputs.advisory && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments }}"), body.join('\n'));
 });
+
+// ---- ブロック対象の priority の Actions 変数（2026-12-21 オーナー決定） ----
+
+test('multi はブロック対象の priority の変数を読まず、入力 block-priorities をそのまま全 provider に渡す', () => {
+  const text = workflow.join('\n');
+  assert.doesNotMatch(text, /vars\.AI_REVIEW_[A-Z_]*BLOCK_PRIORITIES/);
+  for (const p of callerJobs) {
+    assert.deepEqual(jobBlock(p).filter((l) => /block-priorities:/.test(l)), ['      block-priorities: ${{ inputs.block-priorities }}'], p);
+  }
+});

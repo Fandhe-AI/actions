@@ -105,8 +105,8 @@ GitHub ホステッドの同時実行の枠（org で 60）を空けるため、
 限り `gha-light-public` を使ってよい（2026-12-10 オーナー判断）。`gha-light-public` は資格情報を持たない軽量のセルフホストランナーの
 public 用のラベルで、そのランナーグループは本 org の public リポジトリだけを許可する（ワークフロー制限は 2026-12-10 に外した。
 それまでは `ai-review.yml` と `ai-review-multi.yml` の `@refs/tags/latest` のジョブだけが載った）。ランナーは非 root・sudo なし・
-Docker なし・1 ジョブ 384 MiB・内部のネットワークへ届かない常駐のコンテナで、ジョブの開始時に前のジョブの残りを消す
-（常駐のため、前のジョブが仕込んだものが次のジョブへ残りうる点は受け入れている）。
+Docker なし・1 ジョブ 384 MiB・内部のネットワークへ届かないコンテナで、ジョブごとに作り直す（2026-12-13 から。前のジョブが
+仕込んだものは次のジョブへ残らない。それまでは常駐で、残りうる点を受け入れていた）。
 
 - 使ってよいジョブ（すべて満たす）:
   - ai-review の `preflight` / `post_feedback` / `ai-review-gate`（wrapper で `post-feedback-runner`・multi の `gate-runner` に渡す）、
@@ -131,7 +131,7 @@ Docker なし・1 ジョブ 384 MiB・内部のネットワークへ届かない
   `repository` が無く、private でも `gha-light-public` になって待ち続けるので、`schedule` で動くジョブには使わない。複製先が許可リストに入っていない public の
   リポジトリでは待ち続けるので、README で `ubuntu-latest` へ戻す・許可リストへの追加を頼むことを案内する。
 - 実行に失敗する（メモリ・ツールの不足など）ジョブは `ubuntu-latest` に戻す。
-- 常駐のランナーを ai-review の gate などと軽量のジョブで共有することの残りのリスクは、リポジトリ直下の `README.md`
+- このランナーを ai-review の gate などと軽量のジョブで共有することの残りのリスクは、リポジトリ直下の `README.md`
   「受容済み残留リスク」の「`gha-light-public` を ai-review の gate などと軽量のジョブで共有する設計」で受容している。
 
 複数モデルでの同時レビューを 1 つの呼び出しで行う `ai-review-multi.yml` も同じ扱いで、例外の対象は

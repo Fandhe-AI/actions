@@ -282,5 +282,105 @@ OUT=$("$SUT_BASH" "$ROOT/broken/ci.sh" --repo "$ROOT/fetched" "head=$MERGE_SHA" 
 expect_rc "ci: canary failure -> 2" 2
 expect_no "ci: no scan after a canary failure" "secret-scan-ci: scanning"
 
+# 12. vendor-token は前の文字によらず検出する。sk- は一致したトークンの形だけで除外を決める
+#     （`-` 区切りの短い語〔各 1〜15 文字で、英小文字だけか数字だけ〕だけから成るものだけを除く）
+SK="s""k-"
+# 12a. ファイル名・kebab-case の語の途中の sk- は検出しない
+new_repo
+{
+  echo "see docs/x/ta${SK}548-deployment-form-comparison.md"
+  echo "see docs/x/ta${SK}548-deployment-form-comparison.md:12 and ta${SK}584-migration-procedure"
+  echo "path: ai-review/ta${SK}584-migration-procedure/README.md"
+  echo "ri${SK}assessment-report-for-the-new-plan"
+  echo "${q}path${q}: ${q}docs/ta${SK}1234-add-the-login-form-and-tests.md${q}"
+} > notes.md
+commit
+scan HEAD
+expect_rc "sk- benign: file names are not detected" 0
+expect_out "sk- benign: count" "secret-scan: total: 0 finding(s) (2 file(s) checked)"
+# 12b. キーの形 × 前の文字（行ごとに 1 件。値は出さない）
+sk_keys=(
+  "${SK}$(printf 'Zq9Xw2%.0s' {1..5})"
+  "${SK}proj-$(printf 'Ab3dEf7H%.0s' {1..5})"
+  "${SK}ant-api03-$(printf 'Ab_C-d9x%.0s' {1..6})"
+  "${SK}svcacct-$(printf 'Q1w2E3r4%.0s' {1..5})"
+  "${SK}$(printf '0a1b2c3d%.0s' {1..4})"
+  "${SK}1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"
+  "${SK}abc-$(printf 'q%.0s' {1..16})-xyz"
+  "${SK}aaa--bbb-ccc-ddd-eee"
+)
+sk_prefixes=("key " "abc" "ta" "_" "x_" "-" "ta${SK}548-deployment-" "docs/x/ta${SK}548-deployment-form-comparison.md ")
+new_repo
+lines=0
+: > keys.txt
+for k in "${sk_keys[@]}"; do
+  for p in "${sk_prefixes[@]}"; do
+    printf '%s%s\n' "$p" "$k" >> keys.txt
+    lines=$((lines + 1))
+  done
+done
+commit
+scan HEAD
+expect_rc "sk- keys: exit 1" 1
+expect_out "sk- keys: every shape and prefix is detected" "secret-scan: vendor-token: ${lines} line(s)"
+for k in "${sk_keys[@]}"; do
+  expect_no "sk- keys: no value" "$k"
+done
+# 12c. sk- 以外のベンダー形式も前の文字によらず検出する
+new_repo
+v_tokens=(
+  "gh""p_Zz9dummyDUMMYdummyDUMMY0000"
+  "github""_pat_Zz9dummyDUMMYdummyDUMMY_0000"
+  "AK""IAZZ9DUMMYDUMMY0000"
+  "xo""xb-0000-dummy-dummy"
+  "AI""zaZz9dummyDUMMYdummyDUMMY0000dummyDUM"
+)
+lines=0
+: > vendors.txt
+for v in "${v_tokens[@]}"; do
+  for p in "key " "abc" "x_" "-"; do
+    printf '%s%s\n' "$p" "$v" >> vendors.txt
+    lines=$((lines + 1))
+  done
+done
+commit
+scan HEAD
+expect_rc "vendor prefixes: exit 1" 1
+expect_out "vendor prefixes: every prefix is detected" "secret-scan: vendor-token: ${lines} line(s)"
+# 12d. 除外の形の sk- と同じ行の別規則は、その規則で数える
+new_repo
+echo "ta${SK}548-deployment-form ${D_ASSIGN}" > mixed.txt
+commit
+scan HEAD
+expect_rc "sk- benign + assignment: exit 1" 1
+expect_out "sk- benign + assignment: counted as assignment" "secret-scan: assignment: 1 line(s)"
+expect_no "sk- benign + assignment: not vendor-token" "vendor-token"
+# 12e. sk- の式を壊すと検査不能（2）。検出なしに倒れない
+mkdir -p "$ROOT/broken-sk"
+for which in sk_pattern sk_benign; do
+  # 括弧の対応を崩す（正規表現のコンパイルの失敗）
+  sed "s/^${which}='sk-/${which}='sk-(/" "$SCRIPTS/secret-scan.sh" > "$ROOT/broken-sk/secret-scan.sh" || exit 2
+  if cmp -s "$SCRIPTS/secret-scan.sh" "$ROOT/broken-sk/secret-scan.sh"; then
+    ng "sk- broken $which: the expression was not altered"
+    continue
+  fi
+  RC=0
+  OUT=$("$SUT_BASH" "$ROOT/broken-sk/secret-scan.sh" HEAD 2>&1) || RC=$?
+  expect_rc "sk- broken $which -> 2" 2
+  expect_out "sk- broken $which: fixed message" "secret-scan: regex evaluation failed; aborting"
+  expect_no "sk- broken $which: not reported as clean" "total: 0 finding(s)"
+done
+# 12f. sk- の 2 つの式は ai-review の公開前の照合（.github/workflows/ai-review.yml）と同じ文字列に保つ
+AI_REVIEW_YML="$SCRIPTS/../../.github/workflows/ai-review.yml"
+for which in sk_pattern sk_benign; do
+  in_scanner=$(grep -E "^${which}='[^']*'\$" "$SCRIPTS/secret-scan.sh")
+  in_workflow=$(grep -E "^[[:space:]]*${which}='[^']*'\$" "$AI_REVIEW_YML" 2> /dev/null | sed 's/^[[:space:]]*//')
+  if [ -n "$in_scanner" ] && [ "$(printf '%s\n' "$in_scanner" | wc -l)" -eq 1 ] && [ "$in_scanner" = "$in_workflow" ]; then
+    ok "sk- $which matches ai-review.yml"
+  else
+    ng "sk- $which differs from ai-review.yml (or either is missing)"
+  fi
+done
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

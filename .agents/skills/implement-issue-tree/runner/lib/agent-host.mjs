@@ -15,7 +15,7 @@
 //
 // 実行仕様（Phase P6）: プロンプトの 0 行目が `<!-- iit-exec v1 {json} -->` なら、モデルを介さずに
 // `bash <skillDir>/scripts/run-verified.sh <sha256> <script> ...argv` を shell なしで起動して結果を返す
-// （仕様の正本は references/script-trust-model.md の「機械的な段の実行仕様」）。label ごとの許可表
+// （仕様の正本は references/script-trust-exec-spec.md の「機械的な段の実行仕様」）。label ごとの許可表
 // （EXEC_RULES）に合わない仕様は実行せず失敗値を返す。封筒の照合（nonce・sha256・入力の束縛）は従来どおり
 // ホストが行い、ここは標準出力の最終行を解釈せずに返すだけである。
 //
@@ -55,7 +55,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isAdapterError } from './adapter-error.mjs'
 import { extractJsonObject } from './extract-json.mjs'
@@ -67,7 +67,7 @@ import { checkPins, launcherPinPaths, mergePins, pinFiles } from './pins.mjs'
 import { recoverGitFor } from './recover-git.mjs'
 import { CLEANUP_LABEL, CLEAR_WORDS, checkCleanupTarget, parseCleanupPrompt } from './cleanup-host.mjs'
 import { STATE_READ_LABEL, readStateFile, stateDirOf, stateFileOf, stateParentOf } from './state-read.mjs'
-import { createSequencer, createWorktree, gitLocationFreeEnv, relockOwnWorktree, runExclusive, unlockOwnWorktree, verifyWorktreeGitdir } from './worktree.mjs'
+import { createSequencer, createWorktree, gitLocationFreeEnv, relockOwnWorktree, removeOwnWorktreeMeta, runExclusive, unlockOwnWorktree, verifyWorktreeGitdir } from './worktree.mjs'
 
 // ---- 実行仕様 ----
 
@@ -125,7 +125,7 @@ const rule = (head, script, modes, ret, fail) => Object.freeze({ re: new RegExp(
 
 /**
  * label ごとの許可表（上から最初に label が一致した行だけで判定する。一致した行の script・mode・ret・fail の
- * どれかが仕様と合わなければ実行しない）。対象の段は script-trust-model.md の「対象の段」と P6 src の
+ * どれかが仕様と合わなければ実行しない）。対象の段は script-trust-exec-spec.md の「対象の段」と P6 src の
  * execSpecLine の呼び出し箇所から作った。表に無い label の仕様は実行しない（fail-closed）。
  */
 export const EXEC_RULES = Object.freeze([
@@ -141,6 +141,7 @@ export const EXEC_RULES = Object.freeze([
   rule('worktree:free-disk-bytes', 'measure-free-disk.sh', [null], 'envelope', null),
   rule('rate-limit:measure', 'measure-rate-limit.sh', [null], 'envelope', null),
   rule('detect:external-checks', 'repo-scan.sh', ['external-checks'], 'envelope', null),
+  rule('detect:cwd-repo', 'repo-scan.sh', ['cwd-repo'], 'envelope', null),
   rule('plan:skip-labels', 'repo-scan.sh', ['skip-labels'], 'envelope', null),
   rule('plan:human-result:#\\d+', 'human-result.sh', [null], 'envelope', null),
   rule('merge:added-files(?::#\\d+)?', 'observe-pr.sh', ['added-files'], 'envelope', null),
@@ -506,12 +507,19 @@ export function createAgentHost({ adapter, cfg }) {
       else if (r === 'error') log(`⚠️ ${label}: 残った worktree を lock し直せない（${key}）`)
     }
   }
-  /** 直接実行する worktree-remove.sh の対象のパス（remove の --path・sweep の候補）。--require-missing は空（lock を外さない）。 */
+  /** worktree-remove.sh の後、消えた worktree のメタ情報（自分が書いたもの）だけを消す。残す形は理由だけをログに出す。 */
+  async function dropOwnMeta(paths, label) {
+    for (const path of paths) {
+      const r = await removeOwnWorktreeMeta({ mainRoot, path })
+      if (r.removed) log(`${label}: worktree のメタ情報を消した（${basename(path)}）`)
+      else if (/^error/.test(r.reason ?? '')) log(`⚠️ ${label}: worktree のメタ情報を消せない（${r.reason}）`)
+    }
+  }
+  /** 直接実行する worktree-remove.sh の対象のパス（remove の --path・sweep の候補）。メタの掃除に使う（実体不在・未登録は removeOwnWorktreeMeta が再確認する）。 */
   const removeTargets = (spec, input) => {
     if (spec.script !== 'worktree-remove.sh') return []
     const a = spec.argv
     if (a[0] === 'remove') {
-      if (a.includes('--require-missing')) return []
       const i = a.indexOf('--path')
       return i >= 0 && typeof a[i + 1] === 'string' ? [a[i + 1]] : []
     }
@@ -564,7 +572,9 @@ export function createAgentHost({ adapter, cfg }) {
     const input = spec.stdinHex === undefined ? Buffer.alloc(0) : Buffer.from(spec.stdinHex, 'hex')
     writeLog(logDir, 'exec.json', { script: spec.script, argv: spec.argv, ret: spec.ret, stdinBytes: input.length, cwd: mainRoot })
     const started = Date.now()
-    const unlocked = await unlockOwn(removeTargets(spec, input), label)
+    const targets = removeTargets(spec, input)
+    // --require-missing は lock を外さない（メタの掃除だけ対象にする）
+    const unlocked = spec.argv.includes('--require-missing') ? [] : await unlockOwn(targets, label)
     if (unlocked.length > 0) rec.unlocked = unlocked
     let r
     try {
@@ -574,6 +584,7 @@ export function createAgentHost({ adapter, cfg }) {
     } finally {
       await relockOwn(unlocked, label)
     }
+    await dropOwnMeta(targets, label)
     writeLog(logDir, 'stdout.txt', r.stdout ?? '')
     writeLog(logDir, 'stderr.txt', r.stderr ?? '')
     const value = interpretExecResult(spec.ret, r)
@@ -643,6 +654,7 @@ export function createAgentHost({ adapter, cfg }) {
     } finally {
       await relockOwn(unlocked, label)
     }
+    if (!s1.refused) await dropOwnMeta([p.path], label)
     if (s1.refused) return refuse(s1.refused)
     const raw = interpretExecResult('line:WORKTREE_REMOVE_RESULT', s1.r)
     const base = { code: s1.r.code, timedOut: s1.r.timedOut, overflow: s1.r.overflow }
@@ -762,6 +774,7 @@ export function createAgentHost({ adapter, cfg }) {
     if (opts.isolation === 'worktree') {
       // 失敗は例外のまま上げる（契約で throw してよい 2 つのうちの 1 つ。gitdir の検証失敗も作成失敗として扱う）
       const wt = await makeWorktree({ mainRoot, runId, n })
+      if (wt.meta === null) log(`⚠️ ${label}: worktree のメタ情報を書けなかった（${wt.metaError ?? '理由不明'}。ランは続ける）`)
       cwd = wt.path
       worktreePath = wt.path
       if (typeof wt.lockReason === 'string' && wt.lockReason !== '' && typeof wt.path === 'string') ownLocks.set(wt.path, wt.lockReason)

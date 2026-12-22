@@ -4,7 +4,7 @@
 local LLM 等）で PR を自動レビューする reusable workflow。`codex-review`（Codex 専用。
 2026-10-14 削除）を provider 非依存に一般化したもの。PR の差分を AI がレビューし、優先度付き
 の指摘（P0〜P3）を **PR レビュー（総括 + 該当行へのインラインコメント）**として投稿、ブロック
-対象 priority（既定 P0/P1）の検出時は CI ジョブを失敗させる。複数モデルを並列に走らせて
+対象 priority（既定 P0/P1。Actions 変数で全 provider 共通・provider ごとに変えられる）の検出時は CI ジョブを失敗させる。複数モデルを並列に走らせて
 見落としを相互補完する「複数モデルでの同時レビュー」にも対応する。workflow 本体は
 [`.github/workflows/ai-review.yml`](../.github/workflows/ai-review.yml)。
 
@@ -47,8 +47,8 @@ provider は 2 方式に分かれる。
   読み取り専用の review ジョブとは別ジョブに分離し、`pull-requests: write` はここだけが持つ）
 
 **2 段 fail-closed gate**: (1) `review_completed === true` でなければジョブ失敗（レビュー
-手順自体が完遂したか）、(2) ブロック対象 priority（既定 P0/P1、P0/P1 は除外不可）の指摘が
-1 件でもあればジョブ失敗。出力は `normalize-output.mjs` が契約（`summary` / `review_completed`
+手順自体が完遂したか）、(2) ブロック対象 priority（既定 P0/P1。入力では P0/P1 を除外できず、Actions 変数でだけ
+P1〜P3 を外せる。P0 は常に必須。下の「ブロック対象の priority（Actions 変数）」）の指摘が 1 件でもあればジョブ失敗。出力は `normalize-output.mjs` が契約（`summary` / `review_completed`
 / `findings` / `resolved_threads`）を検証し、適合しない出力は「未完了」の合成結果へ置き換える
 （モデル出力の断片を未検証のまま PR コメントへ流さない）。
 
@@ -176,14 +176,31 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
   ジョブ・リポジトリをまたいで共有されるため）。CLI の利用統計・メトリクス・`/feedback` の送信も止める
   （`analytics.enabled=false`・`otel.metrics_exporter="none"`・`feedback.enabled=false`）。
   `--ephemeral` のため `cli-version` は 0.131.0 以上が必要（未満は `preflight` が失敗させる）
+  codex は使わないサブエージェントと Web 検索のツールも外す（`features.multi_agent=false`・`web_search="disabled"`。2026-12-13）
+  codex の組み込みの指示（コーディング作業用で長い）は、同梱のレビュー用の短い指示（`ai-review/codex-instructions.md`）に
+  差し替える（`model_instructions_file`）。画像ツールも外し（`tools.view_image=false`）、ツールの出力 1 回分を
+  `tool_output_token_limit=4000` に抑える（差分の全体または一部を埋め込めなかったときだけ 20000。差分を少しずつ読む往復が
+  増えて逆に入力が増えたため。2026-12-14）。コマンド実行ツールは残し、周辺コードを読むのは review.md の
+  「読み取りの進め方」の 2 つのとき（認証・権限などに触れる変更の呼び出し元・定義の確認と、P0/P1 の疑いの確認）だけにする。
+  ツールそのもの（`features.shell_tool`）は外さない（呼び出し元を確かめられないままレビュー完了になるため。3 つのレビュアーが
+  P1 とした）。いずれも 2026-12-13
+- agentic モードのうち、指示文を標準入力で渡す codex・claude・gemini も、2026-12-13 から差分・変更ファイル一覧・
+  ベースブランチ側 `AGENTS.md`・未解決スレッド・履歴を、API モードと同じ nonce 区切りで指示文の末尾へ埋め込む
+  （`scripts/embed-inputs.mjs`）。ツール呼び出しのたびに文脈全体が送り直されるため、最初に入力を読む往復をなくして
+  入力トークンを減らす。指示文の合計が上限（codex は 300,000 バイト、claude・gemini は 200,000 バイト）を超える入力は、切り詰めずにファイル参照のまま残す。差分だけは、全体が入らないとき
+  ファイル単位で入る分を丸ごと埋め込み、入らなかったファイルの見出しを示す（2026-12-14）（どれを
+  埋め込んだかは review ジョブのログの「レビュー入力の埋め込み:」の行）。antigravity は指示文を `-p` の引数で渡すため
+  埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを引数に載せない）
 - API モードは差分・未解決レビュースレッド一覧等を毎回ランダムな nonce 区切りで埋め込み
   （データ区切りの偽装によるプロンプトインジェクションを防ぐ。スレッド本文など PR 参加者が
   書けるデータは指示文側へ連結しない）、リダイレクトを拒否する（別ホストへの Authorization ヘッダ持ち越し
   を防ぐ）
 - ログは資格情報パターンをマスクし、`::stop-commands::` で囲んでから公開する
 - レビュー出力は公開前に資格情報パターン（+ api-key 認証時はキーの実値）をスキャンし、
-  検出時は公開を中止する。照合そのものが失敗したとき（grep の終了コード 2 以上。正規表現の誤り・
-  読み取りの失敗など）も「検出なし」とせず公開を中止する
+  検出時は公開を中止する。照合の失敗（grep の終了コード 2 以上）も検出なしとせず公開を中止する。
+  `sk-` は前の文字によらず検出し、一致したトークンが `-` 区切りの短い語（各区間 1〜15 文字で、
+  英小文字だけ・数字だけのどちらか）だけから成るとき（`task-548-…` のようなファイル名の途中）に限って除く。
+  小文字化・区切りの挿入などでキーの形を崩した出力は拾えない（キーの実値ではなくなる）
 - 資格情報に触れる review ジョブと、書き込み権限を持つ post_feedback ジョブを分離する
   （review は `pull-requests: read` のみ）
 
@@ -357,7 +374,7 @@ node ai-review/scripts/collect-review-history.mjs --repo <owner/repo> --pr <N> [
 - `auth` を `auto` 以外にした
 
 `inline-comments: false`（指摘をまとめのコメントだけに載せ、スレッドを作らず触らない動き。multi の local-llm が使う）は、この方式でだけ使える
-（ほかの組み合わせで `false` にすると `preflight` が失敗する。Inputs 参照）。P0/P1 の指摘で `review` を
+（ほかの組み合わせで `false` にすると `preflight` が失敗する。Inputs 参照）。ブロック対象の指摘で `review` を
 失敗させるのは、ほかの方式と同じ（指摘で失敗させない入力は fail-closed の弱体化になるため設けない）。`fixed-home-dir` を付けない
 直接の呼び出しの挙動は変わらない。ランナーの用意は [`docs/self-hosted-runner.md`](docs/self-hosted-runner.md)
 「local LLM（設定ファイル方式。multi 用）」。
@@ -477,14 +494,14 @@ claude・grok や、multi と別の接続方式の local LLM〔variable 方式�
   `ai-review-gate` はそれらがレビューを実行して通ったときだけ成功し、skip を認めるのは fork の PR と
   `skip-branch-prefixes` の一致だけ（fail-closed）
 - local-llm（`openai-compatible`。#368）は codex・antigravity と**並行に走り**、既定（止めるモード。2026-12-11 の 2 回目の
-  オーナー決定）では gate が local-llm の結果を待って、local-llm が最後までレビューしてブロック対象（P0/P1 など。
-  codex・antigravity と同じ基準）の指摘を出したときだけマージを止める。時間切れ・接続不可・未完了・失敗・取り消し・skipped・
+  オーナー決定）では gate が local-llm の結果を待って、local-llm が最後までレビューしてブロック対象（既定 P0/P1。
+  変数 `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` などで provider ごとに変えられる）の指摘を出したときだけマージを止める。時間切れ・接続不可・未完了・失敗・取り消し・skipped・
   入力 `local-llm: false`・待ちの上限は「未実施」として gate を通す（gate の Summary に理由を出す。決定時の呼び名
   「Phase 3: local-llm の必須化」の「必須」は、この意味で読む）。org の Actions 変数 `AI_REVIEW_LOCAL_LLM_MODE` を
   `advisory` にすると参考モード（gate は待たず止めない。local-llm の `review` も P0/P1 では失敗にしない）になる（次節の
   「local-llm のモード」。受容した点は「local-llm の判定の受容済み残留リスク」節）。どちらのモードでも gate の `needs` には
   入れない（止めるモードでは、gate の待ちの step が codex・antigravity の後に最大 30 分待って読む。次節「local-llm の判定」）。
-  指摘はまとめのコメントだけに載せ、スレッドを作らず触らない（`inline-comments: false`）。`review` は P0/P1 の指摘
+  指摘はまとめのコメントだけに載せ、スレッドを作らず触らない（`inline-comments: false`）。`review` はブロック対象の指摘
   （参考モードを除く）・要求の失敗・レビュー未完了で失敗（赤）になるので、local-llm の check は利用側の必須チェックに
   登録しない（判定は gate が代表する）
 - 資格情報は各 provider のランナーのコンテナ内の決まったパス（codex: `/opt/codex` / antigravity:
@@ -573,7 +590,7 @@ concurrency は従来どおり利用側の wrapper で設定する（reusable wo
   `llm` のランナーが止まると最大 24 時間 gate が止まるため）。止めるモードでは gate の判定に入る（次節「local-llm の判定」）。
   `inline-comments: false` は外さない（スレッドを作ると、未実施の run で旧スレッドが残り、スレッドの全解決の
   条件でマージが止まるため）。local-llm の check（`ai-review / local-llm / …`）は要求の失敗・レビュー未完了のとき
-  （止めるモードでは P0/P1 の指摘のときも）失敗（赤）になるので、利用側の必須チェックにはしない
+  （止めるモードではブロック対象の指摘のときも）失敗（赤）になるので、利用側の必須チェックにはしない
 - local-llm は codex・antigravity と同時に始まる（local-llm のジョブに `needs` を持たせない。2026-12-11 の 2 回目の決定）。
   止めるのは入力 `local-llm` と停止スイッチ（`AI_REVIEW_LOCAL_LLM=off`）だけで、codex・antigravity の結果では止めない
   （codex・antigravity が失敗して gate の失敗が決まっても、local-llm は走り続けて結果を PR に投稿する）。2026-12-10 の
@@ -639,8 +656,9 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
   使わずに再 push の設定でレビューされる（イベントだけで判定し、前のレビューの有無は見ない）。local-llm は対象外。
   例（最初は medium・再 push は low）: `AI_REVIEW_ANTIGRAVITY_MODEL` を消して既定の `gemini-4-neon-medium` に戻し、
   `gh variable set AI_REVIEW_ANTIGRAVITY_MODEL_REPUSH --org Fandhe-AI --visibility all --body gemini-4-neon-low`。
-  codex は `AI_REVIEW_CODEX_EFFORT=medium`・`AI_REVIEW_CODEX_EFFORT_REPUSH=low`。確かめるときは、antigravity は総括の見出しの slug、
-  codex の effort は `preflight` のログの入力 `reasoning-effort` を見る
+  codex は `AI_REVIEW_CODEX_EFFORT=medium`・`AI_REVIEW_CODEX_EFFORT_REPUSH=low`。確かめるときは総括の見出しを見る
+  （antigravity は slug、codex は 2026-12-13 から ``## Codex PR レビュー（`gpt-6.1-sol`・effort `medium`）`` のように effort も出る。
+  effort が空〔CLI・サーバーの既定〕のときは model だけ）
 - **値は run の作成時のもの**が使われる（切り替える前に作られた run は旧い値のまま走る。上の `AI_REVIEW_LOCAL_LLM` と同じ）。
   **repo の同じ名前の変数は org の変数より優先される**（repo の変数で上書きしているときは `-R Fandhe-AI/<repo>` で消す）
 - codex・antigravity は `ai-review-gate` の `needs` に入る（fail-closed）。誤った値では、multi を使う全 repo の PR の gate が落ちる:
@@ -648,7 +666,38 @@ local-llm は 2026-12-10）。変数が無い・空なら、下の既定のま�
     （`skip-branch-prefixes` に一致するブランチでも、skip の判定より前に失敗する）
   - 形は合うが存在しない model（slug の打ち間違いなど）は、`review` の CLI の実行で失敗する
   - どちらも gate が失敗するので、変数を消し（または直し）、落ちた PR は変数を直した後に作られた run（新しい push など）で通す。
-    変えた後は、次の run の総括の見出し（``## … PR レビュー（`<model>`）``）か `preflight` の出力 `model` で値を確かめ、`review` の完走も見る
+    変えた後は、次の run の総括の見出し（``## … PR レビュー（`<model>`・effort `<effort>`）``。effort は指定したときだけ）か `preflight` の出力 `model` で値を確かめ、`review` の完走も見る
+
+### ブロック対象の priority（Actions 変数）
+
+`review` を失敗させる（ブロック対象の）priority は、org の Actions 変数で全 provider 共通・provider ごとに変えられる
+（2026-12-21。受容は「注意事項」の「ブロック対象の priority の変数の受容済み残留リスク」節）。変数は `ai-review.yml` が
+読むので、multi・single・per-provider のどの呼び方にも効く。
+
+| 変数 | 対象 | 使う条件 |
+|---|---|---|
+| `AI_REVIEW_CODEX_BLOCK_PRIORITIES` | codex | `reviewer-id` が `codex` かつ provider が `codex` |
+| `AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES` | antigravity | `reviewer-id` が `antigravity` かつ provider が `antigravity` |
+| `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` | local-llm | `reviewer-id` が `local-llm` かつ provider が `openai-compatible` |
+| `AI_REVIEW_BLOCK_PRIORITIES` | 全 provider 共通 | 上の provider の変数が無い・空のとき（ほかの `reviewer-id` はこれだけ） |
+
+- 優先順は **provider の変数 > 共通の変数 > 入力 `block-priorities`（既定 `P0,P1`）**。変数は入力より優先されるため、入力で
+  `P0,P1,P2` を渡している repo も、変数があればその値になる（例: 共通の変数を `P0,P1` にすると P2 では止まらない）
+- 値は P0〜P3 のカンマ区切り（前後の空白・空の区切り・重複は無視し、P0〜P3 の順にそろえる）。**P0 は必ず含める**（例
+  `P0`、`P0,P2`）。空白やカンマだけ・P0 を含まない・P0〜P3 以外を含む値は、既定や次の段へ倒さずに失敗する（値は出さない）
+- 入力 `block-priorities` の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変わらず、変数が勝つときも検査する（入力では
+  P1 を外せない）。「全く止めない」は変数ではできない（参考モード・provider の一時無効化を使う）
+- 検査は `preflight`（`skip-branch-prefixes` の skip の判定より前）と、`review` の「Gate on blocking findings」の両方で行う。
+  使った集合と出どころは、`preflight` のログ、Gate のログと job の Summary、PR の総括（``ブロック対象の priority: P0（`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）``）に出る
+- 誤った値のとき: 共通・codex・antigravity の変数の誤りは codex・antigravity の `preflight` を失敗させ、multi を使う全 repo の
+  gate が落ちる。local-llm の変数の誤り（local-llm の変数が無いときの共通の変数の誤りを含む）は local-llm の `preflight` を
+  失敗させ、止めるモードの gate は待ちの上限で「未実施」として通す
+- 値は run の作成時のもの。repo の同名の変数は org の変数より優先される
+- 例（local-llm の P1 で止めない）: `gh variable set AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES --org Fandhe-AI --visibility all --body P0`。
+  戻すときは `gh variable delete AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES --org Fandhe-AI`
+- codex・antigravity の指摘はインラインのスレッドになるため、ブロック対象から外した priority の指摘でも、スレッドの全解決を
+  マージの条件にしている repo では解決が要る
+- `ai-review-multi.yml` を SHA で固定して呼ぶ repo は、SHA を上げるまで変数を読まない
 
 ### provider の一時無効化（Actions 変数 `AI_REVIEW_DISABLED_PROVIDERS`）
 
@@ -702,8 +751,8 @@ org の変数より優先される。
 
 | `AI_REVIEW_LOCAL_LLM_MODE` | gate | local-llm の `review` |
 |---|---|---|
-| `advisory` 以外（未設定・空・`blocking`・誤記を含む。既定。止めるモード） | 下の「local-llm の判定」（待ちの step の開始から最大 30 分待ち、完走したブロック対象の指摘で失敗） | P0/P1 の指摘で失敗 |
-| `advisory`（大文字・小文字は問わない。参考モード） | 待たず、PR レビューを読まず、結果で止めない（Summary に「参考のレビュー」と出す） | P0/P1 の指摘では失敗にしない（`advisory: true`。警告を出し、まとめに「参考のレビュー」と書く）。要求の失敗・レビュー未完了は失敗 |
+| `advisory` 以外（未設定・空・`blocking`・誤記を含む。既定。止めるモード） | 下の「local-llm の判定」（待ちの step の開始から最大 30 分待ち、完走したブロック対象の指摘で失敗） | ブロック対象（既定 P0/P1。「ブロック対象の priority（Actions 変数）」）の指摘で失敗 |
+| `advisory`（大文字・小文字は問わない。参考モード） | 待たず、PR レビューを読まず、結果で止めない（Summary に「参考のレビュー」と出す） | ブロック対象の指摘では失敗にしない（`advisory: true`。警告を出し、まとめに「参考のレビュー」と書く）。要求の失敗・レビュー未完了は失敗 |
 
 - どちらのモードでも、local-llm は codex・antigravity と同時に始まり、結果の締切は無く（`0`）、`review` の timeout（入力
   `timeout-minutes`。既定 30 分）と 1 回の要求の上限（`min(timeout-minutes × 60 − 120, 1680)` 秒）は同じ
@@ -745,7 +794,7 @@ provider の失敗では待たない（失敗は待たずにそのまま失敗�
 
 | local-llm の結果（同じ run・attempt） | gate |
 |---|---|
-| 完了（`completed=true`）でブロック対象の指摘が 1 件以上 | **失敗**（マージを止める） |
+| 完了（`completed=true`）でブロック対象の指摘が 1 件以上（ブロック対象は local-llm の `review` が決めた集合。`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` > `AI_REVIEW_BLOCK_PRIORITIES` > 入力） | **失敗**（マージを止める） |
 | 完了でブロック対象の指摘 0 件 | 通過 |
 | 未完了（差分超過・時間切れ・AbortError・接続不可・実行失敗・応答の途中終了〔`finish_reason` が `stop` 以外〕。`completed=false`） | 通過（未実施） |
 | 完了だが数が無い（`blocking=none`） | 通過（未実施・判定不能） |
@@ -778,7 +827,7 @@ workflow が決め、利用側の入力からは変えない（local-llm の `mo
 | `allowed-bot-actors` | - | `dependabot[bot]` | `ai-review.yml` の同名 input と同じ |
 | `post-feedback-runner` | - | （空 → private: `gha-light` / public: `ubuntu-latest`） | 資格情報に触れないジョブのうち、各 provider の `preflight` / `post_feedback` の runner（`ai-review-gate` には効かない） |
 | `gate-runner` | - | （空 → private: `gha-light` / public: `ubuntu-latest`） | `ai-review-gate` の runner。単一ラベルまたは JSON 配列。止めるモードでは gate は local-llm の結果を最大 30 分待つ間 runner を 1 本占有する。`post-feedback-runner` には従わない。ワークフロー制限付きのランナーグループのランナーへ向けるなら、そのグループに `ai-review-multi.yml` の行が要る（下記） |
-| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。止めるモードでは local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する）。参考モードでは local-llm の `review` も gate も失敗させない |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（P0/P1 は必須集合）。全 provider に渡し、各 provider の `ai-review.yml` が Actions 変数があれば変数の値を使う（「ブロック対象の priority（Actions 変数）」。multi は変数を読まない）。止めるモードでは local-llm にも同じく効く（local-llm が最後までレビューしてこの priority の指摘を出したときは gate も失敗する）。参考モードでは local-llm の `review` も gate も失敗させない |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス |
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
@@ -853,7 +902,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `timeout-minutes` | - | `30` | review ジョブの timeout（分） |
 | `prompt-path` | - | `.github/ai-review/prompts/review.md` | 呼び出し側リポジトリのレビュー prompt パス（英数字と `. _ / -` のみのリポジトリ相対パス。絶対パス・`..`・`.`・空セグメント・末尾 `/`・先頭 `-` は拒否） |
 | `schema-path` | - | `.github/ai-review/review-schema.json` | 呼び出し側リポジトリの出力 schema パス（制約は `prompt-path` と同じ） |
-| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合（除外不可） |
+| `block-priorities` | - | `P0,P1` | ジョブを失敗させる指摘の priority（カンマ区切り）。P0/P1 は必須集合（除外不可）。Actions 変数があれば、この入力を検査したうえで変数の値を使う（「ブロック対象の priority（Actions 変数）」） |
 | `inline-comments` | - | `true` | `false` のとき、指摘を該当行へのインラインコメントにせず、レビュー本文（まとめ）に箇条書きで入れる（priority・`path:line`・title・detail の先頭 500 文字）。スレッドを作らず触らない（人・自分・他の reviewer のどのスレッドも resolve・unresolve せず、モデルの `resolved_threads` も使わない）。openai-compatible の設定ファイル方式でだけ使える（ほかの組み合わせで `false` にすると `preflight` が失敗する）。同じ `reviewer-id` で `true` から `false` に変えると、旧インラインスレッドは誰にも resolve されずに残る。`false` の構成（multi の local-llm）では、`review` が結果を作る前に失敗したときも `post_feedback` が「未完了」の総括を投稿する（multi の gate が待ちを打ち切るため） |
 | `skip-branch-prefixes` | - | （空） | レビューを skip する head branch 名の接頭辞（カンマ区切り。例 `chore/skills-update-,chore/submodule-update-`）。`update-external.yml` の日次同期 PR のような自動生成 PR 用。`preflight` がリテラルの前方一致のみで判定し、一致時は `review` / `post_feedback` を実行しない（`skip-reason: branch-prefix`）。push できる主体はブランチ名で gate を回避できる（後述「受容済み残留リスク」）。接頭辞は自動生成 PR だけが使う十分に限定的な値にする（区切り文字 `-` まで含める） |
 | `collaborators-only` | - | `true` | イベント発生者（`github.actor`）が対象リポジトリに write 以上（admin / maintain / write）の権限を持つ場合、または `allowed-bot-actors` に一致する場合だけレビューする。満たさない場合・判定不能時は `preflight` を失敗させる（fail-closed）。`false` で無効化 |
@@ -1008,7 +1057,10 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
     割り当て待ちで local-llm の開始が遅れたときは、その分だけ短くなる。run の開始からは「codex・antigravity の所要 + 30 分」
     （通常 33〜35 分）で、gate の job の timeout（40 分。gate の開始から数える）に収まる
   - local-llm が最後までレビューして、ブロック対象（`block-priorities`。既定 P0/P1。codex・antigravity と同じ基準で、
-    P2/P3 では止めない）の指摘を出したら gate を失敗にする。local-llm の `review` も P0/P1 で失敗（赤）になる
+    P2/P3 では止めない）の指摘を出したら gate を失敗にする。local-llm の `review` も P0/P1 で失敗（赤）になる。
+    2026-12-21 から、ブロック対象は後の「ブロック対象の priority の変数の受容済み残留リスク」節の変数で変えられる
+    （local-llm は `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` > `AI_REVIEW_BLOCK_PRIORITIES` > 入力の順。P0 は外せない）。
+    変数があるときは、上の「P0/P1」は変数で決まった集合と読む
   - 結果が出なかったときは「未実施」として通す: local-llm が未完了・失敗・時間切れ・取り消し・skipped のとき、入力
     `local-llm: false` のとき、待ちの上限（30 分）までに結果が出ないとき。上限を過ぎてから出た P0/P1 では止めない。
     「local-llm の判定」節の表で通過扱いにしている次のケースもすべて同じ（接続不可・完了だが指摘の数が無い
@@ -1059,7 +1111,9 @@ Actions 変数で選べる「参考モード」として残す。codex・antigra
   provider に同じ扱い（参考・「未実施」で通す・指摘で `review` を失敗させない入力）を広げる、`review` を指摘で失敗させない
   入力を local-llm の構成以外で使えるようにする、止めるモード（既定）で local-llm が待ちの上限までに完走して出した
   P0/P1 を通す変更、`advisory` 以外の値（未設定・誤記を含む）を参考モードとして扱う変更。ただし、次節「provider の
-  一時無効化の受容済み残留リスク」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次節の受容による
+  一時無効化の受容済み残留リスク」の変数で codex・antigravity のどちらか 1 つを一時的に判定から外すことは、次節の受容による。
+  また、後の「ブロック対象の priority の変数の受容済み残留リスク」節の変数で、codex・antigravity・local-llm のブロック対象から
+  P1（と P2・P3）を外し、その priority の指摘で止めないことは、同節の受容による（P0 は外せない）
 
 ### provider の一時無効化の受容済み残留リスク（2026-12-11 オーナー決定）
 
@@ -1116,6 +1170,74 @@ provider の枠切れ・障害のときに、オーナーが org の Actions 変
   名前を含む）で何かを外す変更、変数以外の条件（入力・ブランチ・actor・ラベルなど）で provider を外す変更、外した provider
   がレビューを実行したのに通す変更、fork の PR・外部者へ行使できる主体を広げる変更、`enabled: false` を上の構成（local-llm
   の構成と、codex・antigravity の `fixed-home-dir: true`）以外へ広げる変更、local-llm を外部レビュアーとして数える変更
+
+### ブロック対象の priority の変数の受容済み残留リスク（2026-12-21 オーナー決定）
+
+ai-review が `review` ジョブを失敗させる（ブロック対象の）priority を、org の Actions 変数で**全 provider 共通**に、または
+**provider ごと**に変えられるようにする。下げられるのは変数だけで、P0 は外せない。
+
+本節と `AGENTS.md` の「リポジトリ固有の観点」の対応する項目（本節に対応する新しい項目と、local-llm の項の受容範囲外の
+例外）は同じ docs の PR で入れ、マージしてからコードの PR を出す（2026-12-21 のオーナーの指示で、docs とコードの 2 本に
+分ける。docs の PR は受容の新設に当たるため、マージはオーナーが判断する）。コードの PR がマージされるまでは変数を読まず、
+この改訂で新しく通るようになるケースは無い。
+
+- 受容する設計（2026-12-21 オーナー決定）:
+  - 変数は次の 4 つ（org の Actions 変数。repo の同名の変数による上書きを含む。値は run の作成時のもの）
+
+    | 変数 | 対象 |
+    |---|---|
+    | `AI_REVIEW_BLOCK_PRIORITIES` | 全 provider 共通 |
+    | `AI_REVIEW_CODEX_BLOCK_PRIORITIES` | codex |
+    | `AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES` | antigravity |
+    | `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES` | local-llm |
+
+  - 優先順は **provider の変数 > 共通の変数 > 入力 `block-priorities`（既定 `P0,P1`）**。値が空の変数は（式では未設定と
+    区別できないため）無いものとして次の段へ進む
+  - provider の変数を使うのは、解決済みの `reviewer-id` と provider の組が multi の構成と同じときだけ（`reviewer-id` が
+    `codex` かつ provider が `codex` → `AI_REVIEW_CODEX_BLOCK_PRIORITIES`、`antigravity` かつ `antigravity` →
+    `AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES`、`local-llm` かつ `openai-compatible` → `AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`）。
+    それ以外の `reviewer-id`（組が合わないときを含む）は共通の変数だけを使う。`reviewer-id` は呼び出し側の入力なので、
+    ほかの provider の構成で `reviewer-id` を変えて、その provider 用の変数を借りる経路を作らないため
+  - 値の形は P0〜P3 のカンマ区切り（前後の空白と空の区切りは無視する）。**P0 は必ず含める**。P1〜P3 は自由に外せる・
+    足せる（例 `P0`、`P0,P2`）。空白やカンマだけの値・P0 を含まない値・P0〜P3 以外を含む値は fail-closed で拒否する
+    （既定の集合や次の段へ倒さない）。「全く止めない」はこの変数ではできない（参考モード `AI_REVIEW_LOCAL_LLM_MODE=advisory`
+    と provider の一時無効化 `AI_REVIEW_DISABLED_PROVIDERS` の役目）
+  - **下げられるのは変数だけ**。入力 `block-priorities` の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変えず、変数が
+    勝つときも入力は検査する。変数は `ai-review.yml` が自分で読み、`ai-review-multi.yml` は変数を組んで入力として渡さない
+    （入力で P1 を外せる経路を作らない）。そのため、変数は single・per-provider のテンプレートの直接の呼び出しにも効く
+  - 検査は `ai-review.yml` の `preflight`（`skip-branch-prefixes` の skip の判定より前）と、`review` の「Gate on blocking
+    findings」の両方で同じ内容で行う。誤った値はレビューを走らせる前に `preflight` で失敗させる
+  - 実際に使った集合と出どころ（変数名、または入力）を、ログ・Summary・PR の総括に出す（P0〜P3・カンマと、固定の変数名・
+    「入力」以外は出さない）
+  - `ai-review-multi.yml` の gate（`needs`・待ちの step・状態マーカーの読み方）、参考モード、停止スイッチ
+    `AI_REVIEW_LOCAL_LLM`、プロンプトの priority の定義は変えない。local-llm の状態マーカーの `blocking` は local-llm の
+    基準で数えた数なので、止めるモードの gate の判定も local-llm の基準に従う
+- 誤った値のとき: 共通・codex・antigravity の変数の誤りは、codex・antigravity の `preflight` を失敗させ、multi を使う
+  全 repo の gate が落ちる（fail-closed。既存のモデルの変数と同じ）。local-llm の変数の誤り（local-llm の変数が無いときの
+  共通の変数の誤りを含む）は local-llm の `preflight` を失敗させ、止めるモードの gate は待ちの上限で「未実施」として通す
+  （既存の `AI_REVIEW_LOCAL_LLM_MODEL` の誤りと同じ）
+- 変数は入力より優先されるため、入力で P2 を足している repo（local-server の `P0,P1,P2` など）も、変数があればその値に
+  なる（例: 共通の変数を `P0,P1` にすると、その repo も P2 では止まらない）
+- 根拠（2026-12-21 のユーザーの指示）: local-llm（Qwen4）が「止めるほどではない P1」を出して gate が落ち、マージできない
+  PR がある（2026-12-11 の判定でも、local-llm の候補のモデルが出した P0・P1 の 18 件は、どれも止めるほどの重さでは
+  なかった）。local-llm の P1 で止めない形にし、全 provider 共通と provider ごとに止める priority を調整できるようにする
+- 変数を変えられる主体: org の変数は org のオーナー、repo の変数は repo の admin。repo の同名の変数による上書きは、
+  `AI_REVIEW_LOCAL_LLM` と同じ根拠で受容する（repo の admin は呼び出し側の wrapper・ruleset・必須チェックをもともと
+  変えられ、上書きで新しく増える権限はない。行使できる主体は対象リポジトリへ push できる主体の中にとどまり、fork の
+  PR・外部者には広がらない）
+- 補償策: P0 は常にブロック対象。入力では P1 を外せない。ブロック対象から外した priority の指摘も、PR のコメント
+  （codex・antigravity はインラインのスレッド、local-llm はまとめ）に残り、人とエージェントが読める
+- 既知の制限: codex・antigravity の指摘はインラインのスレッドになるため、ブロック対象から外した priority の指摘でも、
+  スレッドの全解決をマージの条件にしている repo（local-server など）では、スレッドを解決するまでマージできない
+  （local-llm は `inline-comments: false` なので関係しない）
+- **残留リスク**: ブロック対象から外した priority（P1〜P3）の指摘では `review` も gate も止まらず、その指摘だけを
+  理由にマージを止めることはない。repo の admin は repo の変数で自分の repo の基準を P0 まで下げられる。これを承知の
+  うえで受容している
+- 受容範囲外: P0 を外せるようにする変更、空白やカンマだけ・P0 を含まない・不正な値を通す（既定の集合や次の段へ倒すことを含む。
+  空文字列の変数を無いものとして次の段へ進むのは上のとおり受容の範囲内）変更、
+  入力 `block-priorities` で P1 を外せるようにする変更、multi などで変数を組んで入力として渡す変更、変数以外の条件
+  （入力・ブランチ・actor・ラベルなど）で基準を下げる変更、`reviewer-id` と provider の組が上と合わない構成に provider の
+  変数を効かせる変更、`preflight` の検査を外す変更、fork の PR・外部者へ行使できる主体を広げる変更
 
 ### actor 判定（`collaborators-only`）の導入（2026-10-14 オーナー判断）
 

@@ -220,7 +220,9 @@ on:
       block-priorities:
         description: >-
           ジョブを失敗させる指摘の priority（カンマ区切り。例 "P0,P1,P2"）。P0/P1 は必須集合
-          （除外不可）で、調整できるのは P2/P3 の追加のみ。不正値は fail-closed で拒否
+          （除外不可）で、調整できるのは P2/P3 の追加のみ。不正値は fail-closed で拒否。
+          Actions 変数（provider の AI_REVIEW_<CODEX|ANTIGRAVITY|LOCAL_LLM>_BLOCK_PRIORITIES > 共通の
+          AI_REVIEW_BLOCK_PRIORITIES）があれば、検査したうえで変数の値を使う（変数では P1 も外せる。P0 は必須。ai-review/README.md）
         type: string
         required: false
         default: "P0,P1"
@@ -367,6 +369,8 @@ jobs:
       api-base-url: ${{ steps.decide.outputs.api-base-url }}
       started-at: ${{ steps.decide.outputs.started-at }}
       deadline-minutes: ${{ steps.decide.outputs.deadline-minutes }}
+      block-priorities: ${{ steps.decide.outputs.block-priorities }}
+      block-source: ${{ steps.decide.outputs.block-source }}
     steps:
       # fork 除外だけでは、write 未満の org メンバーや bot が起こした same-repo PR（org 所有
       # リポジトリでは write 無しでも既存ブランチ間の PR を作れる）を防げないため、イベント
@@ -443,6 +447,12 @@ jobs:
           VAR_CLAUDE_HOME_DIR: ${{ vars.CLAUDE_HOME_DIR }}
           VAR_GEMINI_HOME_DIR: ${{ vars.GEMINI_HOME_DIR }}
           VAR_API_BASE_URLS: ${{ vars.AI_REVIEW_API_BASE_URLS }}
+          # ブロック対象の priority（Gate on blocking findings と同じ 5 つ。変数名は式で組めないので並べる）
+          BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          VAR_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_BLOCK_PRIORITIES }}
+          VAR_CODEX_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_CODEX_BLOCK_PRIORITIES }}
+          VAR_ANTIGRAVITY_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES }}
+          VAR_LOCAL_LLM_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES }}
           # secret の値は渡さず、設定の有無だけを渡す
           HAS_API_KEY: ${{ secrets.API_KEY != '' }}
         run: |
@@ -674,6 +684,65 @@ jobs:
             fail "antigravity provider は auth: api-key に対応していません（fixed-home-dir: true で決まったパスのログインを使います）"
           fi
 
+          # >>> block-priorities の解決（preflight の Resolve inputs と review の Gate on blocking findings で同じ本文。
+          # テストで一致を固定する。2026-12-21 オーナー決定。ai-review/README.md「ブロック対象の priority の変数の受容済み残留リスク」）
+          # 優先順は provider の変数 > 共通の変数 > 入力 block-priorities。provider の変数は reviewer-id と provider の組が
+          # multi の構成と同じときだけ使う。下げられるのは変数だけで、P0 は必須（空・P0 抜き・不正な値は既定へ倒さず失敗）。
+          # 入力の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変数が勝つときも行う。値は ::error:: に出さない
+          norm_block_priorities() {
+            local tok res="" seen=" "
+            local -a toks=()
+            IFS=, read -r -d '' -a toks < <(printf '%s' "$1") || true
+            for tok in ${toks[@]+"${toks[@]}"}; do
+              tok="${tok#"${tok%%[![:space:]]*}"}"
+              tok="${tok%"${tok##*[![:space:]]}"}"
+              if [ -z "${tok}" ]; then continue; fi
+              case "${tok}" in
+                P0|P1|P2|P3) seen="${seen}${tok} " ;;
+                *) return 1 ;;
+              esac
+            done
+            for tok in P0 P1 P2 P3; do
+              case "${seen}" in *" ${tok} "*) res="${res:+${res},}${tok}" ;; esac
+            done
+            printf '%s' "${res}"
+          }
+          resolve_block_priorities() {
+            local input_set var_name="" var_value=""
+            input_set="$(norm_block_priorities "${BLOCK_PRIORITIES:-}")" || fail "block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${input_set}" in
+              '') fail "block-priorities が空です（fail-closed で拒否）" ;;
+              P0,P1|P0,P1,*) ;;
+              *) fail "block-priorities に P0・P1 が含まれていません（入力では P0/P1 を除外できない。下げられるのは Actions 変数だけ）" ;;
+            esac
+            case "${BP_REVIEWER_ID:-}:${PROVIDER:-}" in
+              codex:codex) var_name=AI_REVIEW_CODEX_BLOCK_PRIORITIES; var_value="${VAR_CODEX_BLOCK_PRIORITIES:-}" ;;
+              antigravity:antigravity) var_name=AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES; var_value="${VAR_ANTIGRAVITY_BLOCK_PRIORITIES:-}" ;;
+              local-llm:openai-compatible) var_name=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES; var_value="${VAR_LOCAL_LLM_BLOCK_PRIORITIES:-}" ;;
+            esac
+            if [ -z "${var_value}" ]; then
+              var_name=AI_REVIEW_BLOCK_PRIORITIES
+              var_value="${VAR_BLOCK_PRIORITIES:-}"
+            fi
+            if [ -z "${var_value}" ]; then
+              block_set="${input_set}"
+              block_source=input
+              return 0
+            fi
+            block_set="$(norm_block_priorities "${var_value}")" || fail "Actions 変数 ${var_name} に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${block_set}" in
+              '') fail "Actions 変数 ${var_name} が空です（空白・カンマだけ。fail-closed で拒否）" ;;
+              P0|P0,*) ;;
+              *) fail "Actions 変数 ${var_name} に P0 が含まれていません（P0 は必須。fail-closed で拒否）" ;;
+            esac
+            block_source="${var_name}"
+          }
+          # <<< block-priorities の解決
+          # 誤った値はレビューの前に失敗させる（skip 対象のブランチでも。Gate on blocking findings でも同じ検査をする）
+          BP_REVIEWER_ID="${reviewer_id}"
+          resolve_block_priorities
+          echo "ブロック対象の priority: ${block_set}（${block_source}）"
+
           # skip 判定（head branch 名の接頭辞のみ。受容済み残留リスクは ai-review/README.md
           # 「skip-branch-prefixes の受容済み残留リスク」）。入力検証の後に行い、設定ミスは
           # skip 対象ブランチでも顕在化させる。有効化判定より前に行い、資格情報の有無に
@@ -826,6 +895,8 @@ jobs:
           out api-base-url "${base_url}"
           out started-at "$(date +%s)"
           out deadline-minutes "${RESULT_DEADLINE_MINUTES}"
+          out block-priorities "${block_set}"
+          out block-source "${block_source}"
           echo "判定: レビューを実行する（provider=${PROVIDER} mode=${mode} reviewer-id=${reviewer_id} auth=${auth_mode}）"
 
   review:
@@ -848,6 +919,9 @@ jobs:
       # resolve 直前に照合し、収集後に返信が追加されたスレッドを resolve 対象から外す
       thread_versions: ${{ steps.threads.outputs.versions }}
       blocking_count: ${{ steps.block.outputs.count }}
+      # Gate on blocking findings で使ったブロック対象の集合（P0〜P3 のカンマ区切り）と出どころ（変数名か input）
+      block_priorities: ${{ steps.block.outputs.priorities }}
+      block_source: ${{ steps.block.outputs.source }}
       # 結果の締切（result-deadline-minutes）を過ぎて始まったため実行しなかった（post_feedback は投稿しない）
       stale: ${{ steps.deadline.outputs.stale == 'true' || steps.ai.outputs.stale == 'true' }}
     env:
@@ -1004,7 +1078,7 @@ jobs:
           bundle="$RUNNER_TEMP/ai-review-bundle"
           rm -rf "${bundle}"
           mkdir -p "${bundle}"
-          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs; do
+          for f in prompts/review.md review-schema.json gemini-policy.toml scripts/api-review.mjs scripts/normalize-output.mjs scripts/strip-schema.mjs scripts/collect-review-history.mjs scripts/usage-summary.mjs scripts/embed-inputs.mjs codex-instructions.md; do
             src="._ai_review_defaults/ai-review/${f}"
             if [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::同梱ファイル ai-review/${f} が取得できていません（checkout 失敗・symlink を拒否）"
@@ -1250,6 +1324,11 @@ jobs:
           # strict な構造化出力の実装（claude / API provider）向けの簡約版も作る
           node "${bundle}/strip-schema.mjs" "$RUNNER_TEMP/review-schema.json" "$RUNNER_TEMP/review-schema.strict.json" \
             || { echo "::error::schema が JSON として解釈できません"; exit 1; }
+          # 毎リクエスト送られる schema の空白を詰める（構造・description は変えない。codex は
+          # --output-schema、gemini・API は prompt 末尾にこのファイルをそのまま使う）。末尾改行は残す
+          # （prompt への埋め込みで閉じのコードフェンスが同じ行に連結されないように）
+          node -e 'const f=process.argv[1];const fs=require("fs");fs.writeFileSync(f,JSON.stringify(JSON.parse(fs.readFileSync(f,"utf8")))+"\n")' \
+            "$RUNNER_TEMP/review-schema.json" || { echo "::error::schema が JSON として解釈できません"; exit 1; }
           sha256sum "$RUNNER_TEMP/review.md" "$RUNNER_TEMP/review-schema.json"
 
           check_parents() {
@@ -1601,6 +1680,29 @@ jobs:
               echo '```'
             } >> "${prompt_input}"
           fi
+          # agentic: レビュー入力を指示文の末尾へ埋め込み、最初にファイルを読む往復をなくす（2026-12-13。
+          # 往復ごとに文脈全体が送り直されるため、入力トークンが減る）。区切りは api-review.mjs と同じ
+          # nonce 付き。上限を超える入力は切り詰めずにファイル参照のまま残す（上の「レビュー入力」節の
+          # パス）。指示文を標準入力で渡すと確かめた provider だけに限る。antigravity は -p の引数で渡すため
+          # 埋め込まない（引数はプロセス一覧から読めるので、差分などのデータを載せない）。未知の provider も埋め込まない
+          # diff_not_embedded: 差分の全体または一部が上限を超えてファイル参照のまま残ったか。codex のツール出力の上限を決める
+          # （下の codex の tool_output_token_limit）。ログの行のファイル名は固定値で、PR の内容は入らない
+          diff_not_embedded=false
+          if [ "${AI_REVIEW_MODE}" = agentic ]; then
+            case "${AI_REVIEW_PROVIDER}" in
+              codex|claude|gemini)
+                # 上限（バイト）は codex だけ 300000。gpt-6.1-sol の文脈は 500,000 トークンで、周辺コードを
+                # 読む往復を足しても余裕がある（2026-12-14）。claude・gemini は従来の 200000
+                embed_max=200000
+                if [ "${AI_REVIEW_PROVIDER}" = codex ]; then embed_max=300000; fi
+                embed_log="$(node "${bundle}/embed-inputs.mjs" "${prompt_input}" "${input}" "${embed_max}")"
+                printf '%s\n' "${embed_log}"
+                case "${embed_log}" in
+                  *"ファイル参照のまま:"*pr.diff*) diff_not_embedded=true ;;
+                esac
+                ;;
+            esac
+          fi
 
           # ---- provider ごとの認証環境（ジョブ専用のディレクトリは $RUNNER_TEMP に作る）----
           # 汎用の API キー変数は provider 固有の変数へ移し替えた後に unset し、CLI の
@@ -1872,6 +1974,17 @@ jobs:
                 #   ログへ出す（推論・ツールの出力の本文はログに出さない）
                 # analytics.enabled=false / otel.metrics_exporter="none" / feedback.enabled=false:
                 #   CLI の利用統計・メトリクス（既定は statsig）の送信と /feedback の送信を止める
+                # features.multi_agent=false / web_search="disabled": サブエージェント（collab spawn）と Web 検索の
+                #   ツールを外す。レビューでは使わない（指示文も Web 検索を禁じる）うえ、ツール定義が毎リクエスト
+                #   送られ、失敗する spawn の往復も入力トークンを増やすため（2026-12-13）
+                # model_instructions_file: codex の組み込みの指示（コーディング作業用で長い）を、同梱のレビュー用の
+                #   短い指示（ai-review/codex-instructions.md）に差し替える。毎リクエスト送られるため（2026-12-13）
+                # tools.view_image=false: 使わない画像ツールの定義を外す
+                # tool_output_token_limit: ツールの出力 1 回分の上限。既定は 4000 で、往復ごとに文脈へ積み上がる量を抑える。
+                #   差分の全体または一部を埋め込めなかった（上限超え）ときだけ 20000。差分を少しずつ読む往復が増え、往復ごとに
+                #   文脈全体が送り直されて逆に入力が増えたため（4000 で 10〜18 回・112万〜194万トークン。2026-12-14）
+                tool_output_limit=4000
+                if [ "${diff_not_embedded}" = true ]; then tool_output_limit=20000; fi
                 if [ "${AI_REVIEW_AUTH_MODE}" = api-key ]; then export CODEX_API_KEY="${api_key}"; fi
                 CODEX_HOME="${auth_home}" "${with_timeout[@]}" "${cli}" exec \
                   --sandbox read-only \
@@ -1881,6 +1994,11 @@ jobs:
                   --config analytics.enabled=false \
                   --config 'otel.metrics_exporter="none"' \
                   --config feedback.enabled=false \
+                  --config features.multi_agent=false \
+                  --config 'web_search="disabled"' \
+                  --config "model_instructions_file=\"${bundle}/codex-instructions.md\"" \
+                  --config tools.view_image=false \
+                  --config "tool_output_token_limit=${tool_output_limit}" \
                   --config "model=\"${AI_REVIEW_MODEL}\"" \
                   "${effort_args[@]}" \
                   --json \
@@ -1933,7 +2051,7 @@ jobs:
                   < "${prompt_input}" > "${raw}" 2>> "${log}"
                 ;;
               antigravity)
-                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。先頭に固定の 1 行を
+                # -p: 指示を引数で渡す（agentic の指示は差分を埋め込まないので小さい。embed-inputs.mjs も antigravity には使わない。先頭に固定の 1 行を
                 # 置き、base の指示が - で始まってもフラグと解釈させない）。--add-dir: レビュー
                 # 入力（$RUNNER_TEMP）を読めるようにする。--log-file: CLI のログを公開しない一時領域へ
                 # （HOME が読み取り専用だとログを stderr に出すため）。API キー・ADC の変数は渡さない。
@@ -2108,36 +2226,50 @@ jobs:
               exit 1
             fi
           fi
-          # grep の終了コードは 0（検出）と 1（検出なし）だけを正常とし、2 以上（正規表現の誤り・
-          # ファイルの読み取りの失敗など）は「検出なし」に倒さず照合の失敗として公開を中止する（fail-closed）。
-          # `if grep` の形だと 2 以上も偽になって素通りするため、終了コードを変数で受けて分岐する。
-          # マッチ行は出さない（-q）
+          # grep の終了コードは 0（あり）と 1（なし）だけを正常とし、2 以上（式の誤り・ファイルが読めない等）は
+          # 「検出なし」に倒さず公開を中止する（fail-closed）。一致した内容はログへ出さない
+          scan_failed() {
+            echo "::error::資格情報の照合に失敗したため（grep の終了コード $1）、公開を中止します"
+            exit 1
+          }
+          cred_pattern='eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}'
           rc=0
-          grep -qE 'eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])rt[._][A-Za-z0-9._~-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|1//0[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' "${f}" || rc=$?
+          grep -qE -- "${cred_pattern}" "${f}" || rc=$?
           case "${rc}" in
-            0)
-              echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"
-              exit 1
-              ;;
+            0) echo "::error::レビュー出力に資格情報らしきパターンを検出したため公開を中止します"; exit 1 ;;
             1) ;;
-            *)
-              echo "::error::資格情報パターンの照合に失敗しました（grep の終了コード ${rc}）。公開を中止します"
-              exit 1
-              ;;
+            *) scan_failed "${rc}" ;;
           esac
+          # sk- は前の文字で除外しない（英数字・_ に続けたキーも検出する）。誤検知の除外は一致したトークン
+          # 自体の形だけで決める: sk- 以降が `-` 区切りの短い区間（各 1〜15 文字で、英小文字だけ・数字だけの
+          # どちらか）だけから成るもの（task-548-deployment-form-comparison のようなファイル名の途中）だけを
+          # 除き、大文字・_・英字と数字の混在・16 文字以上の区間・空の区間を含むものは検出する。
+          # トークンは最長一致で取るので、語の並びにキーを連結しても全体が検出側に倒れる
+          sk_pattern='sk-[A-Za-z0-9_-]{20,}'
+          sk_benign='sk-([a-z]{1,15}|[0-9]{1,15})(-([a-z]{1,15}|[0-9]{1,15}))*'
+          rc=0
+          sk_tokens="$(LC_ALL=C grep -aoE -- "${sk_pattern}" "${f}")" || rc=$?
+          case "${rc}" in
+            0 | 1) ;;
+            *) scan_failed "${rc}" ;;
+          esac
+          if [ -n "${sk_tokens}" ]; then
+            rc=0
+            sk_suspect="$(LC_ALL=C grep -cvxE -- "${sk_benign}" <<<"${sk_tokens}")" || rc=$?
+            case "${rc}" in
+              0) echo "::error::レビュー出力に資格情報らしきパターン（sk-）を ${sk_suspect} 件検出したため公開を中止します"; exit 1 ;;
+              1) ;;
+              *) scan_failed "${rc}" ;;
+            esac
+          fi
+          unset sk_tokens
           if [ -n "${AI_REVIEW_API_KEY}" ]; then
             rc=0
             grep -qF -- "${AI_REVIEW_API_KEY}" "${f}" || rc=$?
             case "${rc}" in
-              0)
-                echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"
-                exit 1
-                ;;
+              0) echo "::error::レビュー出力に API キーの実値を検出したため公開を中止します"; exit 1 ;;
               1) ;;
-              *)
-                echo "::error::API キーの実値の照合に失敗しました（grep の終了コード ${rc}）。公開を中止します"
-                exit 1
-                ;;
+              *) scan_failed "${rc}" ;;
             esac
           fi
           echo "資格情報パターン: 検出なし"
@@ -2179,43 +2311,97 @@ jobs:
           fi
           echo "review_completed: true（gate 通過）"
 
-      # ブロック対象 priority の判定。P0/P1 は常に必須集合（入力で gate を弱体化させない。
-      # 調整できるのは P2/P3 の追加のみ）。不正値は fail-closed で拒否する。
+      # ブロック対象 priority の判定。集合は preflight と同じ本文の resolve_block_priorities で決める（provider の変数 >
+      # 共通の変数 > 入力。入力では P0/P1 を除外できず、変数でも P0 は外せない。不正値は fail-closed で拒否する）。
       # advisory（multi の local-llm の参考モード。2026-12-11）では件数を出すだけで失敗にしない。local-llm の構成に
       # 限ることは preflight で検査済みだが、ここでも同じ構成のときだけ効かせる
       - name: Gate on blocking findings
         id: block
         shell: bash
         env:
+          PROVIDER: ${{ inputs.provider }}
+          BP_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
           BLOCK_PRIORITIES: ${{ inputs.block-priorities }}
+          VAR_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_BLOCK_PRIORITIES }}
+          VAR_CODEX_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_CODEX_BLOCK_PRIORITIES }}
+          VAR_ANTIGRAVITY_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES }}
+          VAR_LOCAL_LLM_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES }}
           ADVISORY: ${{ inputs.advisory && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments }}
         run: |
           set -euo pipefail
-          count="$(node -e '
-            const valid = new Set(["P0", "P1", "P2", "P3"]);
-            const prios = (process.env.BLOCK_PRIORITIES ?? "").split(",").map(s => s.trim()).filter(s => s !== "");
-            if (prios.length === 0) {
-              console.error("block-priorities が空です（fail-closed で拒否）");
-              process.exit(1);
-            }
-            for (const p of prios) {
-              if (!valid.has(p)) {
-                console.error("block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）");
-                process.exit(1);
-              }
-            }
-            for (const required of ["P0", "P1"]) {
-              if (!prios.includes(required)) {
-                console.error("block-priorities に " + required + " が含まれていません（P0/P1 は必須集合。gate の弱体化防止のため除外できない）");
-                process.exit(1);
-              }
-            }
+          fail() { echo "::error::$1"; exit 1; }
+
+          # >>> block-priorities の解決（preflight の Resolve inputs と review の Gate on blocking findings で同じ本文。
+          # テストで一致を固定する。2026-12-21 オーナー決定。ai-review/README.md「ブロック対象の priority の変数の受容済み残留リスク」）
+          # 優先順は provider の変数 > 共通の変数 > 入力 block-priorities。provider の変数は reviewer-id と provider の組が
+          # multi の構成と同じときだけ使う。下げられるのは変数だけで、P0 は必須（空・P0 抜き・不正な値は既定へ倒さず失敗）。
+          # 入力の検査（P0・P1 は必須、足せるのは P2/P3 だけ）は変数が勝つときも行う。値は ::error:: に出さない
+          norm_block_priorities() {
+            local tok res="" seen=" "
+            local -a toks=()
+            IFS=, read -r -d '' -a toks < <(printf '%s' "$1") || true
+            for tok in ${toks[@]+"${toks[@]}"}; do
+              tok="${tok#"${tok%%[![:space:]]*}"}"
+              tok="${tok%"${tok##*[![:space:]]}"}"
+              if [ -z "${tok}" ]; then continue; fi
+              case "${tok}" in
+                P0|P1|P2|P3) seen="${seen}${tok} " ;;
+                *) return 1 ;;
+              esac
+            done
+            for tok in P0 P1 P2 P3; do
+              case "${seen}" in *" ${tok} "*) res="${res:+${res},}${tok}" ;; esac
+            done
+            printf '%s' "${res}"
+          }
+          resolve_block_priorities() {
+            local input_set var_name="" var_value=""
+            input_set="$(norm_block_priorities "${BLOCK_PRIORITIES:-}")" || fail "block-priorities に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${input_set}" in
+              '') fail "block-priorities が空です（fail-closed で拒否）" ;;
+              P0,P1|P0,P1,*) ;;
+              *) fail "block-priorities に P0・P1 が含まれていません（入力では P0/P1 を除外できない。下げられるのは Actions 変数だけ）" ;;
+            esac
+            case "${BP_REVIEWER_ID:-}:${PROVIDER:-}" in
+              codex:codex) var_name=AI_REVIEW_CODEX_BLOCK_PRIORITIES; var_value="${VAR_CODEX_BLOCK_PRIORITIES:-}" ;;
+              antigravity:antigravity) var_name=AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES; var_value="${VAR_ANTIGRAVITY_BLOCK_PRIORITIES:-}" ;;
+              local-llm:openai-compatible) var_name=AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES; var_value="${VAR_LOCAL_LLM_BLOCK_PRIORITIES:-}" ;;
+            esac
+            if [ -z "${var_value}" ]; then
+              var_name=AI_REVIEW_BLOCK_PRIORITIES
+              var_value="${VAR_BLOCK_PRIORITIES:-}"
+            fi
+            if [ -z "${var_value}" ]; then
+              block_set="${input_set}"
+              block_source=input
+              return 0
+            fi
+            block_set="$(norm_block_priorities "${var_value}")" || fail "Actions 変数 ${var_name} に不正な値があります（P0〜P3 のカンマ区切りのみ許可。値は表示しません）"
+            case "${block_set}" in
+              '') fail "Actions 変数 ${var_name} が空です（空白・カンマだけ。fail-closed で拒否）" ;;
+              P0|P0,*) ;;
+              *) fail "Actions 変数 ${var_name} に P0 が含まれていません（P0 は必須。fail-closed で拒否）" ;;
+            esac
+            block_source="${var_name}"
+          }
+          # <<< block-priorities の解決
+          resolve_block_priorities
+          count="$(BLOCK_SET="${block_set}" node -e '
+            const prios = (process.env.BLOCK_SET ?? "").split(",");
             const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
             process.stdout.write(String((r.findings ?? []).filter(f => f && prios.includes(f.priority)).length));
           ' "$RUNNER_TEMP/ai-review.json")"
-          echo "count=${count}" >> "$GITHUB_OUTPUT"
-          # 検証済みだが、ログへは P0〜P3 とカンマ以外を除いた値だけを出す
-          display="$(printf '%s' "${BLOCK_PRIORITIES}" | tr -cd 'P0123,')"
+          {
+            echo "count=${count}"
+            echo "priorities=${block_set}"
+            echo "source=${block_source}"
+          } >> "$GITHUB_OUTPUT"
+          # 集合は正規化済み（P0〜P3 とカンマだけ）、出どころは固定の変数名か input だけ
+          if [ "${block_source}" = input ]; then source_label="入力 block-priorities"; else source_label="${block_source}"; fi
+          display="${block_set}（${source_label}）"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ブロック対象の priority: ${display}。該当する指摘: ${count} 件" >> "${GITHUB_STEP_SUMMARY}"
+          fi
           if [ "${count}" -gt 0 ]; then
             if [ "${ADVISORY:-false}" = true ]; then
               echo "::warning::AI レビューでブロック対象（${display}）の指摘が ${count} 件ありました。参考のレビュー（advisory）のため失敗にしません（詳細は PR コメント参照）"
@@ -2275,9 +2461,12 @@ jobs:
           AI_REVIEW_REVIEWER_ID: ${{ needs.preflight.outputs.reviewer-id }}
           AI_REVIEW_REVIEWER_NAME: ${{ needs.preflight.outputs.reviewer-name }}
           AI_REVIEW_MODEL: ${{ needs.preflight.outputs.model }}
+          AI_REVIEW_REASONING_EFFORT: ${{ needs.preflight.outputs.effort }}
           AI_REVIEW_INLINE_COMMENTS: ${{ inputs.inline-comments }}
           AI_REVIEW_BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
           AI_REVIEW_ADVISORY: ${{ inputs.advisory }}
+          AI_REVIEW_BLOCK_PRIORITIES: ${{ needs.review.outputs.block_priorities }}
+          AI_REVIEW_BLOCK_SOURCE: ${{ needs.review.outputs.block_source }}
           AI_REVIEW_RUN_ID: ${{ github.run_id }}
           AI_REVIEW_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -2307,7 +2496,11 @@ jobs:
             const reviewerName = String(process.env.AI_REVIEW_REVIEWER_NAME || reviewerId).replace(/[\u0000-\u001f<>`]/g, '');
             const model = String(process.env.AI_REVIEW_MODEL || '').replace(/[^A-Za-z0-9._:/@+-]/g, '');
             const icon = { P0: '🟥', P1: '🟧', P2: '🟨', P3: '⬜' };
-            const heading = `## ${reviewerName} PR レビュー${model ? `（\`${model}\`）` : ''}`;
+            // effort は preflight で provider の許容値に検証済み（空 = CLI・サーバーの既定。antigravity は slug に含む）。
+            // 最初のレビュー（medium）と再 push のレビュー（_REPUSH の low）を PR 上で見分けられるよう見出しに出す
+            const effort = String(process.env.AI_REVIEW_REASONING_EFFORT || '').replace(/[^a-z]/g, '');
+            const headingMeta = [model ? `\`${model}\`` : '', effort ? `effort \`${effort}\`` : ''].filter(Boolean).join('・');
+            const heading = `## ${reviewerName} PR レビュー${headingMeta ? `（${headingMeta}）` : ''}`;
             // 本 reviewer が投稿したインラインコメントの識別マーカー（HTML コメントのため
             // 表示されない）。reviewer-id ごとに別のマーカーにし、複数 reviewer が同じ PR に
             // 投稿しても互いのスレッドを自分の旧指摘として resolve しない。
@@ -2497,6 +2690,20 @@ jobs:
               }
               headSection = parts.join('\n\n');
               listItems = bodyOnly.map(inlineComments ? renderFinding : renderSummaryFinding);
+            }
+            // 使ったブロック対象の集合と出どころ（review の Gate on blocking findings の出力）。集合は P0〜P3 の
+            // カンマ区切りの形、出どころは固定の名前の表にあるときだけ出す（それ以外の値は出さない）
+            const BLOCK_SOURCES = {
+              input: '入力 `block-priorities`',
+              AI_REVIEW_BLOCK_PRIORITIES: '`AI_REVIEW_BLOCK_PRIORITIES`',
+              AI_REVIEW_CODEX_BLOCK_PRIORITIES: '`AI_REVIEW_CODEX_BLOCK_PRIORITIES`',
+              AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES: '`AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES`',
+              AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES: '`AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES`',
+            };
+            const blockSet = String(process.env.AI_REVIEW_BLOCK_PRIORITIES ?? '');
+            const blockSource = String(process.env.AI_REVIEW_BLOCK_SOURCE ?? '');
+            if (result.review_completed === true && /^P[0-3](,P[0-3]){0,3}$/.test(blockSet) && Object.hasOwn(BLOCK_SOURCES, blockSource)) {
+              headSection += `\n\n<sub>ブロック対象の priority: ${blockSet}（${BLOCK_SOURCES[blockSource]}）</sub>`;
             }
             const [body, ...continuationBodies] = chunkBodies(`${heading}\n\n${result.summary}\n\n${headSection}`, listItems, statusMarker(result.review_completed === true));
 
