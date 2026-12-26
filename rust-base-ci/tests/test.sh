@@ -7,8 +7,8 @@
 #   - 既存の step の if に足した項は、既定で必ず真になる形（`steps.paths.outputs.run != 'false'` など。skip された
 #     step の output は空）だけ
 #   - 3 つ目の引数を渡すと、新しい step を除き、足した項と checkout の fetch-depth を外した残りが、変更前の
-#     workflow の step と 1 字も違わないこと（run・with・env・uses を含む。コメント行と空行は比べない）。deny ジョブは
-#     skip しない（依存の監査に skip の条件を付けない changed-paths の規約）ので、コメントを含めて変更前と完全に同じこと
+#     workflow の step と 1 字も違わないこと（run・with・env・uses を含む。コメント行と空行は比べない）。集約ジョブは
+#     コメントを含めて変更前と完全に同じこと。deny ジョブはこの比較の対象外（skip の判定が無いことは常に検査する）
 # 新しい step の run（affected-mode の検証・範囲を絞った cargo test・通知）は、取り出して偽の cargo で実行する。
 # deny の cargo-deny の導入の run は、偽の rustup と cargo で実行する。
 # 実際に step が skip されてジョブが success になることは、GitHub の上で動かして確かめる（このテストの対象外）。
@@ -235,25 +235,24 @@ done
 
 # ---- 変更前との比較（既定の input での実行内容が同じ） ----
 if [ -n "$BASELINE" ]; then
-  # deny と集約ジョブは、コメントと空行を含めて変更前と完全に同じ
-  for job in deny rust-base-ci-complete; do
-    # job の直前のコメント（`  # ---` の見出し）から、次の job の見出しの前まで
-    section() {
-      awk -v job="  $2:" '
-        !on && /^  #/ { head = head $0 "\n"; next }
-        !on && $0 == job { on = 1; printf "%s", head; print; next }
-        !on { head = ""; next }
-        /^  #/ || /^  [^ ]/ { exit }
-        { print }
-      ' "$1"
-    }
-    if [ "$(section "$BASELINE" "$job")" = "$(section "$WORKFLOW" "$job")" ] && [ -n "$(section "$WORKFLOW" "$job")" ]; then
-      ok
-    else
-      ng "$job: 変更前と完全に同じでない"
-      diff <(section "$BASELINE" "$job") <(section "$WORKFLOW" "$job") | head -n 40
-    fi
-  done
+  # 集約ジョブは、コメントと空行を含めて変更前と完全に同じ
+  job=rust-base-ci-complete
+  # job の直前のコメント（`  # ---` の見出し）から、次の job の見出しの前まで
+  section() {
+    awk -v job="  $2:" '
+      !on && /^  #/ { head = head $0 "\n"; next }
+      !on && $0 == job { on = 1; printf "%s", head; print; next }
+      !on { head = ""; next }
+      /^  #/ || /^  [^ ]/ { exit }
+      { print }
+    ' "$1"
+  }
+  if [ "$(section "$BASELINE" "$job")" = "$(section "$WORKFLOW" "$job")" ] && [ -n "$(section "$WORKFLOW" "$job")" ]; then
+    ok
+  else
+    ng "$job: 変更前と完全に同じでない"
+    diff <(section "$BASELINE" "$job") <(section "$WORKFLOW" "$job") | head -n 40
+  fi
   for job in $JOBS rust-base-ci-complete; do
     blocks "$BASELINE" "$job" > "$ROOT/base.$job" || exit 2
     # 新しい step を除き、足した項と fetch-depth を外す
@@ -382,8 +381,13 @@ cat > "$ROOT/deny/rustup" <<'EOF' || exit 2
 #!/bin/sh
 echo "rustup $*" >> "$RBC_REC"
 case "$1 $2" in
-  "run stable") [ -e "$RBC_STATE/stable" ] || exit 1; echo "$3 1.100.0" ;;
-  "toolchain install") : > "$RBC_STATE/stable" ;;
+  "run stable")
+    [ -e "$RBC_STATE/stable" ] || exit 1
+    if [ "$3" = cargo ] && [ -e "$RBC_STATE/no-cargo" ]; then exit 1; fi
+    echo "$3 1.100.0" ;;
+  "toolchain install")
+    [ ! -e "$RBC_STATE/install-fails" ] || exit 1
+    : > "$RBC_STATE/stable" ;;
 esac
 EOF
 cat > "$ROOT/deny/cargo" <<'EOF' || exit 2
@@ -419,6 +423,10 @@ expect "stable が無ければ導入する" "$RC:$(cat "$REC")" "0:rustup run st
 rustup toolchain install stable --profile minimal
 rustup run stable rustc --version
 $BUILD"
+deny_case "cargo の無い stable" "stable no-cargo" ""
+expect "cargo が動かなければ導入する" "$RC:$(grep -c '^rustup toolchain install stable --profile minimal$' "$REC")" "0:1"
+deny_case "stable の導入失敗" "install-fails" ""
+expect "stable の導入に失敗したらビルドしない" "$RC:$(grep -c '^cargo' "$REC")" "1:0"
 deny_case "ビルド失敗" "stable" 1
 expect "cargo install の失敗で止まる" "$RC:$(grep -c '^::error::cargo-deny のインストールに失敗しました' "$LOG")" "1:1"
 expect "失敗しても stable を更新しない" "$(grep -c 'toolchain install' "$REC")" 0
