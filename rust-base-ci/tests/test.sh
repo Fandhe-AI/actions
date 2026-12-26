@@ -233,6 +233,11 @@ for job in fmt clippy deny; do
   expect "$job に affected-mode を使わない" "$(blocks "$WORKFLOW" "$job" | grep -c -e 'affected' -e 'cargo-scope')" 0
 done
 
+# ---- 集約ジョブの runner（macOS・Windows の指定は Linux にし、他は runner-label のまま） ----
+expect "rust-base-ci-complete の runs-on" \
+  "$(awk '$0 == "  rust-base-ci-complete:" { on = 1; next } on && /^    runs-on: / { print; exit }' "$WORKFLOW")" \
+  "    runs-on: \${{ (startsWith(inputs.runner-label, 'macos-') || startsWith(inputs.runner-label, 'windows-')) && 'ubuntu-latest' || inputs.runner-label }}"
+
 # ---- 変更前との比較（既定の input での実行内容が同じ） ----
 if [ -n "$BASELINE" ]; then
   # 集約ジョブは、コメントと空行を含めて変更前と完全に同じ
