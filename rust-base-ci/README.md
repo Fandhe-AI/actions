@@ -70,9 +70,11 @@ cargo の step（toolchain のセットアップ・cache を含む）を skip �
    （移行元 `ci.yml` の `--default-toolchain stable` からの挙動差分）
 3. `cargo deny` を有効にする場合、リポジトリルートに `deny.toml` が存在すること
    （不在時は `deny` ジョブが `success` のまま skip される）。`cargo-deny` 本体は
-   `rust-toolchain.toml` の固定チャネルではなく、`deny` ジョブが別途導入する **stable**
+   `rust-toolchain.toml` の固定チャネルではなく、runner の **stable**
    でビルドされる（`cargo-deny` 0.20.x の MSRV は 1.88.0 であり、呼び出し側がそれより
-   古いチャネルを固定していてもインストールが失敗しないようにするため）。
+   古いチャネルを固定していてもインストールが失敗しないようにするため）。導入済みの stable は
+   更新せずそのまま使い、無いときだけ導入する。導入済みの stable が MSRV より古いと
+   `deny` ジョブは失敗するので、runner の stable を更新する（self-hosted はイメージの作り直し）。
    `cargo deny check` 自体は呼び出し側の `rust-toolchain.toml` の toolchain で実行される
 4. runner が利用可能であること。private リポジトリは既定の `gha-pool`（汎用のセルフホスト
    ランナーのプール用ラベル。セルフホストランナーに `gha-pool` を付けておく）、public リポジトリは

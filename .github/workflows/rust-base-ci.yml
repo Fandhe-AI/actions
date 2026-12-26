@@ -32,7 +32,7 @@ name: Rust base CI (reusable)
 #   runner のグローバル状態を汚さない方針を 1 箇所へ集約）。cargo-deny の導入だけは
 #   cargo-tool-install action に委譲せずインライン実装している: cargo-deny の MSRV
 #   （0.20.x は 1.88.0）が呼び出し側 rust-toolchain.toml のチャネルより新しい場合に
-#   `cargo install` が失敗するため、ビルド専用に stable を別途導入して
+#   `cargo install` が失敗するため、呼び出し側とは別の stable を使い
 #   RUSTUP_TOOLCHAIN=stable でビルドする必要があるため（deny ジョブのコメント参照）
 # - concurrency は reusable workflow のトップレベルでは機能しないため呼び出し側で設定する
 #   （README のセットアップ例参照）
@@ -1036,12 +1036,18 @@ jobs:
       # cargo-deny 0.20.x の MSRV は 1.88.0 であり、呼び出し側の rust-toolchain.toml が
       # それより古いチャネルを固定していると、`cargo install` が呼び出し側 toolchain で
       # ビルドされて失敗する（rustup は cwd/祖先の rust-toolchain.toml を解決するため、
-      # ステップ順を入れ替えても回避できない）。そのためビルド専用に stable を別途導入し、
+      # ステップ順を入れ替えても回避できない）。そのためビルドには呼び出し側とは別の stable を使い、
       # RUSTUP_TOOLCHAIN=stable を「そのコマンドだけ」に付与してビルドする。
       # 生成されるバイナリは ~/.cargo/bin に置かれ toolchain 非依存で、後段の
       # `cargo deny --locked check` は呼び出し側 toolchain のまま実行される
       # （$GITHUB_ENV へは書かないので stable が後続ステップへ漏れない）。
-      # stable は常に最新安定版であり MSRV 1.88.0 を満たす。
+      # 導入済みの stable は更新せずそのまま使い、無いときだけ導入する（docs/runner-policy.md §6）。
+      # `rustup toolchain install stable` は導入済みでもチャネルを更新し、toolchain をイメージに
+      # 焼き込んだ self-hosted runner（overlayfs の下位レイヤー）ではコンポーネントの rename が
+      # EXDEV（os error 18）で失敗する。引数なしの `rustup toolchain install` は呼び出し側の
+      # rust-toolchain.toml の toolchain を対象にするため使わない。
+      # stable が MSRV より古い場合は cargo install が失敗する（黙って更新しない）。MSRV は
+      # cargo-deny-version で変わるため、ここでは版を比較せず cargo の検査に任せる。
       - name: Ensure cargo-deny (build with dedicated stable toolchain)
         if: steps.detect.outputs.has_deny == 'true'
         env:
@@ -1073,15 +1079,24 @@ jobs:
           fi
 
           echo "cargo-deny@${VERSION} をインストールします（現在: ${installed:-未導入}）"
-          # 明示的に stable を導入してから使う（rustup の自動インストール挙動に依存しない）。
-          rustup toolchain install stable --profile minimal
+          # stable が無いときだけ明示的に導入する（rustup の自動インストール挙動に依存しない。
+          # --install を付けない `rustup run` は導入しない）。
+          if ! stable_rustc="$(rustup run stable rustc --version 2>/dev/null)" \
+            || ! rustup run stable cargo --version >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal
+            stable_rustc="$(rustup run stable rustc --version)"
+          fi
+          echo "ビルドに使う stable: ${stable_rustc}"
           # --force: cargo のインストール記録（.crates2.json）に期待バージョンが登録済みなのに
           # PATH 上の cargo-deny が別バージョンを返す状態不整合の runner では、--force なしだと
           # `Ignored package ... is already installed` でバイナリが更新されず、後段の厳密一致
           # 検証に恒久的に落ち続ける（self-hosted runner で実測）。このパスへ入るのは
           # バージョン不一致時のみなので、一致時の冪等スキップ（上の early return）は
           # 従来どおり維持される。
-          RUSTUP_TOOLCHAIN=stable cargo install --locked --force "cargo-deny@${VERSION}"
+          if ! RUSTUP_TOOLCHAIN=stable cargo install --locked --force "cargo-deny@${VERSION}"; then
+            echo "::error::cargo-deny のインストールに失敗しました。導入済みの stable は更新しないため、直前のログが rustc の版の不足を示す場合は runner の stable を更新してください（self-hosted はイメージの作り直し）"
+            exit 1
+          fi
 
           # インストール後の厳密一致検証（fail-closed）。
           installed="$(get_installed_version)"
