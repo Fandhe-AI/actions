@@ -137,21 +137,29 @@ runs:
 
         # private なソースリポジトリを skills CLI が取得できるよう、github.com への
         # アクセスにトークンを差し込む。source-token 未指定なら token を流用。
-        # 後続ステップに認証情報を残さないよう trap で必ず後始末する。
         FETCH_TOKEN="${SOURCE_TOKEN:-}"
         [ -z "$FETCH_TOKEN" ] && FETCH_TOKEN="$TOKEN"
 
-        CONFIGURED=0
-        cleanup() {
-          if [ "$CONFIGURED" = "1" ]; then
-            git config --global --unset-all url."https://github.com/".insteadOf 2>/dev/null || true
-          fi
-        }
-        trap cleanup EXIT
-
+        # 認証は環境変数 GIT_CONFIG_* で、この step の子プロセスの git にだけ渡す (submodule-update と同じ方式)。
+        # git の設定ファイルに書かないので、成功・失敗・中断のどれでも後始末が要らず、トークンが残らない。
+        # トークンはプロセスの引数にも URL にも出ない。
+        # - 先頭の空値で、global や checkout の設定にある github.com 向けのヘッダーを打ち消し、
+        #   Authorization が重複しないようにする
+        # - 呼び出し側が渡した GIT_CONFIG_* は残し、その後ろへ足す
+        # - skills CLI 1.12.2 は GITHUB_TOKEN から同じヘッダーを自分で足すが、同じキーがあれば足さない
         if [ -n "$FETCH_TOKEN" ]; then
-          git config --global url."https://x-access-token:${FETCH_TOKEN}@github.com/".insteadOf "https://github.com/"
-          CONFIGURED=1
+          CONFIG_COUNT="${GIT_CONFIG_COUNT:-0}"
+          if ! [[ "$CONFIG_COUNT" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+            echo "::error::環境変数 GIT_CONFIG_COUNT が 0 以上の整数ではありません"
+            exit 1
+          fi
+          BASIC_AUTH="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${BASIC_AUTH}"
+          export "GIT_CONFIG_KEY_${CONFIG_COUNT}=http.https://github.com/.extraheader"
+          export "GIT_CONFIG_VALUE_${CONFIG_COUNT}="
+          export "GIT_CONFIG_KEY_$((CONFIG_COUNT + 1))=http.https://github.com/.extraheader"
+          export "GIT_CONFIG_VALUE_$((CONFIG_COUNT + 1))=AUTHORIZATION: basic ${BASIC_AUTH}"
+          export GIT_CONFIG_COUNT="$((CONFIG_COUNT + 2))"
         fi
         export GH_TOKEN="$FETCH_TOKEN"
         export GITHUB_TOKEN="$FETCH_TOKEN"

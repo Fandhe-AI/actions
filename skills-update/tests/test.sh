@@ -57,8 +57,12 @@ if extract "Update skills" step | grep -qxF "        DISABLE_TELEMETRY: '1'"; th
 
 cat > "$ROOT/bin/npx" << 'NPX'
 #!/bin/sh
-printf '%s|telemetry=%s|insteadof=%s\n' "$*" "${DISABLE_TELEMETRY-none}" \
-  "$(git config --global --get-regexp '^url\..*insteadof$' | wc -l | tr -d ' ')" >> "$NPX_LOG"
+# private の取得に使う認証: git が github.com へ送るヘッダー。空値より前の値は打ち消されている
+auth=$(git config --get-all http.https://github.com/.extraheader | awk '$0 == "" { n = 0; next } { v[++n] = $0 }
+  END { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? "," : ""), v[i] }')
+[ "$auth" != "AUTHORIZATION: basic $(printf x-access-token:dummy-source | base64)" ] || auth=source
+[ "$auth" != "AUTHORIZATION: basic $(printf x-access-token:dummy-write | base64)" ] || auth=write
+printf '%s|telemetry=%s|auth=%s\n' "$*" "${DISABLE_TELEMETRY-none}" "$auth" >> "$NPX_LOG"
 case " $* " in
   *" update "*) [ -z "${NPX_UPDATE:-}" ] || sh -euc "$NPX_UPDATE" || exit 1; exit "${NPX_UPDATE_RC:-0}" ;;
   *" install "*) [ -z "${NPX_INSTALL:-}" ] || sh -euc "$NPX_INSTALL" || exit 1; exit "${NPX_INSTALL_RC:-0}" ;;
@@ -126,7 +130,7 @@ run() { # version skills
   RC=0 CHANGED=
   step capture || { RC=capture; return; }
   if [ -n "$TELEMETRY_ENV" ]; then export DISABLE_TELEMETRY=1; fi
-  TOKEN=dummy SOURCE_TOKEN='' SKILLS=${2-} SKILLS_VERSION=$1 step update || RC=update
+  TOKEN=dummy-write SOURCE_TOKEN=${SOURCE-dummy-source} SKILLS=${2-} SKILLS_VERSION=$1 step update || RC=update
   unset DISABLE_TELEMETRY
   [ "$RC" = 0 ] || return 0
   SKILLS=${2-} step detect || { RC=detect; return; }
@@ -218,8 +222,8 @@ step summary || ng "本体だけの変化のサマリが失敗する"
 expect "本体だけの変化のサマリ" "$(sed -n '/^changed_skills<</,/^SKILLS_NAMES_EOF$/p' "$RT/out" | sed '1d;$d' | tr '\n' ' ')" "two "
 
 # --- 復元と利用統計 ---
-UPDATE='update --project --yes|telemetry=1|insteadof=1'
-RESTORE='install --frozen-lockfile --agent universal|telemetry=1|insteadof=1'
+UPDATE='update --project --yes|telemetry=1|auth=source'
+RESTORE='install --frozen-lockfile --agent universal|telemetry=1|auth=source'
 calls() { # 名前 版 期待する呼び出し [skills] [最初の lock]
   fresh "${5-v2}"
   run "$2" "${4-}"
@@ -236,7 +240,7 @@ for v in 1.5.22 1.5.23 1.9.9 1.12.1 0.99.99 1.12 1 latest '^1.12.2' '>=1.12.2' 1
 done
 calls "版の指定なしは復元しない" '' "--yes skills $UPDATE"
 calls "skills の指定ありは復元しない" 1.12.2 \
-  "--yes skills@1.12.2 update one two --project --yes|telemetry=1|insteadof=1" 'one, two'
+  "--yes skills@1.12.2 update one two --project --yes|telemetry=1|auth=source" 'one, two'
 calls "skills が空白とカンマだけなら全スキル" 1.12.2 "$(with 1.12.2)" ' , '
 calls "lock なしは復元しない" 1.12.2 "$(only 1.12.2)" '' none
 calls "スキル 0 件の lock は復元しない" 1.12.2 "$(only 1.12.2)" '' empty
@@ -259,6 +263,66 @@ expect "更新の失敗で step が失敗し、復元しない" "$RC $(cat "$NPX
 fresh v2
 NPX_INSTALL_RC=1 run 1.5.22
 expect "1.5.22 は復元の失敗の影響を受けない" "$RC/$CHANGED" 0/false
+
+# --- private の取得に使う認証 ---
+# 利用者や runner が前から持つ global の設定（別の insteadOf と古い認証ヘッダーを含む）は、1 バイトも変えない
+GLOBAL=$HOME/.gitconfig
+global_config() {
+  printf '[user]\n\tname = keep\n[url "https://mirror.example.invalid/"]\n\tinsteadOf = https://example.invalid/\n'
+  printf '[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n'
+  printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic stale\n'
+}
+# update の step の間だけ git の引数を記録する（トークンがプロセスの引数に出ないことを見る）
+REAL_GIT=$(command -v git)
+mkdir -p "$ROOT/wrap"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$ROOT/git.log" "$REAL_GIT" > "$ROOT/wrap/git"
+chmod +x "$ROOT/wrap/git"
+auth_case() { # 名前 期待する RC 期待する呼び出し 版（NPX_* と SOURCE は呼び出し側で付ける）
+  local with_global secret
+  for with_global in yes no; do
+    fresh v2
+    rm -f "$GLOBAL"
+    [ "$with_global" = no ] || global_config > "$GLOBAL"
+    : > "$ROOT/git.log"
+    PATH="$ROOT/wrap:$PATH" run "$4"
+    expect "認証: $1（global ${with_global}）の呼び出し" "$RC $(cat "$NPX_LOG")" "$2 $3"
+    if [ "$with_global" = yes ]; then
+      expect "認証: $1 の後の global の設定" "$(cat "$GLOBAL")" "$(global_config)"
+    else
+      expect "認証: $1 の後に global の設定を作らない" "$([ -e "$GLOBAL" ] || [ -e "$XDG_CONFIG_HOME" ] || echo none)" none
+    fi
+    expect "認証: $1 の後のリポの設定とファイル" "$(grep -rlE 'dummy-(source|write)|x-access-token' "$REPO/.git" "$RT/out" "$HOME" || true)" ""
+    for secret in dummy-source dummy-write; do
+      expect "認証: $1 の git の引数に $secret が無い" "$(grep -c -- "$secret" "$ROOT/git.log")" 0
+      expect "認証: $1 のログに $secret が無い" "$(grep -c -- "$secret" "$RT/update.log")" 0
+      expect "認証: $1 のログの base64 の $secret は add-mask の行だけ" \
+        "$(grep -v '^::add-mask::' "$RT/update.log" | grep -cF -- "$(printf 'x-access-token:%s' "$secret" | base64)")" 0
+    done
+  done
+  rm -f "$GLOBAL"
+}
+auth_case "成功" 0 "$(with 1.12.2)" 1.12.2
+auth_case "1.5.22 の成功" 0 "$(only 1.5.22)" 1.5.22
+NPX_UPDATE_RC=1 auth_case "更新の失敗" update "$(only 1.12.2)" 1.12.2
+NPX_INSTALL_RC=1 auth_case "復元の失敗" update "$(with 1.12.2)" 1.12.2
+NPX_UPDATE='kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d " ")"; sleep 1' auth_case "更新中の TERM" update "$(only 1.12.2)" 1.12.2
+NPX_UPDATE='kill -KILL "$(ps -o ppid= -p "$PPID" | tr -d " ")"; sleep 1' auth_case "更新中の KILL" update "$(only 1.12.2)" 1.12.2
+SOURCE='' auth_case "source-token なしは token を使う" 0 "$(with 1.12.2 | sed 's/auth=source/auth=write/')" 1.12.2
+
+# 呼び出し側が渡した GIT_CONFIG_* は残し、その後ろへ足す
+fresh v2
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=test.caller GIT_CONFIG_VALUE_0=kept \
+  NPX_UPDATE='[ "$(git config test.caller)" = kept ] && [ "$GIT_CONFIG_COUNT" = 3 ]' run 1.12.2
+expect "呼び出し側の GIT_CONFIG_* を残す" "$RC $(cat "$NPX_LOG")" "0 $(with 1.12.2)"
+for v in x -1 08 '1 2'; do
+  fresh v2
+  GIT_CONFIG_COUNT=0 step capture
+  : > "$NPX_LOG"
+  RC=0
+  GIT_CONFIG_COUNT=$v TOKEN=dummy-write SOURCE_TOKEN='' SKILLS='' SKILLS_VERSION=1.12.2 step update || RC=update
+  expect "GIT_CONFIG_COUNT が [$v] なら npx を動かさずに失敗する" \
+    "$RC $(grep -c '^::error::.*GIT_CONFIG_COUNT' "$RT/update.log") $(wc -l < "$NPX_LOG" | tr -d ' ')" "update 1 0"
+done
 
 # --- update-external.yml の skills-version の条件式 ---
 expect "skills-version の行数" "$(grep -cE '^ +skills-version:' "$WORKFLOW")" 1
@@ -284,4 +348,4 @@ else
 fi
 
 echo "pass=$pass fail=$fail"
-[ "$fail" = 0 ] && [ "$pass" -ge 95 ]
+[ "$fail" = 0 ] && [ "$pass" -ge 226 ]
