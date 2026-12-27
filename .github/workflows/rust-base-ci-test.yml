@@ -53,3 +53,23 @@ jobs:
             *) sut_bash=$(command -v bash) ;;
           esac
           bash cargo-tool-install/tests/test.sh "${sut_bash}" cargo-tool-install/install.sh
+
+      # action.yml の配線（GITHUB_ACTION_PATH・出力・次の step への PATH）と実物の配布バイナリは、
+      # 上の偽コマンドの試験では通らないため、1 ツールだけ実際に導入して確かめる
+      - name: Install cargo-deny with cargo-tool-install
+        id: deny
+        uses: ./cargo-tool-install
+        with:
+          tool: cargo-deny
+          version: 0.20.2
+
+      - name: Verify the installed cargo-deny
+        shell: bash
+        env:
+          INSTALL_DIR: ${{ steps.deny.outputs.install-dir }}
+        run: |
+          set -euo pipefail
+          test -n "${INSTALL_DIR}"
+          test "$(command -v cargo-deny)" = "${INSTALL_DIR}/cargo-deny"
+          test "$(cargo deny --version)" = "cargo-deny 0.20.2"
+          test ! -e "${CARGO_HOME:-${HOME}/.cargo}/bin/cargo-deny"
