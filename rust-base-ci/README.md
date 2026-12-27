@@ -40,6 +40,9 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
 | `deny` | `cargo deny --locked check <deny-checks>` | `Cargo.toml` と `deny.toml` が存在する |
 | `rust-base-ci-complete` | 上記 4 ジョブが全て `success` であることを fail-closed 判定 | 常に実行（`always()`） |
 
+`rust-base-ci-complete` は `runner-label` が `macos-*` / `windows-*` のとき `ubuntu-latest` で動く
+（`result` を見るだけなので、その OS の同時実行枠と待ち行列を使わない）。それ以外は `runner-label` で動く。
+
 `skip-globs` を指定した PR で変更がすべて skip 対象のときは、`fmt` / `clippy` / `test` の
 cargo の step（toolchain のセットアップ・cache を含む）を skip し、ジョブは `success` で終わる。
 `deny` は常に実行する（「差分実行」節）。
@@ -158,7 +161,7 @@ with:
 
 | 名前 | 必須 | デフォルト | 説明 |
 |---|---|---|---|
-| `runner-label` | - | `gha-pool` | 全ジョブを実行する runner ラベル（public は `ubuntu-latest` 等）。`gha-pool` は汎用のセルフホストランナーのプール用ラベルで、付いたランナーが無いと待ち続ける。配列は渡せない |
+| `runner-label` | - | `gha-pool` | ジョブを実行する runner ラベル（public は `ubuntu-latest` 等。`macos-*` / `windows-*` のとき集約ジョブだけは `ubuntu-latest`）。`gha-pool` は汎用のセルフホストランナーのプール用ラベルで、付いたランナーが無いと待ち続ける。配列は渡せない |
 | `deny-checks` | - | `advisories licenses sources` | `cargo deny check` に渡すチェック名（空白区切り）。`advisories` / `bans` / `licenses` / `sources` のみ許容し、それ以外は fail-closed で拒否 |
 | `cargo-deny-version` | - | `0.20.2` | `cargo-deny` の固定バージョン（インストール後に厳密一致で検証する） |
 | `cache` | - | `false` | cargo レジストリ・`target` の cache を有効にする（オプトイン。`clippy` / `test` / `deny` が対象で、`fmt` は cache を持たない）。有効時、`clippy` / `test` は `CARGO_INCREMENTAL=0` を設定し incremental 成果物を生成せず、cache を保存する run では保存前に workspace メンバー成果物を prune する（キー版セグメント `v5`。key に rustc の版を含み、旧版へはフォールバックしない。「cache の構成」節参照） |

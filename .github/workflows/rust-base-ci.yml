@@ -1147,7 +1147,9 @@ jobs:
   # --------------------------------------------------
   rust-base-ci-complete:
     name: rust-base-ci-complete
-    runs-on: ${{ inputs.runner-label }}
+    # result を見るだけのジョブなので、呼び出し側が macOS・Windows の runner を指定しても Linux で動かし、
+    # その OS の同時実行枠と待ち行列を使わない。それ以外（Linux のホステッド・gha-pool など）は runner-label のまま。
+    runs-on: ${{ (startsWith(inputs.runner-label, 'macos-') || startsWith(inputs.runner-label, 'windows-')) && 'ubuntu-latest' || inputs.runner-label }}
     # 失敗・スキップ時にも必ず実行して fail-closed で判定する
     # （bare needs は skipped も success 扱いになるため、明示的に result を検査する）。
     if: ${{ always() }}
