@@ -41,6 +41,7 @@ rust-affected-test${TAB}rust-affected/**
 rust-affected-test${TAB}changed-paths/changed-paths.sh
 rust-affected-test${TAB}.github/workflows/rust-affected-test.yml
 rust-base-ci-test${TAB}rust-base-ci/**
+rust-base-ci-test${TAB}cargo-tool-install/**
 rust-base-ci-test${TAB}.github/workflows/rust-base-ci.yml
 rust-base-ci-test${TAB}.github/workflows/rust-base-ci-test.yml
 secret-scan-test${TAB}secret-scan/**
