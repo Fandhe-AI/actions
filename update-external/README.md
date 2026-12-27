@@ -161,10 +161,15 @@ PR の自動 close が始まる。close は取り消しの効く操作とはい�
 なお本ステップは `jq` を必須とする。不在時は先頭のガードが `::error` を出して失敗する
 （黙って「対象なし」で緑終了すると、有効化したつもりで 1 件も閉じない状態に気付けないため）。
 
-`node-version`（`24.19.0`）・`skills-version`（`1.5.22`）・`auto-merge-immediate-fallback`
+`node-version`（`24.19.0`）・`skills-version`（下記）・`auto-merge-immediate-fallback`
 （`'false'`）は **input にしていない**。ランタイムのサポート状況・CLI バージョン・
 fail-open の抑止はリポジトリ固有の事情ではなく、集中管理して一斉に更新すべき項目のため
 （各リポジトリの設定ミスで fail-open が復活する経路を作らない）。
+
+`skills-version` は `1.5.22`。ただし次の 5 リポジトリだけ、先行して `1.12.2` を使う（`github.repository` で判定。
+問題が無ければ全リポジトリを `1.12.2` に揃える）: `agent-org-ops`・`hobby-keyboard`・`local-server`・
+`fandhe-multi-platform`・`template-frontend-react_router`。`1.12.2` では `skills-lock.json` が version 2 になり、
+改変されたスキルを lock の版へ戻す手順も動く（`skills-update/README.md` の「注意事項」参照）。
 
 ## secrets
 

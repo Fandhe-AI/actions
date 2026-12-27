@@ -762,12 +762,14 @@ jobs:
           pr-title: 'chore: エージェントスキルを最新に更新'
           pr-labels: 'dependencies,automated'
           # skills CLI のバージョン固定。latest 追従だと上流リリースで挙動が
-          # 無告知に変わるため明示する。1.5.22 は固定時点の npm latest と同一
-          # （`npm view skills version` → 1.5.22 を 2026-08-16 に実測）。
+          # 無告知に変わるため明示する。
+          # 1.12.2 への切り替え（skills-lock.json の version 2 への移行）を、下の 5 リポで先に試す
+          # （2026-12-27 のオーナー判断）。ほかのリポは 1.5.22 のまま。github.repository は呼び出し側の
+          # リポジトリになる。毎日の同期 3 回分に問題が無ければ、一覧を外して全リポを '1.12.2' に揃える。
           # input 名は確認時点の action.yml で実在確認済み（未知の input は
           # 警告のみで job が緑のまま素通りし固定が無効化されるため要検証）。
           # node-version と同じく集中管理項目とし、呼び出し側では上書きさせない。
-          skills-version: '1.5.22'
+          skills-version: ${{ contains(fromJSON('["Fandhe-AI/agent-org-ops","Fandhe-AI/hobby-keyboard","Fandhe-AI/local-server","Fandhe-AI/fandhe-multi-platform","Fandhe-AI/template-frontend-react_router"]'), github.repository) && '1.12.2' || '1.5.22' }}
           # 更新対象スキルの限定。空（既定）なら composite action 側が全スキル更新へ倒す。
           # input 名は確認時点（commit fed9c07）の action.yml で実在確認済み
           # （未知の input は警告のみで job が緑のまま素通りするため、透過は必ず実在確認とセット）。

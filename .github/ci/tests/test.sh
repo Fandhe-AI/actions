@@ -149,6 +149,9 @@ path_case "rust-base-ci-test" .github/workflows/rust-base-ci-test.yml
 path_case "secret-scan-test" secret-scan/a/b
 path_case "secret-scan-test" .github/workflows/secret-scan.yml
 path_case "secret-scan-test" .github/workflows/secret-scan-test.yml
+path_case "skills-update-test" skills-update/action.yml
+path_case "skills-update-test" .github/workflows/update-external.yml
+path_case "skills-update-test" .github/workflows/skills-update-test.yml
 path_case "validate-manifests-test" scripts/a/b.py
 path_case "validate-manifests-test" .github/workflows/validate-manifests-test.yml
 
