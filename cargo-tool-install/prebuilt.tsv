@@ -1,0 +1,46 @@
+# cargo-tool-install が配布バイナリを使う組の一覧（タブ区切り: tool / version / platform / sha256 / url）。
+# ここに無い組（tool・version・platform のいずれか）は cargo install --locked でビルドする。
+# 行を足すときは、配布元の release asset を取得して SHA256 を計算し、release API の digest（あれば）と一致することを確かめる。
+cargo-deny	0.19.8	linux-x86_64	70e769ae3872e34d45132b17040859175e11401dc12dddb0303e0b8c7d088f3f	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.8/cargo-deny-0.19.8-x86_64-unknown-linux-musl.tar.gz
+cargo-deny	0.19.8	linux-aarch64	67ef48056523d27f58a527c5e49172bc24758f7b8147998d47219d45b181c354	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.8/cargo-deny-0.19.8-aarch64-unknown-linux-musl.tar.gz
+cargo-deny	0.19.8	macos-x86_64	dcd997dd8b7039015cd6f72d4feff64a21f5a6ec905e463751df80e70d82886c	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.8/cargo-deny-0.19.8-x86_64-apple-darwin.tar.gz
+cargo-deny	0.19.8	macos-aarch64	24bbdbe694f9b0cc00b721d94cbd5a8f967eb9a4d2ee99351aa246a69b33ae4f	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.8/cargo-deny-0.19.8-aarch64-apple-darwin.tar.gz
+cargo-deny	0.19.8	windows-x86_64	7db40a864ea299304e3a6c1d9f647fa8f554bb0353e181f63955b21c0dc57cd0	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.8/cargo-deny-0.19.8-x86_64-pc-windows-msvc.tar.gz
+cargo-deny	0.19.9	linux-x86_64	f1f8eedc2a3ac297c540873f93785d4104b102c0079506b2a6b3221b7ec956af	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.9/cargo-deny-0.19.9-x86_64-unknown-linux-musl.tar.gz
+cargo-deny	0.19.9	linux-aarch64	32580dcc2bc13fbeeb7c50edc38ef99c3b9ce9569a1d07a96e11b3b941f3e72e	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.9/cargo-deny-0.19.9-aarch64-unknown-linux-musl.tar.gz
+cargo-deny	0.19.9	macos-x86_64	3336724665a3aef124a9e4c79cb59968df36d21bfcda5ae596abe2a7874b1938	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.9/cargo-deny-0.19.9-x86_64-apple-darwin.tar.gz
+cargo-deny	0.19.9	macos-aarch64	be6fd555e910ac360e25cbef4f16ead47d87d2545fa07aa27223ef0f9af1a02c	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.9/cargo-deny-0.19.9-aarch64-apple-darwin.tar.gz
+cargo-deny	0.19.9	windows-x86_64	a0f2b3da55444f1a354fcbd20ce4b94981ab8193c1b674362d4761905f31ffd0	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.9/cargo-deny-0.19.9-x86_64-pc-windows-msvc.tar.gz
+cargo-deny	0.20.2	linux-x86_64	9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+cargo-deny	0.20.2	linux-aarch64	995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz
+cargo-deny	0.20.2	macos-x86_64	248da7f581724e470071990c088ffc55c811981715f4cbdb258621fb79f8b7a6	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-apple-darwin.tar.gz
+cargo-deny	0.20.2	macos-aarch64	fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz
+cargo-deny	0.20.2	windows-x86_64	975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc	https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-pc-windows-msvc.tar.gz
+cargo-nextest	0.9.154	linux-x86_64	20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1	https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-musl.tar.gz
+cargo-nextest	0.9.154	linux-aarch64	175cfa276c1a5f13e26ea45ff75fed7e97e22b38d06bcd1dd0645d9c420c6358	https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-aarch64-unknown-linux-musl.tar.gz
+cargo-nextest	0.9.154	macos-x86_64	0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8	https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-universal-apple-darwin.tar.gz
+cargo-nextest	0.9.154	macos-aarch64	0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8	https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-universal-apple-darwin.tar.gz
+cargo-nextest	0.9.154	windows-x86_64	f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40	https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.tar.gz
+cargo-audit	0.22.2	linux-x86_64	7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428	https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz
+cargo-audit	0.22.2	linux-aarch64	c6603814ddaa45e51263dafd31c0ac98808f688d26f7395804f9670b0fd599dd	https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-aarch64-unknown-linux-gnu-v0.22.2.tgz
+cargo-audit	0.22.2	macos-x86_64	847831323de932155b226ab60ee4a180e13e5d007a019f0d4b7b4d89a6de2ab2	https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-apple-darwin-v0.22.2.tgz
+cargo-audit	0.22.2	macos-aarch64	ec7ca4263769593df4d909be85b94a6b79efa2897be5d2bb8ebd516e823175af	https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-aarch64-apple-darwin-v0.22.2.tgz
+cargo-audit	0.22.2	windows-x86_64	0a7316540862c13d954f648917ceacca593747baed6eec180fafa590be2710ab	https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-pc-windows-msvc-v0.22.2.zip
+cargo-llvm-cov	0.8.7	linux-x86_64	967b5cc996c29d8baa52bbb4595ef1f53af35255af8e2036ddbc6468d7b523c7	https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz
+cargo-llvm-cov	0.8.7	linux-aarch64	b7bb2ad514166f3b19fc06874c577eefde0010e5ac571f9ae33ff45cd19a4785	https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-aarch64-unknown-linux-musl.tar.gz
+cargo-llvm-cov	0.8.7	macos-x86_64	288ce0cb976207a9a1ad5af4d7ec9a06c9af116727066fb2287df8d9d1026be9	https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-apple-darwin.tar.gz
+cargo-llvm-cov	0.8.7	macos-aarch64	3efee732ed7e9a653e20d96c930e0ec799901289cce90f46bb20f627e2c0d2e9	https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-aarch64-apple-darwin.tar.gz
+cargo-llvm-cov	0.8.7	windows-x86_64	56bce7aef6bf906af0fe025d2459f8be483d65ed4c105760671f9c92449c966d	https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-pc-windows-msvc.tar.gz
+cargo-hack	0.6.36	linux-x86_64	73af85f4bd5ae23420a9e21d345b68187f5983c3e164429ccc95b39d05b392ce	https://github.com/taiki-e/cargo-hack/releases/download/v0.6.36/cargo-hack-x86_64-unknown-linux-musl.tar.gz
+cargo-hack	0.6.36	linux-aarch64	27373f9c05dd92b5cd1eaa8804db99c79db97df4a62029a4fa2394fe07122df9	https://github.com/taiki-e/cargo-hack/releases/download/v0.6.36/cargo-hack-aarch64-unknown-linux-musl.tar.gz
+cargo-hack	0.6.36	macos-x86_64	2bc50a0ec53897d49579eb36502e070c8090b4047ec0f2751231d13d8e959ad9	https://github.com/taiki-e/cargo-hack/releases/download/v0.6.36/cargo-hack-x86_64-apple-darwin.tar.gz
+cargo-hack	0.6.36	macos-aarch64	19a03adc32ffb9777ecb8721789e49b538b659d006f08bcc54b2b174fea2c124	https://github.com/taiki-e/cargo-hack/releases/download/v0.6.36/cargo-hack-aarch64-apple-darwin.tar.gz
+cargo-hack	0.6.36	windows-x86_64	c79e8da6e54a1b99d50e2a7496b0b13da5bddb81924e2510b5f493337f36af4b	https://github.com/taiki-e/cargo-hack/releases/download/v0.6.36/cargo-hack-x86_64-pc-windows-msvc.tar.gz
+cargo-fuzz	0.13.2	linux-x86_64	b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c	https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz
+cargo-fuzz	0.13.2	macos-x86_64	27f1565e4d71b61ba57213e86feeb1a7adde0f6072b0bea6ffc6a1466f2e7853	https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-apple-darwin.tar.gz
+cargo-fuzz	0.13.2	windows-x86_64	c4282b9f938368f711c0d959e7fcf1cd52fc40e233425c334f16012f5a7457a8	https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-pc-windows-msvc.zip
+oha	1.15.0	linux-x86_64	86ab7fa2c1df23b3bbc53b73561ffa44a7a38ca08f0e10351df9522a5c4c3c61	https://github.com/hatoo/oha/releases/download/v1.15.0/oha-linux-amd64
+oha	1.15.0	linux-aarch64	72d5bf4575cede9f9277f93f097b904f893b0f0cd4d92f0869439b05e1403731	https://github.com/hatoo/oha/releases/download/v1.15.0/oha-linux-arm64
+oha	1.15.0	macos-x86_64	fc8ccb4126737aae85cc9fbc6f95b161bf8bbb676bf02d4bb6196ec02c709c36	https://github.com/hatoo/oha/releases/download/v1.15.0/oha-macos-amd64
+oha	1.15.0	macos-aarch64	70d7cb7c15ed3d5eb4b7d9a7e76f0a8ee32ba1f18f560acef3b28e8670b89bb0	https://github.com/hatoo/oha/releases/download/v1.15.0/oha-macos-arm64
+oha	1.15.0	windows-x86_64	cfd51293ba621eea0616848a78caf360855859364d2ea8e23df515d791c91383	https://github.com/hatoo/oha/releases/download/v1.15.0/oha-windows-amd64.exe

@@ -22,7 +22,7 @@ Fandhe-AI Organization 向けの再利用可能な GitHub Composite Actions・re
 
 | ディレクトリ | 形態 | 用途 |
 |---|---|---|
-| `cargo-tool-install/` | Composite Action | cargo ツールのバージョン固定（`--locked`）・冪等インストール |
+| `cargo-tool-install/` | Composite Action | cargo ツールのバージョン固定・冪等な導入（配布バイナリ + SHA256 検証、定義の無い組は `--locked` でビルド。版ごとのディレクトリへ置き `CARGO_HOME/bin` は書き換えない） |
 | `wasm-tool-install/` | Composite Action | `wasm-bindgen-cli` / `wasm-pack` のバージョン固定 + SHA256 検証 + atomic install（rename）による冪等導入 |
 | `rust-toolchain-setup/` | Composite Action | self-hosted runner 上での rustup 自己修復と `rust-toolchain.toml` へのツールチェーン同期（`components` で追加コンポーネントを冪等インストール。先頭で github.com 向け stale credential（`http.extraheader`、スコープ付き・host 非限定とも）を空値でリセットするだけのジョブ専用オーバーレイ（元 config を `[include]` で取り込む）を `GIT_CONFIG_GLOBAL` で以降のステップにのみ適用し、runner ホストの実 global config・extraheader の値そのものには一切触れずに公開 repo への匿名 fetch の 401 混入を防ぐガードを既定有効で実施） |
 | `post-comment/` | Composite Action | Issue/PR へのコメント投稿（`gh issue comment`） |

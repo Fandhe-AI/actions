@@ -10,7 +10,7 @@
 #     workflow の step と 1 字も違わないこと（run・with・env・uses を含む。コメント行と空行は比べない）。集約ジョブは
 #     コメントを含めて変更前と完全に同じこと。deny ジョブはこの比較の対象外（skip の判定が無いことは常に検査する）
 # 新しい step の run（affected-mode の検証・範囲を絞った cargo test・通知）は、取り出して偽の cargo で実行する。
-# deny の cargo-deny の導入の run は、偽の rustup と cargo で実行する。
+# deny の cargo-deny の導入は cargo-tool-install への委譲の形を確かめる（動作は cargo-tool-install/tests/test.sh）。
 # 実際に step が skip されてジョブが success になることは、GitHub の上で動かして確かめる（このテストの対象外）。
 # shellcheck disable=SC2016 # 展開させない文字列（偽コマンドの本文とテストの入力）を単一引用符で書く
 set -uo pipefail
@@ -374,66 +374,21 @@ for job in $JOBS; do
   expect "$job: 通知は 1 行" "$(grep -c . "$LOG")" 1
 done
 
-# ---- deny: cargo-deny の導入 ----
-# 導入済みの stable は更新せず、無いときだけ導入する。偽の rustup と cargo は呼び出しを REC に残す
-mkdir -p "$ROOT/deny" || exit 2
-cat > "$ROOT/deny/rustup" <<'EOF' || exit 2
-#!/bin/sh
-echo "rustup $*" >> "$RBC_REC"
-case "$1 $2" in
-  "run stable")
-    [ -e "$RBC_STATE/stable" ] || exit 1
-    if [ "$3" = cargo ] && [ -e "$RBC_STATE/no-cargo" ]; then exit 1; fi
-    echo "$3 1.100.0" ;;
-  "toolchain install")
-    [ ! -e "$RBC_STATE/install-fails" ] || exit 1
-    : > "$RBC_STATE/stable" ;;
-esac
-EOF
-cat > "$ROOT/deny/cargo" <<'EOF' || exit 2
-#!/bin/sh
-if [ "$1" = deny ]; then
-  [ -e "$RBC_STATE/deny" ] && echo "cargo-deny 0.20.2"
-  exit 0
-fi
-echo "cargo[${RUSTUP_TOOLCHAIN:-}] $*" >> "$RBC_REC"
-[ -z "${RBC_FAIL:-}" ] || exit 101
-: > "$RBC_STATE/deny"
-EOF
-chmod +x "$ROOT/deny/rustup" "$ROOT/deny/cargo" || exit 2
-run_of deny "Ensure cargo-deny (build with dedicated stable toolchain)" > "$ROOT/steps/deny.sh"
-[ -s "$ROOT/steps/deny.sh" ] || ng "run を取り出せない: deny"
-
-deny_case() { # 名前 状態のファイル（空白区切り） cargo install の失敗（空か 1）
-  rm -rf "$ROOT/state"
-  mkdir -p "$ROOT/state" || exit 2
-  local f
-  for f in $2; do : > "$ROOT/state/$f"; done
-  run_step "$ROOT/steps/deny.sh" PATH="$ROOT/deny:$SYS_PATH" VERSION=0.20.2 RBC_STATE="$ROOT/state" RBC_FAIL="$3"
-}
-BUILD='cargo[stable] install --locked --force cargo-deny@0.20.2'
-deny_case "導入済みの cargo-deny" "deny" ""
-expect "cargo-deny が導入済みなら rustup を呼ばない" "$RC:$(cat "$REC")" "0:"
-deny_case "stable あり" "stable" ""
-expect "導入済みの stable は更新しない" "$RC:$(cat "$REC")" "0:rustup run stable rustc --version
-rustup run stable cargo --version
-$BUILD"
-deny_case "stable なし" "" ""
-expect "stable が無ければ導入する" "$RC:$(cat "$REC")" "0:rustup run stable rustc --version
-rustup toolchain install stable --profile minimal
-rustup run stable rustc --version
-$BUILD"
-deny_case "cargo の無い stable" "stable no-cargo" ""
-expect "cargo が動かなければ導入する" "$RC:$(grep -c '^rustup toolchain install stable --profile minimal$' "$REC")" "0:1"
-deny_case "stable の導入失敗" "install-fails" ""
-expect "stable の導入に失敗したらビルドしない" "$RC:$(grep -c '^cargo' "$REC")" "1:0"
-deny_case "ビルド失敗" "stable" 1
-expect "cargo install の失敗で止まる" "$RC:$(grep -c '^::error::cargo-deny のインストールに失敗しました' "$LOG")" "1:1"
-expect "失敗しても stable を更新しない" "$(grep -c 'toolchain install' "$REC")" 0
+# ---- deny: cargo-deny の導入は cargo-tool-install に委譲する ----
+# 導入の動作（stable を更新しない・失敗で止まる）は cargo-tool-install/tests/test.sh で検査する
+install_b=$(block_of "$WORKFLOW" deny "Ensure cargo-deny")
+expect "deny の cargo-deny の導入" "$install_b" "      - name: Ensure cargo-deny
+        if: steps.detect.outputs.has_deny == 'true'
+        uses: Fandhe-AI/actions/cargo-tool-install@latest
+        with:
+          tool: cargo-deny
+          version: \${{ inputs.cargo-deny-version }}
+          build-toolchain: stable"
+expect "cargo-deny を共有の CARGO_HOME/bin へ入れない" "$(grep -v '^[ ]*#' "$WORKFLOW" | grep -c -e '\.cargo/bin' -e 'cargo install')" 0
 
 # 取り出した run を shellcheck にかける（入っていれば）
 if command -v shellcheck > /dev/null 2>&1; then
-  for f in mode scoped full notice deny; do
+  for f in mode scoped full notice; do
     if shellcheck -s bash "$ROOT/steps/$f.sh" > "$LOG" 2>&1; then ok; else ng "shellcheck: $f"; cat "$LOG"; fi
   done
 else

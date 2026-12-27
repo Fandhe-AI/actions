@@ -1,19 +1,25 @@
 # cargo-tool-install
 
-cargo ツール（`cargo install` で導入するバイナリ crate）をバージョン固定・冪等にインストールする Composite Action。
+cargo ツール（バイナリ crate）をバージョン固定・冪等に導入する Composite Action。
 
 `<コマンド> --version` の出力からバージョンを取り出して指定バージョンと**厳密一致**で比較し、
-未導入または版不一致の場合のみ `cargo install --locked <tool>@<version>` を実行します。
-導入済み・版一致の場合はインストールをスキップするため、self-hosted runner のような
-永続環境で繰り返し実行しても高速に完了します（冪等）。インストール後にも同じ判定で
-バージョンを再検証し、期待値と一致しない場合はエラーで失敗します（fail-closed）。
+導入済み・版一致なら何もしません。未導入または版不一致のときは次の順で導入します。
+
+1. [`prebuilt.tsv`](prebuilt.tsv) に (tool, version, OS-arch) の行があれば、配布元の release asset を取得して
+   **SHA256 を検証**し、展開します。取得・検証・展開のどれが失敗してもジョブは失敗します
+   （ソースビルドへは落としません）
+2. 行が無ければ `cargo install --locked` でビルドします
+
+どちらも `~/.local/share/cargo-tool-install/<tool>/<version>-<platform>/` に置き、そのディレクトリを PATH の先頭へ
+足します（後続のステップに効きます）。**共有の `CARGO_HOME/bin` は書き換えません**（runner の `/opt/cargo` は
+リポジトリ間で共有され、版の違う呼び出し元が上書きし合うため）。導入後にもバージョンを再検証し、
+期待値と一致しなければエラーで失敗します（fail-closed）。
 
 ## 前提条件
 
 - runner に Rust ツールチェーン（`cargo`）が導入済みであること
-- crates.io へアクセスできること（初回インストール時・版不一致時のみ）
-- self-hosted runner での利用を想定（GitHub ホステッドランナーでは毎回フルインストールが
-  走るため、キャッシュ戦略の併用を推奨）
+- 配布バイナリは github.com、ソースビルドは crates.io へアクセスできること（導入が要るときのみ）
+- ソースビルドになる組を GitHub ホステッドランナーで使うと毎回ビルドするため、定義の追加かキャッシュを検討する
 
 ## セットアップ
 
@@ -102,6 +108,13 @@ crate 名とコマンド名が異なるツールは `binary-name` で明示し�
 | `tool` | Yes | - | crates.io のクレート名（例: `cargo-nextest`, `oha`） |
 | `version` | Yes | - | 固定するバージョン（semver 形式、厳密一致で判定） |
 | `binary-name` | No | `tool` と同じ | 導入後に呼び出すコマンド名。`cargo-` 始まりはサブコマンド形式（`cargo <name> --version`）で確認する |
+| `build-toolchain` | No | 空（呼び出し側の toolchain） | ソースビルドになるときに使う toolchain（例: `stable`。無ければ導入し、導入済みは更新しない） |
+
+## Outputs
+
+| 名前 | 説明 |
+|---|---|
+| `install-dir` | PATH に足した版ごとのディレクトリ（導入済みでスキップしたときは空） |
 
 ## 参照バージョン（`@latest`）
 
@@ -111,14 +124,19 @@ crate 名とコマンド名が異なるツールは `binary-name` で明示し�
 
 ## 注意事項
 
-- **サプライチェーン**: crates.io からバージョン固定（`--locked` で Cargo.lock 準拠）で
-  取得します。バージョンを更新する際は changelog・依存差分を確認してから固定値を
-  変更してください
-- **厳密一致判定**: バージョン比較は前方一致ではなく厳密一致です。`1.15` のような
-  部分指定はできません（semver 3 要素で指定してください）
-- **crates.io に存在しないバージョン**: 存在しないバージョンを指定すると
-  `cargo install` が失敗します（例: oha に `1.9.1` は存在しない）。crates.io で
-  公開済みバージョンを確認してから指定してください
-- **PATH の前提**: `~/.cargo/bin` が PATH に含まれている必要があります（rustup 標準
-  セットアップでは含まれます）。インストール後の再検証で版不一致になる場合は、
-  PATH 上に別経路で導入された同名バイナリが優先されていないか確認してください
+- **配布バイナリの定義を足すとき**: 配布元の release asset を取得して SHA256 を計算し、release API の `digest`
+  （あれば）と一致することを確かめてから `prebuilt.tsv` に行を足す
+- **サプライチェーン**: 配布バイナリは表に固定した URL と SHA256、ソースビルドは crates.io の固定版
+  （`--locked`）から取得する。版を上げるときは changelog・依存差分を確認する
+- **厳密一致判定**: バージョン比較は前方一致ではなく厳密一致。`1.15` のような部分指定はできない
+- **crates.io に存在しないバージョン**: 定義の無い版はビルドするので、存在しない版は `cargo install` が失敗する
+- **`CARGO_HOME/bin` に依存しない**: 導入先は `CARGO_HOME/bin` ではないため、`~/.cargo/bin/<tool>` を直接参照・
+  cache する呼び出し側は、コマンド名（PATH 経由）か `install-dir` output を使う
+
+## テスト
+
+```bash
+bash cargo-tool-install/tests/test.sh "$(command -v bash)" cargo-tool-install/install.sh
+```
+
+通信もビルドもしない。`.github/workflows/rust-base-ci-test.yml` が実行する。

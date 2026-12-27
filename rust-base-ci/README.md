@@ -14,9 +14,8 @@ Rust リポジトリのベースライン品質ゲート（`cargo fmt` / `cargo 
   CI を落とさない）。`cargo deny` は `deny.toml` も揃っている場合のみ実行する
 - rustup セットアップは [`rust-toolchain-setup`](../rust-toolchain-setup/) に委譲し、
   **バージョン固定・冪等・runner のグローバル状態を汚さない**方針を 1 箇所へ集約している。
-  `cargo-deny` はバージョン固定・冪等のインライン導入とし、**呼び出し側の
-  `rust-toolchain.toml` とは独立した stable ツールチェーンでビルドする**
-  （`cargo-deny` の MSRV が呼び出し側の固定チャネルより新しい場合の失敗を避けるため）
+  `cargo-deny` は [`cargo-tool-install`](../cargo-tool-install/) でバージョン固定・冪等に導入する
+  （配布バイナリ + SHA256 検証。共有の `CARGO_HOME/bin` は書き換えない）
 - 使用する外部 action はすべてコミット SHA 固定
 - cache はオプトイン（`cache: true`）。workspace が永続する self-hosted runner では
   通常不要なため既定は無効。対象は `clippy` / `test` / `deny` ジョブで、`fmt` ジョブは
@@ -70,11 +69,10 @@ cargo の step（toolchain のセットアップ・cache を含む）を skip �
    （移行元 `ci.yml` の `--default-toolchain stable` からの挙動差分）
 3. `cargo deny` を有効にする場合、リポジトリルートに `deny.toml` が存在すること
    （不在時は `deny` ジョブが `success` のまま skip される）。`cargo-deny` 本体は
-   `rust-toolchain.toml` の固定チャネルではなく、runner の **stable**
-   でビルドされる（`cargo-deny` 0.20.x の MSRV は 1.88.0 であり、呼び出し側がそれより
-   古いチャネルを固定していてもインストールが失敗しないようにするため）。導入済みの stable は
-   更新せずそのまま使い、無いときだけ導入する。導入済みの stable が MSRV より古いと
-   `deny` ジョブは失敗するので、runner の stable を更新する（self-hosted はイメージの作り直し）。
+   配布バイナリを取得する。`cargo-tool-install` に配布バイナリの定義が無い版・OS では、
+   `rust-toolchain.toml` の固定チャネルではなく runner の **stable** でビルドする（`cargo-deny` 0.20.x の
+   MSRV は 1.88.0 であり、呼び出し側がそれより古いチャネルを固定していても失敗しないようにするため）。
+   導入済みの stable は更新せずそのまま使い、無いときだけ導入する。
    `cargo deny check` 自体は呼び出し側の `rust-toolchain.toml` の toolchain で実行される
 4. runner が利用可能であること。private リポジトリは既定の `gha-pool`（汎用のセルフホスト
    ランナーのプール用ラベル。セルフホストランナーに `gha-pool` を付けておく）、public リポジトリは
@@ -290,7 +288,7 @@ jobs:
 |---|---|---|
 | `clippy` / `test` | `~/.cargo/registry/index`・`~/.cargo/registry/cache`・`~/.cargo/git/db`・`target` | `<cache-key-prefix>-<os>-<job>-v5-<rustc の release>-<commit-hash 先頭 12 桁>-<Cargo.lock hash>` |
 | `deny` | `~/.cargo/registry/index`・`~/.cargo/registry/cache`・`~/.cargo/git/db`（`target` は含まない） | `<cache-key-prefix>-<os>-deny-<Cargo.lock hash>` |
-| `deny`（cargo-deny 本体） | `~/.cargo/bin/cargo-deny` | `<cache-key-prefix>-<os>-<arch>-<ImageOS>-cargo-deny-<cargo-deny-version>`（self-hosted で `ImageOS` が無い場合は `unknown`） |
+| `deny`（cargo-deny 本体） | `~/.local/share/cargo-tool-install/cargo-deny` | `<cache-key-prefix>-<os>-<arch>-<ImageOS>-cargo-deny-<cargo-deny-version>`（self-hosted で `ImageOS` が無い場合は `unknown`） |
 
 `fmt` ジョブは `cache: true` でも cache を restore・保存しない。`cargo fmt` は
 依存の取得もビルドもせず `~/.cargo/registry`・`target` を作らない。そのため以前の
@@ -332,11 +330,10 @@ main の push だけが保存し、PR は main の cache を restore（exact hit
 部分復元（clippy 33 秒・test 173 秒）と自 PR の cache からの部分復元（clippy 45 秒・test 186 秒）で
 自 PR の cache による短縮は見られなかった。依存を大きく追加する PR では差が出得る）。
 
-`deny` ジョブは `cargo-deny` のバイナリも cache する。導入は毎回ソースビルドで約 85 秒かかり
-（同実測でジョブ 96 秒中 84 秒）、key は `Cargo.lock` に依存しないため PR・main で 1 つを共有する。
+`deny` ジョブは `cargo-deny` の導入先も cache し、hosted runner では毎回のダウンロード（配布バイナリの定義が
+無い版ではソースビルド）を省く。key は `Cargo.lock` に依存しないため PR・main で 1 つを共有する。
 復元後は導入ステップのバージョン完全一致判定で導入がスキップされる。runner イメージ（`ImageOS`）を
-key に含めるのは、新しいイメージの glibc でビルドしたバイナリが別イメージで動かない場合に、壊れた
-blob への exact hit が続いて毎回ソースビルドへ戻るのを避けるため。
+key に含めるのは、新しいイメージの glibc でビルドしたバイナリが別イメージで動かない場合に備えるため。
 
 `restore-keys` は同じ prefix の前方一致。`clippy` / `test` は同じ rustc の `v5` だけを拾い、
 旧版へはフォールバックしない（`deny` はバージョンセグメントを持たない）。
@@ -445,8 +442,8 @@ gh api repos/actions/cache/git/tags/<tag-object-sha> --jq '.object.sha'
 `skip-globs` / `affected-mode` の部分は `rust-base-ci/tests/test.sh` で検査する。式（`if:` と `${{ }}`）は手元で
 評価できないので、新しい step の実行条件が既定の input で必ず偽になる形か、既存の step に足した条件が既定で
 必ず真になる形（skip された step の output は空）かを構造で確かめ、新しい step の `run` は取り出して偽の `cargo` で
-実行する。`deny` ジョブの `cargo-deny` の導入の `run` は、偽の `rustup` と `cargo` で実行し、導入済みの stable を
-更新しないことを確かめる。`rust-base-ci/` か本 workflow を変更した PR では `.github/workflows/rust-base-ci-test.yml` が、main への push では
+実行する。`deny` ジョブの `cargo-deny` の導入は `cargo-tool-install` への委譲の形を確かめる（導入済みの stable を
+更新しないことなどの動作は、同じ workflow が実行する `cargo-tool-install/tests/test.sh` が確かめる）。`rust-base-ci/` か本 workflow を変更した PR では `.github/workflows/rust-base-ci-test.yml` が、main への push では
 `.github/workflows/main-full-check.yml` が、ubuntu（bash 5）と macOS（`/bin/bash` 3.2。macOS は main への push だけで、PR では ubuntu だけ）で実行する（必須チェックにはしない）。手元では次のように実行する。
 3 つ目の引数に変更前の workflow を渡すと、新しい step と足した条件・`fetch-depth` を外した残りが変更前と
 1 字も違わないこと（既定の input で実行する内容が同じこと）も確かめる（`deny` ジョブはこの比較の対象外）。

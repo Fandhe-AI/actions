@@ -42,3 +42,14 @@ jobs:
             *) sut_bash=$(command -v bash) ;;
           esac
           bash rust-base-ci/tests/test.sh "${sut_bash}" .github/workflows/rust-base-ci.yml
+
+      # deny ジョブが使う cargo-tool-install の導入（配布バイナリの検証・ソースビルドへの切り替え）
+      - name: Run cargo-tool-install tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -s)" in
+            Darwin) sut_bash=/bin/bash ;;
+            *) sut_bash=$(command -v bash) ;;
+          esac
+          bash cargo-tool-install/tests/test.sh "${sut_bash}" cargo-tool-install/install.sh
