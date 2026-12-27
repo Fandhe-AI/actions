@@ -3,7 +3,7 @@
 # （runner の /opt/cargo はリポジトリ間で共有され、版の違う呼び出し元が上書きし合うため）。
 # prebuilt.tsv に組があれば配布バイナリを SHA256 検証して置き、無ければ cargo install --locked でビルドする。
 #
-# 入力（環境変数）: TOOL / VERSION / BINARY_NAME / BUILD_TOOLCHAIN / INSTALL_ROOT / GITHUB_PATH / GITHUB_OUTPUT
+# 入力（環境変数）: TOOL / VERSION / BINARY_NAME / BUILD_TOOLCHAIN / GITHUB_PATH / GITHUB_OUTPUT
 set -euo pipefail
 
 TOOL="${TOOL:-}"
@@ -72,7 +72,7 @@ case "$(uname -m)" in
 esac
 platform="${os}-${arch}"
 
-share_dir="${INSTALL_ROOT:-${HOME}/.local/share/cargo-tool-install}/${TOOL}"
+share_dir="${HOME}/.local/share/cargo-tool-install/${TOOL}"
 dest="${share_dir}/${VERSION}-${platform}"
 
 # cargo はサブコマンドを探すとき、CARGO_HOME/bin が PATH に無いと PATH より先に見る。
@@ -92,6 +92,9 @@ for d in "${path_add[@]}"; do
 done
 export PATH
 
+exe=""
+if [ "${os}" = windows ]; then exe=".exe"; fi
+
 export_path() {
   local d
   for d in "${path_add[@]}"; do
@@ -103,7 +106,7 @@ export_path() {
   printf 'install-dir=%s\n' "${dest}" >> "${GITHUB_OUTPUT}"
 }
 
-if [ -x "${dest}/${binary}" ] && [ "$(get_installed_version)" = "${VERSION}" ]; then
+if [ -x "${dest}/${binary}${exe}" ] && [ "$(get_installed_version)" = "${VERSION}" ]; then
   export_path
   echo "${TOOL} ${VERSION} (${platform}) は導入済み。ダウンロードをスキップします"
   exit 0
@@ -140,8 +143,6 @@ if [ -n "${entry}" ]; then
     exit 1
   fi
   mkdir -p "${tmp}/extract" "${stage}"
-  exe=""
-  [ "${os}" = windows ] && exe=".exe"
   case "${archive}" in
     *.tar.gz | *.tgz) tar -xzf "${archive}" -C "${tmp}/extract" ;;
     *.zip)
@@ -171,13 +172,15 @@ else
       rustc_version="$(rustup run "${BUILD_TOOLCHAIN}" rustc --version)"
     fi
     echo "ビルドに使う ${BUILD_TOOLCHAIN}: ${rustc_version}"
-    export RUSTUP_TOOLCHAIN="${BUILD_TOOLCHAIN}"
   fi
-  if ! cargo install --locked --root "${tmp}" "${TOOL}@${VERSION}"; then
+  # 指定の toolchain はこのビルドにだけ効かせる（呼び出し側の RUSTUP_TOOLCHAIN は残す）
+  if ! (
+    if [ -n "${BUILD_TOOLCHAIN}" ]; then export RUSTUP_TOOLCHAIN="${BUILD_TOOLCHAIN}"; fi
+    cargo install --locked --root "${tmp}" "${TOOL}@${VERSION}"
+  ); then
     echo "::error::${TOOL} のインストールに失敗しました。直前のログが rustc の版の不足を示す場合は runner の toolchain を更新してください（self-hosted はイメージの作り直し）"
     exit 1
   fi
-  unset RUSTUP_TOOLCHAIN
 fi
 
 # ディレクトリごと rename して置く。並列のジョブが先に置いていたら、その成果物を使う

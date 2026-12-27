@@ -38,4 +38,6 @@ runs:
         BINARY_NAME: ${{ inputs.binary-name }}
         BUILD_TOOLCHAIN: ${{ inputs.build-toolchain }}
       shell: bash
-      run: bash "${GITHUB_ACTION_PATH}/install.sh"
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/install.sh"

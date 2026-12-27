@@ -81,6 +81,7 @@ cat > "$ROOT/fake/cargo" <<'EOS'
 #!/bin/sh
 if [ "$1" != install ]; then
   sub=$1; shift
+  [ -z "${NEED_TC:-}" ] || [ "${RUSTUP_TOOLCHAIN:-}" = "$NEED_TC" ] || exit 1
   command -v "cargo-$sub" > /dev/null 2>&1 || exit 101
   exec "cargo-$sub" "$@"
 fi
@@ -206,6 +207,14 @@ expect "stable の導入に失敗したらビルドしない" "$RC:$(grep -c '^c
 build_case "ビルド失敗" "stable" 1
 expect "cargo install の失敗で止まる" "$RC:$(grep -c '^::error::cargo-fake のインストールに失敗しました' "$LOG")" "1:1"
 expect "失敗しても stable を更新しない" "$(grep -c 'toolchain install' "$REC")" 0
+
+# 呼び出し側の RUSTUP_TOOLCHAIN はビルド後の版の確認にも残す
+reset "stable"
+run TOOL=cargo-fake VERSION=1.2.3 FAKE_OS=Darwin RUSTUP_TOOLCHAIN=pinned NEED_TC=pinned
+expect "呼び出し側の toolchain を残す" "$RC:$(cat "$REC")" "0:cargo[pinned] install --locked --root cargo-fake@1.2.3"
+reset "stable"
+run TOOL=cargo-fake VERSION=1.2.3 FAKE_OS=Darwin RUSTUP_TOOLCHAIN=pinned NEED_TC=pinned BUILD_TOOLCHAIN=stable
+expect "build-toolchain はビルドにだけ効く" "$RC:$(grep -c '^cargo\[stable\] install' "$REC")" "0:1"
 
 # ---- 入力の検証 ----
 input_case() { # 名前 代入...
