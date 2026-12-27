@@ -166,10 +166,18 @@ PR の自動 close が始まる。close は取り消しの効く操作とはい�
 fail-open の抑止はリポジトリ固有の事情ではなく、集中管理して一斉に更新すべき項目のため
 （各リポジトリの設定ミスで fail-open が復活する経路を作らない）。
 
-`skills-version` は `1.5.22`。ただし次の 5 リポジトリだけ、先行して `1.12.2` を使う（`github.repository` で判定。
-問題が無ければ全リポジトリを `1.12.2` に揃える）: `agent-org-ops`・`hobby-keyboard`・`local-server`・
-`fandhe-multi-platform`・`template-frontend-react_router`。`1.12.2` では `skills-lock.json` が version 2 になり、
-改変されたスキルを lock の版へ戻す手順も動く（`skills-update/README.md` の「注意事項」参照）。
+`skills-version` は `1.5.22`。ただし Actions 変数 `SKILLS_CLI_PILOT` が `true` のリポジトリだけ、先行して
+`1.12.2` を使う。`1.12.2` では `skills-lock.json` が version 2 になり、改変されたスキルを lock の版へ戻す手順も動く
+（`skills-update/README.md` の「注意事項」参照）。
+
+- **変数の意味**: 先行に入るかどうかだけを決める。版は workflow に固定してあり、変数では選べない。変数が無い・`true`
+  以外（空・`false`・`1`・`yes` など）のときは `1.5.22` になる。GitHub の式は文字列の大文字と小文字を区別しないので、
+  `True` や `TRUE` は `true` と同じ扱いになる
+- **置き方**: 管理者が、選んだリポジトリだけに見える組織変数（Repository access を Selected repositories にする）として
+  置く。reusable workflow の中の `vars` は、呼び出し側のリポジトリの変数になる
+  （[Variables reference](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)）
+- **戻し方**: 変数を消すか、対象のリポジトリから外す。次の同期から `1.5.22` になる。lock は戻さなくてよい
+- **全リポジトリを `1.12.2` に揃えるとき**: workflow の式を外して `'1.12.2'` に固定し、変数も消す
 
 ## secrets
 

@@ -152,8 +152,8 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 | `source-token` | No | `` (token を流用) | private なスキルソースリポジトリの取得に使うトークン |
 | `base-branch` | No | `main` | PR の向き先ブランチ |
 | `branch-prefix` | No | `chore/skills-update` | 自動生成するブランチ名の prefix。最終ブランチ名は `{prefix}-{YYYYMMDD}` (UTC) |
-| `skills` | No | `` (全スキル) | 更新対象のスキル名 (改行/カンマ/空白区切り) |
-| `skills-version` | No | `` (latest) | 使用する `skills` CLI のバージョン (npm semver) |
+| `skills` | No | `` (全スキル) | 更新対象のスキル名 (改行/カンマ/空白区切り)。指定すると、改変されたスキルの復元は行わない（[注意事項](#注意事項)参照） |
+| `skills-version` | No | `` (latest) | 使用する `skills` CLI のバージョン (npm semver)。`1.12.2` 以上の `X.Y.Z` のときだけ、更新のあとに改変されたスキルを lock の版へ戻す（[注意事項](#注意事項)参照） |
 | `commit-message` | No | `chore: エージェントスキルを最新に更新` | コミットメッセージ |
 | `pr-title` | No | `chore: エージェントスキルを最新に更新` | PR タイトル |
 | `pr-body` | No | 自動生成 | PR 本文。空時は変更サマリを自動挿入 |
@@ -169,7 +169,7 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 
 | 名前 | 説明 |
 |---|---|
-| `has-changes` | スキルに更新があったかどうか (`true`/`false`) |
+| `has-changes` | スキルに更新があったかどうか (`true`/`false`)。`skills-lock.json` の `commit` だけの差分は `false`（[注意事項](#注意事項)参照） |
 | `updated-skills` | 更新されたスキル名の一覧（改行区切り） |
 | `branch-name` | 自動生成したブランチ名 |
 | `pr-url` | 作成または更新した PR の URL |

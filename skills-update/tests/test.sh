@@ -262,20 +262,20 @@ expect "1.5.22 は復元の失敗の影響を受けない" "$RC/$CHANGED" 0/fals
 
 # --- update-external.yml の skills-version の条件式 ---
 expect "skills-version の行数" "$(grep -cE '^ +skills-version:' "$WORKFLOW")" 1
-expr_re="^ +skills-version: \\\$\{\{ contains\(fromJSON\('(\[[^']*\])'\), github\.repository\) && '([0-9.]+)' \|\| '([0-9.]+)' \}\}\$"
-if [[ "$(grep -E '^ +skills-version:' "$WORKFLOW")" =~ $expr_re ]]; then
-  list=${BASH_REMATCH[1]} yes=${BASH_REMATCH[2]} no=${BASH_REMATCH[3]}
-  expect "先行リポの一覧" "$(jq -r 'sort | .[]' <<< "$list" | tr '\n' ' ')" \
-    "Fandhe-AI/agent-org-ops Fandhe-AI/fandhe-multi-platform Fandhe-AI/hobby-keyboard Fandhe-AI/local-server Fandhe-AI/template-frontend-react_router "
-  # contains(配列, 値) は要素との一致（大文字・小文字を区別しない）
-  version_of() { jq -r --arg r "$1" --arg y "$yes" --arg n "$no" \
-    'if any(.[]; ascii_downcase == ($r | ascii_downcase)) then $y else $n end' <<< "$list"; }
-  for r in agent-org-ops hobby-keyboard local-server fandhe-multi-platform template-frontend-react_router; do
-    expect "条件式: $r" "$(version_of "Fandhe-AI/$r")" 1.12.2
-  done
-  for r in Fandhe-AI/actions Fandhe-AI/agent-cli-skills Fandhe-AI/fandhe-auth Fandhe-AI/fandhe-workshop \
-    Fandhe-AI/freelance-workos-app Fandhe-AI/local-server-x Fandhe-AI/agent-org other/local-server; do
-    expect "条件式: $r" "$(version_of "$r")" 1.5.22
+line=$(grep -E '^ +skills-version:' "$WORKFLOW")
+# 版は workflow に固定し、変数は先行に入るかどうかだけを決める。利用側のリポ名では分けない
+expect "条件式に利用側のリポ名が無い" "$(grep -ciE 'github\.|fromJSON|contains|Fandhe-AI|/' <<< "$line")" 0
+expr_re="^ +skills-version: \\\$\{\{ vars\.SKILLS_CLI_PILOT == '([^']*)' && '([0-9.]+)' \|\| '([0-9.]+)' \}\}\$"
+if [[ "$line" =~ $expr_re ]]; then
+  want=${BASH_REMATCH[1]} yes=${BASH_REMATCH[2]} no=${BASH_REMATCH[3]}
+  # GitHub の式の仕様: 文字列の == は大文字と小文字を区別しない。未設定の変数は空文字列になる
+  # （https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators）
+  version_of() { jq -nr --arg v "$1" --arg w "$want" --arg y "$yes" --arg n "$no" \
+    'if ($v | ascii_downcase) == ($w | ascii_downcase) then $y else $n end'; }
+  for v in true True TRUE; do expect "条件式: 変数が $v" "$(version_of "$v")" 1.12.2; done
+  expect "条件式: 変数が未設定・空" "$(version_of '')" 1.5.22
+  for v in false False 1 yes on 1.12.2 ' true' 'true '; do
+    expect "条件式: 変数が [$v]" "$(version_of "$v")" 1.5.22
   done
   calls "先行リポの版" "$yes" "$(with 1.12.2)"
   calls "ほかのリポの版" "$no" "$(only 1.5.22)"
@@ -284,4 +284,4 @@ else
 fi
 
 echo "pass=$pass fail=$fail"
-[ "$fail" = 0 ] && [ "$pass" -ge 96 ]
+[ "$fail" = 0 ] && [ "$pass" -ge 95 ]
