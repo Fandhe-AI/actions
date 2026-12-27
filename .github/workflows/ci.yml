@@ -1,7 +1,7 @@
 name: ci
 
 # PR の CI をこの workflow に集める（Fandhe-AI/actions#441）。
-# changes が変更パスから走らせるテストを決め、11 本の *-test.yml を workflow_call で呼び、
+# changes が変更パスから走らせるテストを決め、12 本の *-test.yml を workflow_call で呼び、
 # 集約ジョブ ci-complete が合否をまとめる。ruleset で必須にするのは ci-complete だけで、
 # 個別の check（<job ID> / …）は必須にしない。
 # 呼び出しの if は != 'false'。output が欠けたときは skip せずテストを走らせる（fail-closed）。
@@ -49,6 +49,7 @@ jobs:
       rust-affected-test: ${{ steps.select.outputs.rust-affected-test }}
       rust-base-ci-test: ${{ steps.select.outputs.rust-base-ci-test }}
       secret-scan-test: ${{ steps.select.outputs.secret-scan-test }}
+      skills-update-test: ${{ steps.select.outputs.skills-update-test }}
       validate-manifests-test: ${{ steps.select.outputs.validate-manifests-test }}
       skipped: ${{ steps.select.outputs.skipped }}
       reason: ${{ steps.select.outputs.reason }}
@@ -126,6 +127,11 @@ jobs:
     if: needs.changes.outputs.secret-scan-test != 'false'
     uses: ./.github/workflows/secret-scan-test.yml
 
+  skills-update-test:
+    needs: [changes]
+    if: needs.changes.outputs.skills-update-test != 'false'
+    uses: ./.github/workflows/skills-update-test.yml
+
   validate-manifests-test:
     needs: [changes]
     if: needs.changes.outputs.validate-manifests-test != 'false'
@@ -147,6 +153,7 @@ jobs:
       - rust-affected-test
       - rust-base-ci-test
       - secret-scan-test
+      - skills-update-test
       - validate-manifests-test
     # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
     runs-on: gha-light-public

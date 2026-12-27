@@ -1,0 +1,34 @@
+name: skills-update test
+
+# skills-update/action.yml の更新・lock への復元・変更の検出と、update-external.yml の skills-version の条件式を、
+# action.yml から取り出した run と偽の npx で検査する回帰テスト（skills-update/tests/test.sh。通信しない）。
+# action の run は bash 4.4 以上を前提にしている（空の配列の展開が、macOS の /bin/bash 3.2 では set -u で落ちる）ので、
+# main への push でも ubuntu（bash 5）だけで動かす。
+# 本リポジトリは public なので GitHub ホステッドの runner を使う（docs/runner-policy.md）。
+# PR では ci.yml が変更パスで判定して workflow_call で呼ぶ（対応表は .github/ci/select-tests.sh）。
+# この workflow の個別の check は ruleset の必須チェックにしない。必須にするのは ci.yml の集約ジョブ ci-complete だけ。
+
+# main への push では起動せず、main-full-check.yml が workflow_call で全部を呼ぶ（Fandhe-AI/actions#227）。
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: skills-update test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Run skills-update tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash skills-update/tests/test.sh "$(command -v bash)" skills-update/action.yml \
+            .github/workflows/update-external.yml

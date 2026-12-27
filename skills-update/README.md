@@ -5,6 +5,9 @@
 `schedule:` (cron) と組み合わせて定期実行することで、upstream のスキル更新を検知して自動的に PR を起票します。`submodule-update` のスキル版にあたります。
 
 > 内部では `npx skills update --project --yes` を実行し、`skills-lock.json` の `computedHash` 差分から更新されたスキルを特定します。
+>
+> `skills-version` が `1.12.2` 以上の `X.Y.Z` のときは、続けて `npx skills install --frozen-lockfile --agent universal` を実行し、
+> リポジトリ側で改変されたスキルを lock の版へ戻します（条件は[注意事項](#注意事項)参照）。
 
 ## 前提条件
 
@@ -149,8 +152,8 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 | `source-token` | No | `` (token を流用) | private なスキルソースリポジトリの取得に使うトークン |
 | `base-branch` | No | `main` | PR の向き先ブランチ |
 | `branch-prefix` | No | `chore/skills-update` | 自動生成するブランチ名の prefix。最終ブランチ名は `{prefix}-{YYYYMMDD}` (UTC) |
-| `skills` | No | `` (全スキル) | 更新対象のスキル名 (改行/カンマ/空白区切り) |
-| `skills-version` | No | `` (latest) | 使用する `skills` CLI のバージョン (npm semver) |
+| `skills` | No | `` (全スキル) | 更新対象のスキル名 (改行/カンマ/空白区切り)。指定すると、改変されたスキルの復元は行わない（[注意事項](#注意事項)参照） |
+| `skills-version` | No | `` (latest) | 使用する `skills` CLI のバージョン (npm semver)。`1.12.2` 以上の `X.Y.Z` のときだけ、更新のあとに改変されたスキルを lock の版へ戻す（[注意事項](#注意事項)参照） |
 | `commit-message` | No | `chore: エージェントスキルを最新に更新` | コミットメッセージ |
 | `pr-title` | No | `chore: エージェントスキルを最新に更新` | PR タイトル |
 | `pr-body` | No | 自動生成 | PR 本文。空時は変更サマリを自動挿入 |
@@ -166,7 +169,7 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 
 | 名前 | 説明 |
 |---|---|
-| `has-changes` | スキルに更新があったかどうか (`true`/`false`) |
+| `has-changes` | スキルに更新があったかどうか (`true`/`false`)。`skills-lock.json` の `commit` だけの差分は `false`（[注意事項](#注意事項)参照） |
 | `updated-skills` | 更新されたスキル名の一覧（改行区切り） |
 | `branch-name` | 自動生成したブランチ名 |
 | `pr-url` | 作成または更新した PR の URL |
@@ -205,6 +208,12 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 - スキルのソースに private リポジトリを含む場合は `GITHUB_TOKEN` では不足するため、ソースへの read 権限を持つ fine-grained PAT を `token`（または `source-token`）に渡してください
 - `npx skills update` は `--project` スコープで実行され、global（ユーザーレベル）スキルは更新しません
 - `skills-version` を指定しない場合は `skills` CLI の latest を都度取得します。再現性が必要なら明示的に pin してください
+- **改変されたスキルの復元**: `1.12.2` 以降の `update` は、上流が lock と同じスキルを入れ直さないため、リポジトリ側での改変が残ります。更新のあとに lock の版へ戻す手順を実行し、戻せないとき（上流で消えたスキルが改変されているときなど）はジョブを失敗させます。次の場合は復元しません（ログに notice を出します）
+  - `skills-version` が `1.12.2` より古い。または空（latest）・dist-tag・範囲・プレリリースで、動く版を入力から決められない
+  - `skills` で対象を絞っている（復元はスキルを選べず、対象外のスキルまで書き換えるため）
+  - `skills-lock.json` が無い、またはスキルが 0 件
+- **`commit` だけの差分は更新なし**: 作業ツリーの差分が `skills-lock.json` だけで、各スキルの `commit` の値のほかに違いが無いときは、`has-changes` を `false` にし、lock を更新前の内容へ戻します。`commit` が新しく付く・消えるときと、比較できないときは更新ありのままです
+- 更新と復元では `DISABLE_TELEMETRY=1` を設定し、`skills` CLI の利用統計と監査の送信を止めています
 - `base-branch` に branch protection がある場合、PR マージには追加のレビュー設定が必要
 - 同名ブランチに人間が直接 push している場合、`--force-with-lease` が失敗する可能性があります。自動更新専用のブランチ prefix を維持してください
 - **`GITHUB_TOKEN` で作成した PR は後続 workflow（`pull_request` トリガーの CI 等）を発火しません**（GitHub の再帰防止仕様）。このため `token: ${{ secrets.GITHUB_TOKEN }}` のまま `auto-merge` を使うと、(1) branch protection で必須ステータスチェックを要求している場合はチェックが永遠に走らず auto-merge した PR がキューに残り続ける、(2) 必須チェックが無い場合は CI 未実行のまま merge される、という不具合が起きます。**生成 PR で CI を走らせたい / 必須チェック付きで auto-merge したい場合は、fine-grained PAT もしくは `actions/create-github-app-token` で発行した GitHub App トークンを渡してください**（例5 参照）。本 Action は `auto-merge` 有効時に `GITHUB_TOKEN`（API ログインが `github-actions[bot]`）を検出すると `::warning::` を出します

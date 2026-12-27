@@ -51,6 +51,8 @@ jobs:
     uses: ./.github/workflows/rust-base-ci-test.yml
   secret-scan-test:
     uses: ./.github/workflows/secret-scan-test.yml
+  skills-update-test:
+    uses: ./.github/workflows/skills-update-test.yml
   validate-manifests:
     uses: ./.github/workflows/validate-manifests.yml
   validate-manifests-test:
@@ -70,6 +72,7 @@ jobs:
       - rust-affected-test
       - rust-base-ci-test
       - secret-scan-test
+      - skills-update-test
       - validate-manifests
       - validate-manifests-test
     # 軽量のジョブなので本 org の public 用の軽量ランナー（docs/runner-policy.md §3）
@@ -86,7 +89,7 @@ jobs:
           # success 以外（failure・cancelled・skipped）が 1 つでもあれば失敗にする。件数 0 も失敗にする
           total=$(jq 'length' <<<"${NEEDS_JSON}")
           bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"${NEEDS_JSON}")
-          if [ "${total}" -ne 12 ] || [ -n "${bad}" ]; then
+          if [ "${total}" -ne 13 ] || [ -n "${bad}" ]; then
             echo "::error::success 以外のジョブがある（対象 ${total} 件）"
             echo "${bad}"
             exit 1

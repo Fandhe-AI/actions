@@ -130,6 +130,8 @@ runs:
         SOURCE_TOKEN: ${{ inputs.source-token }}
         SKILLS: ${{ inputs.skills }}
         SKILLS_VERSION: ${{ inputs.skills-version }}
+        # skills CLI の利用統計と監査の送信を止める（更新と復元の両方に効く）
+        DISABLE_TELEMETRY: '1'
       run: |
         set -euo pipefail
 
@@ -174,6 +176,33 @@ runs:
         # -p: project スコープのみ / -y: scope プロンプトを抑止
         npx --yes "$PKG" update "${TARGETS[@]}" --project --yes
 
+        # 1.12.2 の update は、上流が lock と同じスキルを入れ直さないため、リポジトリ側での改変が残る
+        # (1.5.22 は毎回すべて入れ直すので戻る)。更新のあとに lock の版へ戻す。
+        # 復元するのは次をすべて満たすときだけ:
+        # - skills-version が 1.12.2 以上の X.Y.Z。1.5.22 は lock の hash の計算が違い、この手順を使えない。
+        #   空 (latest)・dist-tag・範囲指定は、動く版を入力から決められないので復元しない
+        # - skills の指定が無い。install はスキルを選べず、対象外のスキルまで書き換えるため
+        # - lock にスキルがある。0 件だと install が失敗する
+        restore_supported() {
+          local re='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+          [[ "$SKILLS_VERSION" =~ $re ]] || return 1
+          local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+          [ "$major" -eq 1 ] || { [ "$major" -gt 1 ]; return; }
+          [ "$minor" -eq 12 ] || { [ "$minor" -gt 12 ]; return; }
+          [ "$patch" -ge 2 ]
+        }
+        if ! restore_supported; then
+          echo "::notice::この skills-version では、改変されたスキルを lock へ戻す手順を実行しません"
+        elif [ "${#TARGETS[@]}" -gt 0 ]; then
+          echo "::notice::skills の指定があるため、改変されたスキルを lock へ戻す手順を実行しません"
+        elif [ ! -f skills-lock.json ] || [ "$(jq '.skills | length' skills-lock.json)" = 0 ]; then
+          echo "::notice::skills-lock.json にスキルが無いため、lock へ戻す手順を実行しません"
+        elif ! npx --yes "$PKG" install --frozen-lockfile --agent universal; then
+          # 上流で消えたスキルが改変されているときなど。改変を黙って残さないよう失敗させる
+          echo "::error::skills-lock.json の版への復元に失敗しました。上のログのスキルを確認してください"
+          exit 1
+        fi
+
     - name: Detect changes
       id: detect
       shell: bash
@@ -208,9 +237,40 @@ runs:
             [ -e "$p" ] && PATHSPECS+=("$p")
           done
         fi
+
+        # lock の commit (取得元の版の記録) だけが動いたか。スキルの中身は同じなので PR にしない。
+        # 1.12.2 は、実体が checkout に無いスキル (.gitignore で追跡外など) を入れ直すたびに commit を進める。
+        # 次をすべて確かめられたときだけ 0 を返す。確かめられなければ変更ありに倒す:
+        # - 作業ツリー全体の差分が skills-lock.json の中身だけ (未追跡・stage 済み・実行ビットの差分が無い)
+        # - 更新前の写しが HEAD の lock と同じ (更新の前からあった差分を見落とさない)
+        # - 更新の前後が、各スキルの commit の値を除いて同じ (キーの並びも見る)。commit が付いた・消えた
+        #   場合は変更あり (version 1 からの移行で commit が付く日は PR にする)
+        only_commit_changed() {
+          local before="$RUNNER_TEMP/skills-lock.before.json" status mode
+          status="$(git status --porcelain --untracked-files=all --ignore-submodules=none)" || return 1
+          [ "$status" = " M skills-lock.json" ] || return 1
+          mode="$(git diff --summary -- skills-lock.json)" || return 1
+          [ -z "$mode" ] || return 1
+          git show HEAD:skills-lock.json | cmp -s - "$before" || return 1
+          jq -ne --slurpfile before "$before" --slurpfile after skills-lock.json '
+            def commits: [.skills[] | select(has("commit")) | .commit];
+            def masked: .skills |= map_values(if has("commit") then .commit = "" else . end) | tojson;
+            def oid: type == "string" and test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z");
+            ($before | length) == 1 and ($after | length) == 1
+            and $before[0] != $after[0]
+            and ([$before[0], $after[0] | commits[]] | all(oid))
+            and ($before[0] | masked) == ($after[0] | masked)
+          ' >/dev/null 2>&1
+        }
+
         if [ -z "$(git status --porcelain -- "${PATHSPECS[@]}")" ]; then
           echo "has_changes=false" >> "$GITHUB_OUTPUT"
           echo "::notice::スキルに更新はありません"
+        elif only_commit_changed; then
+          # has-changes=false と作業ツリーを揃え、後の step に lock の差分を残さない
+          cp "$RUNNER_TEMP/skills-lock.before.json" skills-lock.json
+          echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::skills-lock.json の commit だけの差分のため、更新なしとして扱います"
         else
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
         fi

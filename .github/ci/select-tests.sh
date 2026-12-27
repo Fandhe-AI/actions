@@ -47,6 +47,9 @@ rust-base-ci-test${TAB}.github/workflows/rust-base-ci-test.yml
 secret-scan-test${TAB}secret-scan/**
 secret-scan-test${TAB}.github/workflows/secret-scan.yml
 secret-scan-test${TAB}.github/workflows/secret-scan-test.yml
+skills-update-test${TAB}skills-update/**
+skills-update-test${TAB}.github/workflows/update-external.yml
+skills-update-test${TAB}.github/workflows/skills-update-test.yml
 validate-manifests-test${TAB}scripts/**
 validate-manifests-test${TAB}.github/workflows/validate-manifests-test.yml"
 
