@@ -206,6 +206,7 @@ repository variables（Settings → Secrets and variables → Actions → Variab
 
 - ブランチ名は `{branch-prefix}-{YYYYMMDD}` 形式で **自動生成** (UTC 日付)。同日中の再実行では `--force-with-lease` で既存ブランチを上書きし、既存 PR を更新します。日をまたぐと新しい PR が起票されます
 - スキルのソースに private リポジトリを含む場合は `GITHUB_TOKEN` では不足するため、ソースへの read 権限を持つ fine-grained PAT を `token`（または `source-token`）に渡してください
+- スキルの取得に使うトークンは、更新のステップの中だけで、環境変数 `GIT_CONFIG_*`（git 2.31 以降）と `GH_TOKEN` / `GITHUB_TOKEN` で渡します。global の git 設定には書かないので、後続のステップやジョブには残りません
 - `npx skills update` は `--project` スコープで実行され、global（ユーザーレベル）スキルは更新しません
 - `skills-version` を指定しない場合は `skills` CLI の latest を都度取得します。再現性が必要なら明示的に pin してください
 - **改変されたスキルの復元**: `1.12.2` 以降の `update` は、上流が lock と同じスキルを入れ直さないため、リポジトリ側での改変が残ります。更新のあとに lock の版へ戻す手順を実行し、戻せないとき（上流で消えたスキルが改変されているときなど）はジョブを失敗させます。次の場合は復元しません（ログに notice を出します）

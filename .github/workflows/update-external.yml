@@ -751,7 +751,7 @@ jobs:
         with:
           token: ${{ secrets.SKILLS_PAT || secrets.SUBMODULE_PAT }}
           # source-token 省略時は token（書き込み PAT）が流用され、`npx skills` 実行
-          # 環境の GH_TOKEN / GITHUB_TOKEN と git の insteadOf 設定へ注入される。
+          # 環境の GH_TOKEN / GITHUB_TOKEN と git の認証ヘッダー（環境変数）へ注入される。
           # スキルソースは全て public のため取得に書き込み権限は不要で、read-only の
           # github.token を明示して資格情報の境界を絞る。private ソースを増やす場合は
           # ここを専用の read-only PAT に差し替えること。
