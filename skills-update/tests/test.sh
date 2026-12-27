@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # skills-update/action.yml の「退避 → 更新と復元 → 変更の検出 → サマリ」を、action.yml から取り出した run を
-# そのまま実行して検査する。update-external.yml の skills-version の条件式も検査する。
+# そのまま実行して検査する。update-external.yml の skills-version の固定値も検査する。
 # 使い方: test.sh <検査対象の bash> <action.yml> <update-external.yml>
 # npx は引数と環境変数を記録する偽物に差し替える（通信しない）。lock とスキルの書き換えは、偽の npx が各検査の手順で行う。
 # shellcheck disable=SC2016 # 展開させない文字列（偽の npx が実行する手順と式の照合）を単一引用符で書く
@@ -324,28 +324,18 @@ for v in x -1 08 '1 2'; do
     "$RC $(grep -c '^::error::.*GIT_CONFIG_COUNT' "$RT/update.log") $(wc -l < "$NPX_LOG" | tr -d ' ')" "update 1 0"
 done
 
-# --- update-external.yml の skills-version の条件式 ---
+# --- update-external.yml の skills-version の固定値 ---
 expect "skills-version の行数" "$(grep -cE '^ +skills-version:' "$WORKFLOW")" 1
 line=$(grep -E '^ +skills-version:' "$WORKFLOW")
-# 版は workflow に固定し、変数は先行に入るかどうかだけを決める。利用側のリポ名では分けない
-expect "条件式に利用側のリポ名が無い" "$(grep -ciE 'github\.|fromJSON|contains|Fandhe-AI|/' <<< "$line")" 0
-expr_re="^ +skills-version: \\\$\{\{ vars\.SKILLS_CLI_PILOT == '([^']*)' && '([0-9.]+)' \|\| '([0-9.]+)' \}\}\$"
-if [[ "$line" =~ $expr_re ]]; then
-  want=${BASH_REMATCH[1]} yes=${BASH_REMATCH[2]} no=${BASH_REMATCH[3]}
-  # GitHub の式の仕様: 文字列の == は大文字と小文字を区別しない。未設定の変数は空文字列になる
-  # （https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators）
-  version_of() { jq -nr --arg v "$1" --arg w "$want" --arg y "$yes" --arg n "$no" \
-    'if ($v | ascii_downcase) == ($w | ascii_downcase) then $y else $n end'; }
-  for v in true True TRUE; do expect "条件式: 変数が $v" "$(version_of "$v")" 1.12.2; done
-  expect "条件式: 変数が未設定・空" "$(version_of '')" 1.5.22
-  for v in false False 1 yes on 1.12.2 ' true' 'true '; do
-    expect "条件式: 変数が [$v]" "$(version_of "$v")" 1.5.22
-  done
-  calls "先行リポの版" "$yes" "$(with 1.12.2)"
-  calls "ほかのリポの版" "$no" "$(only 1.5.22)"
+# 版は workflow に固定する。式（変数や利用側のリポ名）で分けない
+fixed_re="^ +skills-version: '([0-9]+\.[0-9]+\.[0-9]+)'\$"
+if [[ "$line" =~ $fixed_re ]]; then
+  fixed=${BASH_REMATCH[1]}
+  expect "skills-version の固定値" "$fixed" 1.12.2
+  calls "workflow の版は更新のあとに復元" "$fixed" "$(with 1.12.2)"
 else
-  ng "skills-version が想定の条件式でない"
+  ng "skills-version が固定値でない"
 fi
 
 echo "pass=$pass fail=$fail"
-[ "$fail" = 0 ] && [ "$pass" -ge 226 ]
+[ "$fail" = 0 ] && [ "$pass" -ge 213 ]

@@ -46,8 +46,6 @@ name: Update external sources (reusable)
 # input で受け取る。auto-merge の ON/OFF はマージ可否を左右する設定であり、
 # 実効値が呼び出し側のファイルを読むだけで確定することを優先した（コンテキスト解決の
 # 仕様変更に依存させない）。
-# 例外は skills CLI の版の先行切り替え（vars.SKILLS_CLI_PILOT）だけ。一時的なもので、呼び出し側の
-# ファイルを変えずに始めて戻せるようにするため。読めないときは現行の版に倒れる。
 #
 # --------------------------------------------------------------------------
 # 外部 action の SHA 検証記録（検証日: 2026-08-16、移設時に再確認）
@@ -765,15 +763,12 @@ jobs:
           pr-labels: 'dependencies,automated'
           # skills CLI のバージョン固定。latest 追従だと上流リリースで挙動が
           # 無告知に変わるため明示する。
-          # 1.12.2 への切り替え（skills-lock.json の version 2 への移行）を、選んだリポだけで先に試す
-          # （2026-12-27 のオーナー判断）。版はここに固定し、変数 SKILLS_CLI_PILOT は先行に入るかどうか
-          # だけを決める。変数は、管理者が選んだリポだけに見える組織変数として置く。変数が無い・'true' 以外の
-          # ときは 1.5.22 になる（式の文字列の比較は大文字と小文字を区別しないので、'True' は 'true' と同じ）。
-          # 先行をやめるときは変数を消す。全リポを '1.12.2' に揃えるときは、この式を外して変数も消す。
+          # 1.12.2 は skills-lock.json を version 2 にする。skills input が空のときは、更新のあとに
+          # 改変されたスキルを lock の版へ戻す手順も動く（skills-update/action.yml）。
           # input 名は確認時点の action.yml で実在確認済み（未知の input は
           # 警告のみで job が緑のまま素通りし固定が無効化されるため要検証）。
           # node-version と同じく集中管理項目とし、呼び出し側では上書きさせない。
-          skills-version: ${{ vars.SKILLS_CLI_PILOT == 'true' && '1.12.2' || '1.5.22' }}
+          skills-version: '1.12.2'
           # 更新対象スキルの限定。空（既定）なら composite action 側が全スキル更新へ倒す。
           # input 名は確認時点（commit fed9c07）の action.yml で実在確認済み
           # （未知の input は警告のみで job が緑のまま素通りするため、透過は必ず実在確認とセット）。

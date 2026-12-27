@@ -1,6 +1,6 @@
 name: skills-update test
 
-# skills-update/action.yml の更新・lock への復元・変更の検出と、update-external.yml の skills-version の条件式を、
+# skills-update/action.yml の更新・lock への復元・変更の検出と、update-external.yml の skills-version の固定値を、
 # action.yml から取り出した run と偽の npx で検査する回帰テスト（skills-update/tests/test.sh。通信しない）。
 # action の run は bash 4.4 以上を前提にしている（空の配列の展開が、macOS の /bin/bash 3.2 では set -u で落ちる）ので、
 # main への push でも ubuntu（bash 5）だけで動かす。
