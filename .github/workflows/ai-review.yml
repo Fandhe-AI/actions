@@ -303,6 +303,13 @@ on:
         type: boolean
         required: false
         default: false
+      expose-blocking-findings:
+        description: >-
+          true のとき、ブロック対象の指摘の一覧（priority・title・location だけの JSON）を出力 blocking-findings に出す。
+          ai-review-multi.yml の P1 の移管（p1-deferral-label）の判定用。判定・失敗の条件は変えない。既定は false（出力は空）
+        type: boolean
+        required: false
+        default: false
     secrets:
       API_KEY:
         description: >-
@@ -320,6 +327,11 @@ on:
       blocking-count:
         description: ブロック対象 priority の指摘件数（gate 未到達・skip 時は空）
         value: ${{ jobs.review.outputs.blocking_count }}
+      blocking-findings:
+        description: >-
+          ブロック対象の指摘の一覧（JSON 配列。要素は priority・title・location。モデル出力なので untrusted）。
+          expose-blocking-findings が true で、レビューが完了し、指摘が 1〜30 件のときだけ値が入る
+        value: ${{ jobs.review.outputs.blocking_findings }}
       reviewer-id:
         description: 解決済みの reviewer-id
         value: ${{ jobs.preflight.outputs.reviewer-id }}
@@ -922,6 +934,8 @@ jobs:
       # Gate on blocking findings で使ったブロック対象の集合（P0〜P3 のカンマ区切り）と出どころ（変数名か input）
       block_priorities: ${{ steps.block.outputs.priorities }}
       block_source: ${{ steps.block.outputs.source }}
+      # expose-blocking-findings が true のときだけ値が入る（資格情報のスキャンを通った結果から作る）
+      blocking_findings: ${{ steps.block.outputs.findings }}
       # 結果の締切（result-deadline-minutes）を過ぎて始まったため実行しなかった（post_feedback は投稿しない）
       stale: ${{ steps.deadline.outputs.stale == 'true' || steps.ai.outputs.stale == 'true' }}
     env:
@@ -2327,6 +2341,7 @@ jobs:
           VAR_ANTIGRAVITY_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_ANTIGRAVITY_BLOCK_PRIORITIES }}
           VAR_LOCAL_LLM_BLOCK_PRIORITIES: ${{ vars.AI_REVIEW_LOCAL_LLM_BLOCK_PRIORITIES }}
           ADVISORY: ${{ inputs.advisory && inputs.provider == 'openai-compatible' && inputs.fixed-home-dir && !inputs.inline-comments }}
+          EXPOSE_FINDINGS: ${{ inputs.expose-blocking-findings }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
@@ -2396,6 +2411,18 @@ jobs:
             echo "priorities=${block_set}"
             echo "source=${block_source}"
           } >> "$GITHUB_OUTPUT"
+          # P1 の移管（multi の p1-deferral-label）の判定用の一覧。JSON.stringify で 1 行にする。0 件・31 件以上では出さない
+          # （一覧が無ければ multi の gate は移管を認めない）
+          if [ "${EXPOSE_FINDINGS:-false}" = true ] && [ "${count}" -ge 1 ] && [ "${count}" -le 30 ]; then
+            findings="$(BLOCK_SET="${block_set}" node -e '
+              const prios = (process.env.BLOCK_SET ?? "").split(",");
+              const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const cut = v => String(v ?? "").slice(0, 200);
+              process.stdout.write(JSON.stringify((r.findings ?? []).filter(f => f && prios.includes(f.priority))
+                .map(f => ({ priority: f.priority, title: cut(f.title), location: cut(f.location) }))));
+            ' "$RUNNER_TEMP/ai-review.json")"
+            printf 'findings=%s\n' "${findings}" >> "$GITHUB_OUTPUT"
+          fi
           # 集合は正規化済み（P0〜P3 とカンマだけ）、出どころは固定の変数名か input だけ
           if [ "${block_source}" = input ]; then source_label="入力 block-priorities"; else source_label="${block_source}"; fi
           display="${block_set}（${source_label}）"

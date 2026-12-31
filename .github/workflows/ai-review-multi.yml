@@ -89,6 +89,9 @@ name: AI PR review multi (reusable)
 # - 例外は 2 つだけ: fork の PR（ai-review.yml が全ジョブを実行しない）と、skip-branch-prefixes に
 #   一致した PR（全 provider の skip-reason が branch-prefix で、かつ本ジョブ自身の接頭辞の判定も一致
 #   した場合に限る）。それ以外の skip（not-configured 等）・失敗・取り消し・判定不能は失敗にする
+# - P1 の移管（入力 p1-deferral-label。既定は空で無効）を有効にした repo では、P1 だけで失敗した provider を、
+#   gate の前段の step が条件（許可したアカウントのラベル・本文の「対象外」節と open の Issue の対応など）を
+#   すべて確かめたときだけ合格として扱う。P0・未完了・失敗は対象外。ai-review/README.md「P1 の移管」
 # - fork の判定と接頭辞の判定は、本ジョブがイベントの値から自分で行う（呼ばれた側の output だけを
 #   信じない）
 
@@ -173,6 +176,21 @@ on:
         type: boolean
         required: false
         default: true
+      p1-deferral-label:
+        description: >-
+          P1 の移管を認めるラベルの名前。既定は空（無効。判定は従来どおり）。指定すると、codex・antigravity が P1 の指摘だけで
+          失敗した PR を、p1-deferral-approvers のアカウントがこのラベルを付け、PR 本文の「対象外」節で全指摘を open の
+          Issue に対応づけたときに限り gate で通す（P0 は通さない。条件は ai-review/README.md「P1 の移管」）
+        type: string
+        required: false
+        default: ""
+      p1-deferral-approvers:
+        description: >-
+          p1-deferral-label のラベルを有効とみなす GitHub アカウントの login（カンマ区切り、完全一致）。bot は指定できない。
+          PR の作成者と、レビューした HEAD のイベントの発生者は、一覧にあっても無効。空なら移管を認めない
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -204,6 +222,7 @@ jobs:
       collaborators-only: ${{ inputs.collaborators-only }}
       allowed-bot-actors: ${{ inputs.allowed-bot-actors }}
       block-priorities: ${{ inputs.block-priorities }}
+      expose-blocking-findings: ${{ inputs.p1-deferral-label != '' }}
       prompt-path: ${{ inputs.prompt-path }}
       schema-path: ${{ inputs.schema-path }}
       diff-context-lines: ${{ inputs.diff-context-lines }}
@@ -232,6 +251,7 @@ jobs:
       collaborators-only: ${{ inputs.collaborators-only }}
       allowed-bot-actors: ${{ inputs.allowed-bot-actors }}
       block-priorities: ${{ inputs.block-priorities }}
+      expose-blocking-findings: ${{ inputs.p1-deferral-label != '' }}
       prompt-path: ${{ inputs.prompt-path }}
       schema-path: ${{ inputs.schema-path }}
       diff-context-lines: ${{ inputs.diff-context-lines }}
@@ -304,6 +324,199 @@ jobs:
     permissions:
       pull-requests: read
     steps:
+      # P1 の移管（入力 p1-deferral-label。既定は空で、この step は走らない）。P1 の指摘だけで失敗した provider を、
+      # 下の条件をすべて確かめられたときだけ deferred-providers に出す。判定そのものは次の step が行い、この step は
+      # 何も通さない（1 つでも確かめられなければ何も出さず、次の step が従来どおり失敗する。fail-closed）。
+      # - gate だけの re-run で判定し直す使い方のため、github.event のラベル・本文は古い。ラベル・本文・HEAD は API で読む
+      # - 時刻はサーバーが付けた値だけを比べる（commit の日時は push する側が決められるので使わない）
+      # - モデル出力・本文・ラベル名は untrusted。ログには出さず、Summary には無害化してコード表記で出す
+      # - 権限は pull-requests: read のまま増やさない（増やすと、権限を渡していない全利用側の run が始まらなくなる）
+      - name: Evaluate P1 deferral
+        id: deferral
+        if: inputs.p1-deferral-label != ''
+        timeout-minutes: 5
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PROVIDERS: "codex antigravity"
+          LABEL: ${{ inputs.p1-deferral-label }}
+          APPROVERS: ${{ inputs.p1-deferral-approvers }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          R_CODEX: ${{ needs.codex.result }}
+          D_CODEX: ${{ needs.codex.outputs.reviewed }}
+          B_CODEX: ${{ needs.codex.outputs.blocking-count }}
+          F_CODEX: ${{ needs.codex.outputs.blocking-findings }}
+          R_ANTIGRAVITY: ${{ needs.antigravity.result }}
+          D_ANTIGRAVITY: ${{ needs.antigravity.outputs.reviewed }}
+          B_ANTIGRAVITY: ${{ needs.antigravity.outputs.blocking-count }}
+          F_ANTIGRAVITY: ${{ needs.antigravity.outputs.blocking-findings }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const env = k => String(process.env[k] ?? '');
+            const lower = v => String(v ?? '').toLowerCase();
+            // コード表記の中に収める（バッククォート・制御文字・双方向制御文字・不可視文字を除く）
+            const code = v => `\`${String(v ?? '').replace(/[`\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 200) || '-'}\``;
+            const { owner, repo } = context.repo;
+            const full = `${owner}/${repo}`;
+            // 理由は固定文だけ（Error の message には untrusted の値が入りうるので出さない）
+            class Reject extends Error {}
+            const need = (cond, reason) => { if (!cond) throw new Reject(reason); };
+
+            const providers = env('PROVIDERS').split(' ').filter(Boolean)
+              .map(name => ({ name, key: name.toUpperCase().replaceAll('-', '_') }));
+            // 一時無効化中の provider は skipped なので対象にならない（扱いは次の step が決める）
+            const blocked = providers.filter(p => env(`R_${p.key}`) === 'failure');
+            if (blocked.length === 0 || lower(env('HEAD_REPO')) !== lower(full)) return;
+
+            const findings = [];
+            const evaluate = async () => {
+              // 1. 失敗した provider は、すべて「レビューを完了し、P1 の指摘だけで失敗した」こと
+              need(providers.every(p => ['success', 'failure', 'skipped'].includes(env(`R_${p.key}`))), '取り消されたか、結果の分からない provider がある');
+              for (const p of blocked) {
+                const count = env(`B_${p.key}`);
+                need(env(`D_${p.key}`) === 'true' && /^[1-9][0-9]{0,5}$/.test(count),
+                  `${p.name} が、指摘以外の理由（未完了・実行の失敗・取り消しなど）で失敗している`);
+                let list = null;
+                try { list = JSON.parse(env(`F_${p.key}`)); } catch { /* 下で拒否する */ }
+                need(Array.isArray(list) && list.length === Number(count), `${p.name} の指摘の一覧を読めない（30 件を超えるときも読めない）`);
+                need(list.every(f => f && typeof f === 'object' && f.priority === 'P1'), `${p.name} に P1 以外（P0 など）のブロック対象の指摘がある`);
+                p.count = Number(count);
+                p.list = list;
+              }
+              for (const p of blocked) {
+                p.list.forEach((f, i) => {
+                  const seed = JSON.stringify([env('HEAD_SHA'), env('RUN_ID'), p.name, i, f.title, f.location]);
+                  const id = `P1-${require('crypto').createHash('sha256').update(seed).digest('hex').slice(0, 12)}`;
+                  findings.push({ id, provider: p.name, title: f.title, location: f.location });
+                });
+              }
+
+              // 2. 設定。bot（"<name>[bot]"）は一覧に書けない
+              const label = env('LABEL').trim();
+              need(label !== '', '入力 p1-deferral-label が空白だけ');
+              const approvers = env('APPROVERS').split(',').map(s => s.trim()).filter(Boolean);
+              need(approvers.length > 0, '入力 p1-deferral-approvers が空');
+              need(approvers.every(a => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(a)), '入力 p1-deferral-approvers に login でない値（bot を含む）がある');
+              const number = Number(env('PR_NUMBER'));
+              need(Number.isInteger(number) && number > 0 && /^[0-9]{1,20}$/.test(env('RUN_ID')) && /^[0-9a-f]{40,64}$/.test(env('HEAD_SHA')), 'PR・run・HEAD を特定できない');
+
+              // 3. PR の今の状態（本文・編集時刻・HEAD・ラベルを 1 回の要求で読む）
+              const res = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      state headRefOid body createdAt lastEditedAt changedFiles
+                      author { login }
+                      labels(first: 100) { nodes { name } }
+                      closingIssuesReferences(first: 100) { totalCount nodes { number repository { nameWithOwner } } }
+                    }
+                  }
+                }`, { owner, repo, number });
+              const pr = res?.repository?.pullRequest;
+              need(pr && pr.state === 'OPEN' && typeof pr.body === 'string' && pr.author?.login, 'open の PR として読めない');
+              need(pr.headRefOid === env('HEAD_SHA'), 'レビューした commit が PR の今の HEAD ではない');
+              const named = v => lower(v) === lower(label);
+              need((pr.labels?.nodes ?? []).some(l => named(l?.name)), '移管のラベルが付いていない');
+
+              // 4. ラベルを付けたアカウント。最後の付け外しのイベントで判定する（ほかの人の付け直しで前の承認を使わない）
+              const page = { owner, repo, per_page: 100 };
+              const events = (await github.paginate(github.rest.issues.listEvents, { ...page, issue_number: number }))
+                .filter(e => (e?.event === 'labeled' || e?.event === 'unlabeled') && named(e.label?.name))
+                .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+              const last = events.at(-1);
+              need(last?.event === 'labeled' && last.actor?.login, 'ラベルの付与イベントを特定できない');
+              const approver = lower(last.actor.login);
+              need(last.actor.type === 'User' && last.performed_via_github_app === null, 'ラベルが bot・GitHub App（ワークフローのトークンを含む）によって付けられた');
+              need(approvers.some(a => lower(a) === approver), 'ラベルを付けたアカウントが p1-deferral-approvers に無い');
+              need(approver !== lower(pr.author.login) && approver !== lower(env('RUN_ACTOR')), 'ラベルを付けたアカウントが、PR の作成者か HEAD のイベントの発生者と同じ（自己承認）');
+
+              // 5. ラベルは、この run の指摘が投稿された後・本文の最後の編集の後に付いたこと。新しい push や全体の re-run では
+              //    指摘が投稿し直されるので、前のラベルは古くなる
+              const labeledAt = Date.parse(last.created_at);
+              const reviews = await github.paginate(github.rest.pulls.listReviews, { ...page, pull_number: number });
+              for (const p of blocked) {
+                const STATUS = new RegExp(`<!-- ai-review-status reviewer=${p.name} run=${env('RUN_ID')} attempt=([0-9]+) completed=(true|false) blocking=([0-9]+|none) -->`, 'g');
+                const marks = reviews.filter(r => r?.user?.login === 'github-actions[bot]' && r.user.type === 'Bot')
+                  .flatMap(r => [...String(r.body ?? '').matchAll(STATUS)].map(m => ({ attempt: Number(m[1]), ok: m[2] === 'true' && m[3] === String(p.count), at: Date.parse(r.submitted_at) })));
+                const latest = Math.max(...marks.map(m => m.attempt));
+                need(marks.length > 0 && marks.filter(m => m.attempt === latest).every(m => m.ok), `${p.name} の指摘が PR レビューとして投稿されていない`);
+                need(marks.every(m => labeledAt > m.at), `ラベルが ${p.name} の指摘の投稿より前に付いている（新しい push・レビューの後は付け直す）`);
+              }
+              need(labeledAt > Date.parse(pr.lastEditedAt ?? pr.createdAt), 'ラベルの後に PR の本文が編集された（ラベルを付け直す）');
+
+              // 6. .github を変える PR では認めない（PR の版の wrapper が、許可するアカウントを自分で足せるため）
+              const files = await github.paginate(github.rest.pulls.listFiles, { ...page, pull_number: number });
+              need(files.length > 0 && files.length === pr.changedFiles, '変更ファイルの一覧を読み切れない');
+              need(!files.some(f => [f.filename, f.previous_filename].some(n => lower(n).startsWith('.github/'))), '.github を変更する PR では移管を使えない');
+
+              // 7. 本文の「対象外」節（見出しに「対象外」か out of scope を含む ATX 見出し）の対応づけ。
+              //    読むのは `- P1-<識別子>: #<番号>` の形の行だけ。HTML コメントとコードフェンスの中は読まない
+              const mapping = new Map();
+              let fence = null;
+              let level = 0;
+              for (const line of pr.body.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split('\n')) {
+                const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+                if (fence) {
+                  if (f && f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === '') fence = null;
+                  continue;
+                }
+                if (f) { fence = f[1]; continue; }
+                const h = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
+                if (h) {
+                  if (level && h[1].length <= level) level = 0;
+                  if (!level && /対象外|out[- ]of[- ]scope/i.test(h[2])) level = h[1].length;
+                  continue;
+                }
+                const m = level ? /^[-*] (P1-[0-9a-f]{12}): #([1-9][0-9]{0,8})(?:\s.*)?$/.exec(line) : null;
+                if (m) mapping.set(m[1], [...(mapping.get(m[1]) ?? []), Number(m[2])]);
+              }
+              for (const f of findings) {
+                const to = mapping.get(f.id) ?? [];
+                need(to.length === 1, 'PR 本文の「対象外」節で、移管先の Issue と 1 対 1 に対応づいていない指摘がある');
+                f.issue = to[0];
+              }
+
+              // 8. 移管先は、同じ repo の open の Issue で、この PR のマージで閉じないもの
+              const closing = pr.closingIssuesReferences;
+              need(Array.isArray(closing?.nodes) && closing.nodes.length === closing.totalCount, 'この PR が閉じる Issue の一覧を読めない');
+              for (const n of new Set(findings.map(f => f.issue))) {
+                const { data } = await github.rest.issues.get({ owner, repo, issue_number: n });
+                need(data?.number === n && lower(data.repository_url).endsWith(`/repos/${lower(full)}`), `#${n} が同じリポジトリの Issue ではない`);
+                need(!data.pull_request, `#${n} は Issue ではなく PR`);
+                need(data.state === 'open', `#${n} が open ではない`);
+                need(!closing.nodes.some(c => c?.number === n && lower(c.repository?.nameWithOwner) === lower(full)), `#${n} はこの PR のマージで閉じる`);
+              }
+              return { login: last.actor.login, at: last.created_at, label };
+            };
+
+            let ok = null;
+            let reason = '';
+            try {
+              ok = await evaluate();
+            } catch (e) {
+              reason = e instanceof Reject ? e.message : `API の応答を確かめられない（HTTP ${Number(e?.status) || '不明'}）`;
+            }
+            const out = ['', '## P1 の移管', ''];
+            if (ok) {
+              out.push(`成立: P1 の指摘 ${findings.length} 件を open の Issue へ移管済みとして扱う。`, '',
+                `- ラベル: ${code(ok.label)}`,
+                `- ラベルを付けたアカウント: ${code(ok.login)}（${code(ok.at)}。アカウントの記録で、人が操作したことの証明ではない）`,
+                `- commit: ${code(env('HEAD_SHA'))}`, '');
+            } else {
+              out.push(`不成立: ${reason}。`, '');
+              core.warning(`P1 の移管: 不成立（${reason}）`);
+            }
+            if (!ok && findings.length > 0) out.push('移管するなら、PR 本文の「対象外」節に指摘ごとに `- <識別子>: #<open の Issue の番号>` を書く。', '');
+            for (const f of findings) out.push(`- \`${f.id}\`${ok ? ` → #${f.issue}` : ''}（${f.provider}）${code(f.location)} ${code(f.title)}`);
+            await core.summary.addRaw(`${out.join('\n')}\n`).write();
+            // ログには、識別子・固定の名前・番号だけを出す
+            for (const f of findings) core.info(`${f.id} ${f.provider}${ok ? ` -> #${f.issue}` : ''}`);
+            if (ok) core.setOutput('deferred-providers', blocked.map(p => p.name).join(' '));
+
       - name: Aggregate provider results
         id: aggregate
         shell: bash
@@ -329,6 +542,8 @@ jobs:
           X_CODEX: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS == 'codex' }}
           X_ANTIGRAVITY: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS == 'antigravity' }}
           DISABLED_PROVIDERS: ${{ vars.AI_REVIEW_DISABLED_PROVIDERS }}
+          # 上の step が移管を認めた provider（空白区切り）。p1-deferral-label が空なら step が走らず、常に空
+          DEFERRED_PROVIDERS: ${{ steps.deferral.outputs.deferred-providers }}
         run: |
           set -euo pipefail
           # 値は workflow command 行へ展開しない（::error:: には固定文と数だけを出す）
@@ -434,6 +649,7 @@ jobs:
 
           failed=0
           prefix_skipped=0
+          deferred=0
           # 外した provider は判定から外す。ただし enabled: false で走っていないことを確かめる（レビューを実行していた・
           # skip の理由がある〔preflight が起動した〕・ジョブ結果が success・skipped 以外なら、job と gate の扱いが
           # 食い違っているので判定不能として失敗にする）
@@ -457,7 +673,11 @@ jobs:
             result="${!r_var:-}"
             reviewed="${!d_var:-}"
             reason="${!s_var:-}"
-            if [ "${result}" != success ]; then
+            if [ "${result}" = failure ] && [ "${reviewed}" = true ] && [[ " ${DEFERRED_PROVIDERS:-} " == *" ${p} "* ]]; then
+              # レビューは完了し、P1 の指摘だけで失敗し、上の step が全指摘の移管を認めた
+              deferred=$((deferred + 1))
+              echo "${p}: P1 の指摘を Issue へ移管済みとして扱う（詳細は Summary の「P1 の移管」）"
+            elif [ "${result}" != success ]; then
               echo "::error::${p}: ジョブ結果が success ではありません（ブロック対象の指摘・レビュー未完了・実行エラー・取り消し・非 collaborator による起動。各ジョブと PR レビューを参照）"
               failed=$((failed + 1))
             elif [ "${reviewed}" = true ]; then
