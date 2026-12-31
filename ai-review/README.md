@@ -732,6 +732,7 @@ fail-closed。`needs` に並べた provider（codex・antigravity。local-llm �
 必須で、次のときだけ成功する（local-llm はその後に判定する。下の「local-llm の判定」）。
 
 - それらの provider のジョブ結果が `success` で、かつレビューを実行した（`reviewed == true`）
+- P1 の移管を有効にした repo では、P1 の指摘だけで失敗した provider を、条件を満たしたときに合格として扱う（「P1 の移管」）
 - 例外 1: fork の PR（`ai-review.yml` は fork の PR で全ジョブを実行しない）。判定は gate 自身が
   `github.event.pull_request.head.repo.full_name` で行い、レビューが 1 つでも実行されていれば失敗にする
 - 例外 2: `skip-branch-prefixes` に一致した PR。全 provider の `skip-reason` が `branch-prefix` で、かつ
@@ -741,6 +742,80 @@ fail-closed。`needs` に並べた provider（codex・antigravity。local-llm �
 それ以外（`not-configured` などの skip・失敗・取り消し・output の欠落・`pull_request` 以外のイベント）は
 失敗にする。gate は `if: always()` で、provider のジョブが失敗・取り消しでも必ず走る（走らずに skipped に
 なると、skipped は必須チェックを満たしてしまうため）。
+
+### P1 の移管（入力 `p1-deferral-label`）
+
+P1 の指摘をこの PR で直さず、別の Issue へ移すと決めたときに、gate を通すための仕組み。**既定は無効**で、入力を渡さない
+利用側の動きは変わらない。P0 は対象外で、1 件でもあれば落ちる。
+
+```yaml
+    with:
+      p1-deferral-label: "ai-review:p1-deferred"
+      # PR を作るアカウント・エージェントや secrets の PAT が使うアカウントとは別のアカウントだけを書く
+      p1-deferral-approvers: "<承認する人の login>"
+```
+
+ラベルは利用側の repo に先に作っておく。wrapper の `on.pull_request.types` に `labeled` は足さない（レビューが
+やり直しになり、ラベルが古くなる）。
+
+#### 手順
+
+1. gate が P1 で落ちると、gate の Summary の「P1 の移管」に指摘ごとの識別子（`P1-` と 16 進 12 桁）が出る（ログにも識別子だけ出る）
+2. 移管先の Issue を用意し、PR 本文の「対象外」節（見出しに「対象外」か out of scope を含む）に、指摘ごとに 1 行書く
+
+   ```markdown
+   ## 対象外
+
+   - P1-0123456789ab: #123 移管する理由
+   ```
+
+3. `p1-deferral-approvers` のアカウントが、指摘と対応づけを確かめてからラベルを付ける（本文を書いた後に付ける。付いていれば付け直す）
+4. **`ai-review-gate` のジョブだけ**を re-run する（ジョブの画面の「Re-run jobs」か `gh run rerun --job <ジョブの ID>`）。
+   「Re-run failed jobs」「Re-run all jobs」はレビューをやり直すので使わない
+
+止めるモードの local-llm の判定は移管の後にも行う。gate だけの re-run では、local-llm の結果を待ちの上限（30 分）まで
+待ってから、前の attempt の結果で判定する。
+
+#### 通す条件
+
+次を**すべて**確かめられたときだけ通す。1 つでも満たさない・API で確かめられないときは落ち、理由を Summary に出す。
+
+| 対象 | 条件 |
+|---|---|
+| 指摘 | 失敗した provider（codex・antigravity）がどれも、レビューを完了し、P1 の指摘だけで失敗した。P0、`block-priorities` で足した P2/P3、未実行・未完了・実行の失敗・取り消し、一覧を読めないとき（1 つの provider で 31 件以上を含む）は落ちる |
+| 対応づけ | 「対象外」節に、全指摘の行が 1 つずつある。1 つの Issue に複数の指摘を移してよい。コードフェンスの中は数えない。本文に HTML（コメント・折りたたみ・`Vec<T>` のように `<` に英字・`!`・`?`・`/` が続く表記を含む。画面に出ない行を作れるため）があるとき、識別子が本文に 2 回以上出るときは落ちる |
+| 移管先 | 同じリポジトリの open の Issue。PR・close 済み・別リポジトリ・この PR のマージで閉じる Issue（題名・本文・コミットの `Closes #N` などを含む）は不可 |
+| ラベルを付けたアカウント | 最後の付与イベントの actor が `p1-deferral-approvers` にある User。bot・GitHub App（ワークフローの `GITHUB_TOKEN` を含む）・PR の作成者・レビューした HEAD のイベントの発生者（`github.actor`）は、一覧にあっても無効 |
+| 新しさ | PR の今の HEAD がレビューした commit と同じで、ラベルがこの run の指摘の投稿と本文の最後の編集より後に付いた。同じ HEAD に新しい run がある（close → reopen など）とき、base が変わったときは落ちる。比べるのは GitHub が付けた時刻だけ（commit の日時は push する側が決められるため使わない） |
+| 変更ファイル | `.github/` を変えていない（`pull_request` では PR の版の wrapper が動き、許可するアカウントを PR が自分で足せるため） |
+
+通したときは、指摘（箇所・題名）・ラベルを付けたアカウントと時刻・移管先の番号・commit を Summary に残す。
+
+#### 既知の限界
+
+- **ラベルのイベントで分かるのはアカウントだけで、人が操作したことは分からない。** エージェントが人と同じアカウントの
+  トークン（PAT・`gh` のログイン）で動く構成では、そのアカウントが付けたラベルを「人の承認」とみなせない。比べた方法は次のとおり
+
+  | 方法 | エージェントが同じアカウントのトークンを持つとき |
+  |---|---|
+  | actor の一覧だけ | 区別できない。エージェントが API でラベルを付けられる |
+  | Environment の必須の承認者 | 区別できない。承認も [API](https://docs.github.com/en/rest/actions/workflow-runs#review-pending-deployments-for-a-workflow-run) でできる（`repo` スコープ）。承認者を別のアカウントにすれば下と同じ強さだが、gate に `environment:` を足すと、使わない利用側にも影響する |
+  | 別のアカウントに限る（採用） | そのアカウントの資格情報がエージェントとワークフローから届かない所にあれば、区別できる |
+
+  gate は PR の作成者・HEAD のイベントの発生者と別のアカウントであることを強制する。ただし、一覧のアカウントの資格情報が
+  どこにあるかは確かめられない。**エージェントの動くマシンや、Actions の secrets に PAT のあるアカウントは一覧に書かない**
+  （write 権限があれば、workflow からその PAT を使える）。書けるアカウントが無い repo では有効にしない
+- リポジトリの admin の資格情報を持つ主体は、この仕組みによらず ruleset・wrapper を変えられる
+- 判定は gate の実行時の 1 回だけ。通った後にラベルを外す・本文を変える・Issue を閉じても、同じ commit の check は成功のまま
+- 移管先の Issue の中身が指摘に合うかは確かめない（ラベルを付ける人が確かめる）。ラベルの後に Issue の中身が変わっても検出しない
+- 自己承認の検査で見るのは、PR の作成者とイベントの発生者だけ。ほかの人が reopen した PR では、HEAD を push した人のラベルでも通る
+- レビューの完了後に、指摘の投稿の後片付けなどが失敗した場合は、P1 だけで落ちた場合と区別しない
+- マージのときに書き換えた squash のコミットの文面で Issue が閉じることは防げない
+- 承認を取り消すときは PR からラベルを外す（ラベルの定義を消すと、取り消しのイベントが残らない）
+- local-llm の指摘は移管できない（priority の内訳が gate に届かないため、従来どおり落ちる）
+- 対象は `ai-review-multi.yml` だけ。codex・antigravity の `review` の check は赤のままなので、必須チェックは gate だけにする
+- public のリポジトリ向け。gate の権限は `pull-requests: read` だけで、これで足りることは public でだけ確かめた。private で Issue を
+  読めなければ落ちる（`issues: read` を足すと、その権限を渡していない全利用側の run が始まらなくなるため足さない）
 
 ### local-llm のモード（2026-12-11 から）
 
@@ -833,6 +908,8 @@ workflow が決め、利用側の入力からは変えない（local-llm の `mo
 | `diff-context-lines` | - | `10` | レビュー入力の差分の文脈行数 |
 | `timeout-minutes` | - | `30` | 各 provider の `review` ジョブの timeout（分） |
 | `local-llm` | - | `true` | local-llm のレビューを走らせる（boolean）。`false` を渡すと `ai-review.yml` の `enabled: false` で `ai-review / local-llm / preflight`・`review`・`post_feedback` が skipped になり、gate は local-llm を待たずに「未実施」として通す。2026-12-07 に既定を `false` にして一時停止し、2026-12-08 に既定を `true` に戻して再開した |
+| `p1-deferral-label` | - | （空 = 無効） | P1 の移管を認めるラベルの名前（「P1 の移管」） |
+| `p1-deferral-approvers` | - | （空） | そのラベルを有効とみなすアカウントの login（カンマ区切り）。bot は書けない。空なら移管を認めない |
 
 secrets・outputs は持たない（結果は `ai-review-gate` の check と、provider ごとの PR レビューで見る）。
 
@@ -910,6 +987,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 | `enabled` | - | `true` | `ai-review-multi.yml` の local-llm の一時停止と、provider の一時無効化（`AI_REVIEW_DISABLED_PROVIDERS`。2026-12-11）用。`false` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成と、codex・antigravity の `fixed-home-dir: true` の構成だけで、そのときは全ジョブ（`preflight`・`review`・`post_feedback`）を実行しない（各ジョブの `if` で skipped になり、ランナーを要求しない。outputs は fork の PR と同じく `reviewed` が `"false"`・`skip-reason` が空）。呼び出し側のジョブに `if:` を付けて止めると子ジョブに展開されず、check が子ジョブ名（`<ジョブ ID> / preflight` 等）で出ないため、check 名を保ったまま止めるときに使う。ほかの構成で `false` にすると `preflight` が失敗する（skipped は必須チェックを満たすため、必須チェックの対象になりうるレビューは止めさせない） |
 | `result-deadline-minutes` | - | `0` | `ai-review-multi.yml` の local-llm 用の結果の締切（分数。起点は同じ run・attempt のほかの reviewer の最後の総括の投稿時刻〔gate の待ちの開始以前〕、読めなければこの run のきっかけの PR の更新時刻〔同じく以前〕、どちらも読めなければ要求を送らない。`preflight` の開始のほうが早ければそちらを使う。0 は締切なし、0 以外は 5〜1440 の整数）。0 以外にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する）。締切の 3 分前を過ぎてから始まった `review`、または要求の直前に締切まで残り 3 分を切った `review` は要求を送らずに失敗し（`post_feedback` は投稿しない）、始まった要求は締切の 60 秒前に打ち切る。multi の local-llm は 2026-12-11 から渡さない（0。codex・antigravity と並行に走ると、締切の起点が PR の更新時刻に落ちて re-run で要求を送らなくなるため。待ちの上限は gate の側で持つ） |
 | `advisory` | - | `false` | `ai-review-multi.yml` の local-llm の参考モード用（2026-12-11）。`true` のとき、ブロック対象（`block-priorities`）の指摘があっても `review` を失敗させない（警告を出す。`blocking-count` と状態マーカーの数は従来どおり出し、まとめに「参考のレビュー」と書く。レビュー未完了・実行失敗は従来どおり失敗）。`true` にできるのは openai-compatible の設定ファイル方式（`fixed-home-dir: true`）かつ `inline-comments: false` の構成だけ（ほかの構成では `preflight` が失敗する。gate の対象になりうるレビューを指摘で失敗させない形にはしない） |
+| `expose-blocking-findings` | - | `false` | `ai-review-multi.yml` の P1 の移管の判定用。`true` のとき、出力 `blocking-findings` に値を入れる。判定は変えない |
 
 ### Secrets
 
@@ -923,6 +1001,7 @@ secrets・outputs は持たない（結果は `ai-review-gate` の check と、p
 |---|---|
 | `result-artifact` | 正規化済みのレビュー結果 JSON（`ai-review.json`）を格納した同一 run 内の artifact 名（skip 時・結果未生成時は空。保持期間 1 日。`actions/download-artifact` で取得する）。結果本体は job output ではなく artifact で受け渡す（大きな結果の上限超過や、登録 secret と一致する部分文字列を含む output を Actions が黙って落とす挙動を避けるため） |
 | `blocking-count` | ブロック対象 priority の指摘件数（gate 未到達・skip 時は空） |
+| `blocking-findings` | ブロック対象の指摘の一覧（JSON 配列。要素は `priority`・`title`・`location`。モデル出力なので untrusted）。`expose-blocking-findings: true` で 1〜30 件のときだけ値が入る |
 | `reviewer-id` | 解決済みの reviewer-id |
 | `reviewed` | レビューが実行され結果が出たか（`"true"` / `"false"`） |
 | `skip-reason` | skip の理由（`not-configured` / `branch-prefix` / 空。空は skip していない場合のほか、fork PR・`enabled: false`（local-llm の構成と、codex・antigravity の `fixed-home-dir: true`）で `preflight` が起動しない場合・actor 判定で `preflight` が失敗した場合を含む） |
