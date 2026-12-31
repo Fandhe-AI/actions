@@ -344,6 +344,7 @@ jobs:
           RUN_ACTOR: ${{ github.actor }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           R_CODEX: ${{ needs.codex.result }}
           D_CODEX: ${{ needs.codex.outputs.reviewed }}
@@ -409,7 +410,8 @@ jobs:
                 `query($owner: String!, $repo: String!, $number: Int!) {
                   repository(owner: $owner, name: $repo) {
                     pullRequest(number: $number) {
-                      state headRefOid body createdAt lastEditedAt changedFiles
+                      state headRefOid baseRefName title body createdAt lastEditedAt changedFiles
+                      commits { totalCount }
                       author { login }
                       labels(first: 100) { nodes { name } }
                       closingIssuesReferences(first: 100) { totalCount nodes { number repository { nameWithOwner } } }
@@ -419,13 +421,14 @@ jobs:
               const pr = res?.repository?.pullRequest;
               need(pr && pr.state === 'OPEN' && typeof pr.body === 'string' && pr.author?.login, 'open の PR として読めない');
               need(pr.headRefOid === env('HEAD_SHA'), 'レビューした commit が PR の今の HEAD ではない');
+              need(pr.baseRefName === env('BASE_REF'), 'PR の base がレビューの後に変わった');
               const named = v => lower(v) === lower(label);
               need((pr.labels?.nodes ?? []).some(l => named(l?.name)), '移管のラベルが付いていない');
 
               // 4. ラベルを付けたアカウント。最後の付け外しのイベントで判定する（ほかの人の付け直しで前の承認を使わない）
               const page = { owner, repo, per_page: 100 };
-              const events = (await github.paginate(github.rest.issues.listEvents, { ...page, issue_number: number }))
-                .filter(e => (e?.event === 'labeled' || e?.event === 'unlabeled') && named(e.label?.name))
+              const allEvents = await github.paginate(github.rest.issues.listEvents, { ...page, issue_number: number });
+              const events = allEvents.filter(e => (e?.event === 'labeled' || e?.event === 'unlabeled') && named(e.label?.name))
                 .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
               const last = events.at(-1);
               need(last?.event === 'labeled' && last.actor?.login, 'ラベルの付与イベントを特定できない');
@@ -437,14 +440,21 @@ jobs:
               // 5. ラベルは、この run の指摘が投稿された後・本文の最後の編集の後に付いたこと。新しい push や全体の re-run では
               //    指摘が投稿し直されるので、前のラベルは古くなる
               const labeledAt = Date.parse(last.created_at);
-              const reviews = await github.paginate(github.rest.pulls.listReviews, { ...page, pull_number: number });
+              const STATUS = /<!-- ai-review-status reviewer=([a-z0-9-]+) run=([0-9]+) attempt=([0-9]+) completed=(true|false) blocking=([0-9]+|none) -->/g;
+              const posted = (await github.paginate(github.rest.pulls.listReviews, { ...page, pull_number: number }))
+                .filter(r => r?.user?.login === 'github-actions[bot]' && r.user.type === 'Bot')
+                .flatMap(r => [...String(r.body ?? '').matchAll(STATUS)].map(m => ({
+                  reviewer: m[1], run: m[2], attempt: Number(m[3]), completed: m[4] === 'true', blocking: m[5], commit: r.commit_id, at: Date.parse(r.submitted_at) })));
+              // 同じ HEAD に新しい run（close → reopen など）があれば、その結果を古い run の re-run で上書きさせない
+              const stale = 'この run の後に、同じ PR の新しいレビューが始まっている（新しい run の gate で判定する）';
+              need(!posted.some(m => m.commit === env('HEAD_SHA') && BigInt(m.run) > BigInt(env('RUN_ID'))), stale);
               for (const p of blocked) {
-                const STATUS = new RegExp(`<!-- ai-review-status reviewer=${p.name} run=${env('RUN_ID')} attempt=([0-9]+) completed=(true|false) blocking=([0-9]+|none) -->`, 'g');
-                const marks = reviews.filter(r => r?.user?.login === 'github-actions[bot]' && r.user.type === 'Bot')
-                  .flatMap(r => [...String(r.body ?? '').matchAll(STATUS)].map(m => ({ attempt: Number(m[1]), ok: m[2] === 'true' && m[3] === String(p.count), at: Date.parse(r.submitted_at) })));
+                const marks = posted.filter(m => m.reviewer === p.name && m.run === env('RUN_ID'))
+                  .map(m => ({ ...m, ok: m.completed && m.blocking === String(p.count) }));
                 const latest = Math.max(...marks.map(m => m.attempt));
                 need(marks.length > 0 && marks.filter(m => m.attempt === latest).every(m => m.ok), `${p.name} の指摘が PR レビューとして投稿されていない`);
                 need(marks.every(m => labeledAt > m.at), `ラベルが ${p.name} の指摘の投稿より前に付いている（新しい push・レビューの後は付け直す）`);
+                need(!allEvents.some(e => e?.event === 'reopened' && !(Date.parse(e.created_at) < Math.min(...marks.map(m => m.at)))), stale);
               }
               need(labeledAt > Date.parse(pr.lastEditedAt ?? pr.createdAt), 'ラベルの後に PR の本文が編集された（ラベルを付け直す）');
 
@@ -454,11 +464,14 @@ jobs:
               need(!files.some(f => [f.filename, f.previous_filename].some(n => lower(n).startsWith('.github/'))), '.github を変更する PR では移管を使えない');
 
               // 7. 本文の「対象外」節（見出しに「対象外」か out of scope を含む ATX 見出し）の対応づけ。
-              //    読むのは `- P1-<識別子>: #<番号>` の形の行だけ。HTML コメントとコードフェンスの中は読まない
+              //    読むのは `- P1-<識別子>: #<番号>` の形の行だけ。コードフェンスの中は読まない。生の HTML のブロック（コメントを
+              //    含む）は、ラベルを付ける人の画面に出ない行を作れるので、本文のどこにあっても認めない
+              const lines = pr.body.replace(/\r\n?/g, '\n').split('\n');
+              need(!lines.some(l => /^ {0,3}<[A-Za-z!?/]/.test(l)), 'PR 本文に、行の先頭から始まる HTML（コメントを含む）がある（対応づけを隠せるので、消してからラベルを付け直す）');
               const mapping = new Map();
               let fence = null;
               let level = 0;
-              for (const line of pr.body.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split('\n')) {
+              for (const line of lines) {
                 const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
                 if (fence) {
                   if (f && f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === '') fence = null;
@@ -476,19 +489,26 @@ jobs:
               }
               for (const f of findings) {
                 const to = mapping.get(f.id) ?? [];
-                need(to.length === 1, 'PR 本文の「対象外」節で、移管先の Issue と 1 対 1 に対応づいていない指摘がある');
+                // 識別子が本文に 2 回以上出るのも認めない（見える所に別の番号を書いて惑わせない）
+                need(to.length === 1 && pr.body.split(f.id).length === 2, 'PR 本文の「対象外」節で、移管先の Issue と 1 対 1 に対応づいていない指摘がある');
                 f.issue = to[0];
               }
 
               // 8. 移管先は、同じ repo の open の Issue で、この PR のマージで閉じないもの
               const closing = pr.closingIssuesReferences;
               need(Array.isArray(closing?.nodes) && closing.nodes.length === closing.totalCount, 'この PR が閉じる Issue の一覧を読めない');
+              // コミットの文面と題名の closing keyword は上の一覧に出ないことがあるので、別に確かめる
+              const commits = await github.paginate(github.rest.pulls.listCommits, { ...page, pull_number: number });
+              need(commits.length > 0 && commits.length === pr.commits?.totalCount, 'コミットの一覧を読み切れない');
+              const texts = [pr.title, pr.body, ...commits.map(c => c.commit?.message)].map(t => String(t ?? ''));
               for (const n of new Set(findings.map(f => f.issue))) {
                 const { data } = await github.rest.issues.get({ owner, repo, issue_number: n });
                 need(data?.number === n && lower(data.repository_url).endsWith(`/repos/${lower(full)}`), `#${n} が同じリポジトリの Issue ではない`);
                 need(!data.pull_request, `#${n} は Issue ではなく PR`);
                 need(data.state === 'open', `#${n} が open ではない`);
                 need(!closing.nodes.some(c => c?.number === n && lower(c.repository?.nameWithOwner) === lower(full)), `#${n} はこの PR のマージで閉じる`);
+                const closes = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b:?\\s+\\S*(?:#|/issues/|GH-)${n}(?![0-9])`, 'i');
+                need(!texts.some(t => closes.test(t)), `#${n} を閉じる書き方（Closes など）が、題名・本文・コミットにある`);
               }
               return { login: last.actor.login, at: last.created_at, label };
             };

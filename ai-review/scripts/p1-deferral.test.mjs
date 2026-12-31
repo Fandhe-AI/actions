@@ -43,7 +43,7 @@ const status = (o = {}) => {
   const v = { reviewer: 'codex', run: '777', attempt: '1', completed: 'true', blocking: '1', ...o };
   return `総括\n\n<!-- ai-review-status reviewer=${v.reviewer} run=${v.run} attempt=${v.attempt} completed=${v.completed} blocking=${v.blocking} -->`;
 };
-const review1 = (o = {}, at = '2026-12-31T01:00:00Z', user = { login: 'github-actions[bot]', type: 'Bot' }) => ({ body: status(o), submitted_at: at, user });
+const review1 = (o = {}, at = '2026-12-31T01:00:00Z', user = { login: 'github-actions[bot]', type: 'Bot' }) => ({ body: status(o), submitted_at: at, user, commit_id: HEAD });
 const labeled = (o = {}) => ({
   id: 10, event: 'labeled', created_at: '2026-12-31T03:00:00Z', label: { name: LABEL },
   actor: { login: 'Owner-Human', type: 'User' }, performed_via_github_app: null, ...o,
@@ -52,10 +52,10 @@ const issue = (n, o = {}) => ({ number: n, state: 'open', repository_url: 'https
 
 // 既定は「codex が P1 1 件だけで失敗し、すべての条件を満たす」。body は識別子の一覧から本文を作る関数
 const okBody = (ids) => `## 概要\n\nx\n\n## 対象外\n\n${ids.map((id) => `- ${id}: #42 別の Issue で直す`).join('\n')}\n`;
-async function run({ env = {}, pr = {}, body = okBody, events = [labeled()], reviews = [review1()], files, issues = { 42: issue(42) }, errors = {} } = {}) {
+async function run({ env = {}, pr = {}, body = okBody, events = [labeled()], reviews = [review1()], files, commits = [{ commit: { message: 'fix: x' } }], issues = { 42: issue(42) }, errors = {} } = {}) {
   const base = {
     PROVIDERS: 'codex antigravity', LABEL, APPROVERS: 'someone, owner-human', RUN_ID: '777', RUN_ACTOR: 'pr-author', PR_NUMBER: '5',
-    HEAD_SHA: HEAD, HEAD_REPO: 'Org/repo',
+    HEAD_SHA: HEAD, HEAD_REPO: 'Org/repo', BASE_REF: 'main',
     R_CODEX: 'failure', D_CODEX: 'true', B_CODEX: '1', F_CODEX: JSON.stringify([f('指摘 A')]),
     R_ANTIGRAVITY: 'success', D_ANTIGRAVITY: 'true', B_ANTIGRAVITY: '0', F_ANTIGRAVITY: '',
     ...env,
@@ -65,21 +65,21 @@ async function run({ env = {}, pr = {}, body = okBody, events = [labeled()], rev
     const r = { outputs: {}, summary: '', log: [] };
     const summary = { addRaw: (t) => { r.summary += t; return summary; }, write: async () => summary };
     const core = { info: (m) => r.log.push(m), warning: (m) => r.log.push(m), setOutput: (k, v) => { r.outputs[k] = v; }, summary };
-    const lists = { events, reviews, files: files ?? [{ filename: 'src/x.rs' }] };
+    const lists = { events, reviews, commits, files: files ?? [{ filename: 'src/x.rs' }] };
     const api = (name) => { calls.api += 1; if (errors[name]) throw Object.assign(new Error('secret-in-message'), { status: errors[name] }); };
     const github = {
       graphql: async (q, vars) => {
         api('pr');
         assert.deepEqual(vars, { owner: 'Org', repo: 'repo', number: 5 });
         return { repository: { pullRequest: {
-          state: 'OPEN', headRefOid: HEAD, body: prBody, createdAt: '2026-12-31T00:00:00Z', lastEditedAt: '2026-12-31T02:00:00Z', changedFiles: lists.files.length,
+          state: 'OPEN', headRefOid: HEAD, baseRefName: 'main', title: 'fix: x', commits: { totalCount: commits.length }, body: prBody, createdAt: '2026-12-31T00:00:00Z', lastEditedAt: '2026-12-31T02:00:00Z', changedFiles: lists.files.length,
           author: { login: 'pr-author' }, labels: { nodes: [{ name: LABEL }] }, closingIssuesReferences: { totalCount: 0, nodes: [] }, ...pr,
         } } };
       },
       paginate: async (route) => { api(route); return lists[route]; },
       rest: {
         issues: { listEvents: 'events', get: async ({ issue_number: n }) => { api('issue'); if (!issues[n]) throw Object.assign(new Error('x'), { status: 404 }); return { data: issues[n] }; } },
-        pulls: { listReviews: 'reviews', listFiles: 'files' },
+        pulls: { listReviews: 'reviews', listFiles: 'files', listCommits: 'commits' },
       },
     };
     const saved = { ...process.env };
@@ -256,8 +256,7 @@ test('本文: 「対象外」節の見える所に 1 対 1 の対応づけが無
     節の後: (i) => `## 対象外\n### 小見出し\n## 検証\n- ${i[0]}: #42`,
     別リポジトリ: (i) => `## 対象外\n- ${i[0]}: Org/other#42`,
     URL: (i) => `## 対象外\n- ${i[0]}: https://github.com/Org/repo/issues/42`,
-    コメントの中: (i) => `## 対象外\n<!--\n- ${i[0]}: #42\n-->`,
-    閉じないコメント: (i) => `## 対象外\n<!--\n- ${i[0]}: #42`,
+    見える囮: (i) => `## 対象外\n- ${i[0]}: #42\n\n別の行に ${i[0]}`,
     フェンスの中: (i) => `## 対象外\n\`\`\`\n- ${i[0]}: #42\n\`\`\``,
     重複: (i) => `## 対象外\n- ${i[0]}: #42\n- ${i[0]}: #43`,
     別の識別子: () => '## 対象外\n- P1-000000000000: #42',
@@ -270,6 +269,24 @@ test('本文: 「対象外」節の見える所に 1 対 1 の対応づけが無
     assert.ok(r.summary.includes(r.ids[0]), `${name}: 識別子を案内していない`);
   }
   for (const ok of ['## Out of scope', '### 対象外（移管）']) passes(await run({ body: (i) => `${ok}\r\n#### 小見出し\r\n* ${i[0]}: #42\r\n` }));
+});
+
+test('本文: 画面に出ない行を作れる HTML のブロックは、どこにあっても落ちる（ずらしたフェンスの中も）', async () => {
+  const wraps = [
+    (m) => `## 対象外\n<!--\n${m}\n-->`, (m) => `## 対象外\n<!--\n${m}`, (m) => `## 対象外\n<div title="\n${m}\n">end</div>`,
+    (m) => `<?\n## 対象外\n${m}\n?>`, (m) => `## 対象外\n   <!X\n${m}\n>`, (m) => `- a\n\n  \`\`\`\n<?\n\`\`\`\n## 対象外\n${m}\n?>`,
+  ];
+  for (const w of wraps) rejects(await run({ body: (i) => w(`- ${i[0]}: #42`) }), /行の先頭から始まる HTML/);
+});
+
+test('同じ HEAD に新しい run があれば、古い run の gate の re-run では通さない', async () => {
+  const later = '2026-12-31T02:30:00Z';
+  for (const reviewer of ['codex', 'antigravity', 'local-llm']) rejects(await run({ reviews: [review1(), review1({ run: '888', reviewer }, later)] }), /新しいレビューが始まっている/);
+  // 新しい run が投稿前に取り消されていても、reopen のイベントで分かる
+  const reopened = (created_at) => ({ id: 1, event: 'reopened', created_at });
+  for (const at of [later, '2026-12-31T01:00:00Z', undefined]) rejects(await run({ events: [reopened(at), labeled()] }), /新しいレビューが始まっている/);
+  passes(await run({ events: [reopened('2026-12-31T00:30:00Z'), labeled()], reviews: [review1({ run: '700' }, '2026-12-31T00:10:00Z'), review1()] }));
+  rejects(await run({ pr: { baseRefName: 'other' } }), /base がレビューの後に変わった/);
 });
 
 test('識別子は HEAD・run・指摘の中身で変わる（前の対応づけを使い回せない）', async () => {
@@ -288,10 +305,16 @@ test('移管先: PR・close 済み・別リポジトリ・存在しない番号�
   rejects(await run({ pr: { closingIssuesReferences: { totalCount: 1, nodes: [node] } } }), /マージで閉じる/);
   rejects(await run({ pr: { closingIssuesReferences: { totalCount: 101, nodes: [] } } }), /一覧を読めない/);
   rejects(await run({ pr: { closingIssuesReferences: null } }), /一覧を読めない/);
+  for (const t of ['Fixes #42', 'x\n\ncloses: Org/repo#42', 'resolved https://github.com/Org/repo/issues/42', 'fix GH-42']) {
+    rejects(await run({ commits: [{ commit: { message: t } }] }), /閉じる書き方/);
+    rejects(await run({ pr: { title: t } }), /閉じる書き方/);
+  }
+  passes(await run({ commits: [{ commit: { message: 'fix: x\n\nFixes #421, Refs #42' } }] }));
+  rejects(await run({ pr: { commits: { totalCount: 251 } } }), /コミットの一覧を読み切れない/);
 });
 
 test('API の失敗は落ち、応答の文面は出さない', async () => {
-  for (const name of ['pr', 'events', 'reviews', 'files', 'issue']) {
+  for (const name of ['pr', 'events', 'reviews', 'files', 'commits', 'issue']) {
     const r = await run({ errors: { [name]: 403 } });
     rejects(r, /HTTP 403/);
     assert.doesNotMatch(r.summary + r.log.join('\n'), /secret-in-message/);
