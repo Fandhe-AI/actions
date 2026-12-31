@@ -16,7 +16,7 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const t = async (name, fn) => { try { core.info(`${name}: OK ${JSON.stringify(await fn())}`); } catch (e) { core.info(`${name}: NG ${e.status ?? ''} ${e.message}`); } };
-            await t('graphql', async () => (await github.graphql(`query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { pullRequest(number: 595) {
+            await t('graphql', async () => (await github.graphql(`query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { pullRequest(number: 582) {
               state headRefOid createdAt lastEditedAt changedFiles author { login } labels(first: 100) { nodes { name } }
               closingIssuesReferences(first: 100) { totalCount nodes { number repository { nameWithOwner } } } } } }`, { owner, repo })).repository.pullRequest);
             await t('events', async () => (await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number: 355, per_page: 100 })).filter(e => e.event === 'labeled').map(e => [e.actor.type, e.performed_via_github_app, e.created_at]));
