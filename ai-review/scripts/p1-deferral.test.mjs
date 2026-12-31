@@ -271,12 +271,14 @@ test('本文: 「対象外」節の見える所に 1 対 1 の対応づけが無
   for (const ok of ['## Out of scope', '### 対象外（移管）']) passes(await run({ body: (i) => `${ok}\r\n#### 小見出し\r\n* ${i[0]}: #42\r\n` }));
 });
 
-test('本文: 画面に出ない行を作れる HTML のブロックは、どこにあっても落ちる（ずらしたフェンスの中も）', async () => {
+test('本文: 画面に出ない行を作れる HTML は、どこにあっても落ちる（折りたたみ・コメント・ずらしたフェンスの中も）', async () => {
   const wraps = [
     (m) => `## 対象外\n<!--\n${m}\n-->`, (m) => `## 対象外\n<!--\n${m}`, (m) => `## 対象外\n<div title="\n${m}\n">end</div>`,
     (m) => `<?\n## 対象外\n${m}\n?>`, (m) => `## 対象外\n   <!X\n${m}\n>`, (m) => `- a\n\n  \`\`\`\n<?\n\`\`\`\n## 対象外\n${m}\n?>`,
+    (m) => `## 対象外\n\nなし <details><summary>補足</summary>\n\n${m}`, (m) => `x <DETAILS>\n\n## 対象外\n${m}`, (m) => `\`Vec<T>\`\n## 対象外\n${m}`,
   ];
-  for (const w of wraps) rejects(await run({ body: (i) => w(`- ${i[0]}: #42`) }), /行の先頭から始まる HTML/);
+  for (const w of wraps) rejects(await run({ body: (i) => w(`- ${i[0]}: #42`) }), /PR 本文に HTML/);
+  passes(await run({ body: (i) => `1 < 2 -> 3\n## 対象外\n- ${i[0]}: #42` }));
 });
 
 test('同じ HEAD に新しい run があれば、古い run の gate の re-run では通さない', async () => {

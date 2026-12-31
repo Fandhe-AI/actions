@@ -464,10 +464,11 @@ jobs:
               need(!files.some(f => [f.filename, f.previous_filename].some(n => lower(n).startsWith('.github/'))), '.github を変更する PR では移管を使えない');
 
               // 7. 本文の「対象外」節（見出しに「対象外」か out of scope を含む ATX 見出し）の対応づけ。
-              //    読むのは `- P1-<識別子>: #<番号>` の形の行だけ。コードフェンスの中は読まない。生の HTML のブロック（コメントを
-              //    含む）は、ラベルを付ける人の画面に出ない行を作れるので、本文のどこにあっても認めない
+              //    読むのは `- P1-<識別子>: #<番号>` の形の行だけ。コードフェンスの中は読まない。生の HTML（コメント・
+              //    折りたたみを含む）は、ラベルを付ける人の画面に出ない行を作れる。コード表記の中かどうかを正しく見分けるのは
+              //    難しいので、「<」に英字・!・?・/ が続く所が本文のどこにあっても認めない（`Vec<T>` のような表記も同じ）
               const lines = pr.body.replace(/\r\n?/g, '\n').split('\n');
-              need(!lines.some(l => /^ {0,3}<[A-Za-z!?/]/.test(l)), 'PR 本文に、行の先頭から始まる HTML（コメントを含む）がある（対応づけを隠せるので、消してからラベルを付け直す）');
+              need(!/<[A-Za-z!?/]/.test(pr.body), 'PR 本文に HTML（コメントや Vec<T> のような表記を含む）がある（対応づけを隠せるので、書き換えてからラベルを付け直す）');
               const mapping = new Map();
               let fence = null;
               let level = 0;
@@ -669,7 +670,6 @@ jobs:
 
           failed=0
           prefix_skipped=0
-          deferred=0
           # 外した provider は判定から外す。ただし enabled: false で走っていないことを確かめる（レビューを実行していた・
           # skip の理由がある〔preflight が起動した〕・ジョブ結果が success・skipped 以外なら、job と gate の扱いが
           # 食い違っているので判定不能として失敗にする）
@@ -695,7 +695,6 @@ jobs:
             reason="${!s_var:-}"
             if [ "${result}" = failure ] && [ "${reviewed}" = true ] && [[ " ${DEFERRED_PROVIDERS:-} " == *" ${p} "* ]]; then
               # レビューは完了し、P1 の指摘だけで失敗し、上の step が全指摘の移管を認めた
-              deferred=$((deferred + 1))
               echo "${p}: P1 の指摘を Issue へ移管済みとして扱う（詳細は Summary の「P1 の移管」）"
             elif [ "${result}" != success ]; then
               echo "::error::${p}: ジョブ結果が success ではありません（ブロック対象の指摘・レビュー未完了・実行エラー・取り消し・非 collaborator による起動。各ジョブと PR レビューを参照）"

@@ -783,7 +783,7 @@ P1 の指摘をこの PR で直さず、別の Issue へ移すと決めたとき
 | 対象 | 条件 |
 |---|---|
 | 指摘 | 失敗した provider（codex・antigravity）がどれも、レビューを完了し、P1 の指摘だけで失敗した。P0、`block-priorities` で足した P2/P3、未実行・未完了・実行の失敗・取り消し、一覧を読めないとき（1 つの provider で 31 件以上を含む）は落ちる |
-| 対応づけ | 「対象外」節に、全指摘の行が 1 つずつある。1 つの Issue に複数の指摘を移してよい。コードフェンスの中は数えない。本文に、行の先頭から始まる HTML（コメントを含む。画面に出ない行を作れる）があるとき、識別子が本文に 2 回以上出るときは落ちる |
+| 対応づけ | 「対象外」節に、全指摘の行が 1 つずつある。1 つの Issue に複数の指摘を移してよい。コードフェンスの中は数えない。本文に HTML（コメント・折りたたみ・`Vec<T>` のように `<` に英字・`!`・`?`・`/` が続く表記を含む。画面に出ない行を作れるため）があるとき、識別子が本文に 2 回以上出るときは落ちる |
 | 移管先 | 同じリポジトリの open の Issue。PR・close 済み・別リポジトリ・この PR のマージで閉じる Issue（題名・本文・コミットの `Closes #N` などを含む）は不可 |
 | ラベルを付けたアカウント | 最後の付与イベントの actor が `p1-deferral-approvers` にある User。bot・GitHub App（ワークフローの `GITHUB_TOKEN` を含む）・PR の作成者・レビューした HEAD のイベントの発生者（`github.actor`）は、一覧にあっても無効 |
 | 新しさ | PR の今の HEAD がレビューした commit と同じで、ラベルがこの run の指摘の投稿と本文の最後の編集より後に付いた。同じ HEAD に新しい run がある（close → reopen など）とき、base が変わったときは落ちる。比べるのは GitHub が付けた時刻だけ（commit の日時は push する側が決められるため使わない） |
@@ -799,7 +799,7 @@ P1 の指摘をこの PR で直さず、別の Issue へ移すと決めたとき
   | 方法 | エージェントが同じアカウントのトークンを持つとき |
   |---|---|
   | actor の一覧だけ | 区別できない。エージェントが API でラベルを付けられる |
-  | Environment の必須の承認者 | 区別できない。承認も [API](https://docs.github.com/en/rest/actions/workflow-runs#review-pending-deployments-for-a-workflow-run) でできる（`repo` スコープ）。gate に `environment:` を足すと、使わない利用側にも影響する |
+  | Environment の必須の承認者 | 区別できない。承認も [API](https://docs.github.com/en/rest/actions/workflow-runs#review-pending-deployments-for-a-workflow-run) でできる（`repo` スコープ）。承認者を別のアカウントにすれば下と同じ強さだが、gate に `environment:` を足すと、使わない利用側にも影響する |
   | 別のアカウントに限る（採用） | そのアカウントの資格情報がエージェントとワークフローから届かない所にあれば、区別できる |
 
   gate は PR の作成者・HEAD のイベントの発生者と別のアカウントであることを強制する。ただし、一覧のアカウントの資格情報が
